@@ -137,6 +137,8 @@ export interface SecretClaimContext {
   aglM?: number;
   waterDepthM?: number;
   discoveredSet?: ReadonlySet<string>;
+  /** When false (e.g. Sortie / extended=false), ignores `requiresCrownPad` outer-frontier secrets. Defaults to true. */
+  includeOuterFrontier?: boolean;
 }
 
 export interface SecretClaimResult {
@@ -928,7 +930,8 @@ export function evaluateHarmonicScanner(
   pos: Readonly<Vec3>,
   headingRad: number,
   worldId: FlightWorld,
-  discoveredSet?: ReadonlySet<string>
+  discoveredSet?: ReadonlySet<string>,
+  includeOuterFrontier = true
 ): HarmonicScannerOutput {
   out.active = false;
   out.signalStrength = 0;
@@ -963,6 +966,7 @@ export function evaluateHarmonicScanner(
 
   for (let i = 0; i < sites.length; i++) {
     const site = sites[i];
+    if (!includeOuterFrontier && site.requiresCrownPad) continue;
     if (discoveredSet && discoveredSet.has(site.id)) continue;
 
     const dx = site.pos.x - pos.x;
@@ -1037,11 +1041,13 @@ export function checkSecretDiscoveryClaim(
   const sites = _secretsByWorld[ctx.worldId];
   if (!sites || sites.length === 0) return out;
 
+  const includeOuterFrontier = ctx.includeOuterFrontier ?? true;
   let wrongHint: SecretClaimMode | null = null;
   let nearestDist = Infinity;
 
   for (let i = 0; i < sites.length; i++) {
     const site = sites[i];
+    if (!includeOuterFrontier && site.requiresCrownPad) continue;
     if (ctx.discoveredSet && ctx.discoveredSet.has(site.id)) continue;
 
     const dx = site.pos.x - ctx.pos.x;

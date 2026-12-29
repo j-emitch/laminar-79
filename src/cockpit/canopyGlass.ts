@@ -6,7 +6,13 @@ import type { AircraftState, CraftTierId, SimSignals } from '../sim/types';
 
 export interface CanopyGlassSystem {
   mesh: THREE.Mesh;
-  update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig): void;
+  update(
+    craft: AircraftState,
+    signals: SimSignals,
+    dt: number,
+    climate?: ClimateConfig,
+    moistureBurst?: number
+  ): void;
 }
 
 const CANOPY_VERT = /* glsl */ `
@@ -644,7 +650,13 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
 
   return {
     mesh,
-    update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
+    update(
+      craft: AircraftState,
+      signals: SimSignals,
+      dt: number,
+      climate?: ClimateConfig,
+      moistureBurst = 0
+    ) {
       const safeDt = clamp(dt, 0.001, 0.05);
 
       // Resolve active climate preset (zero-alloc cache when climateId hasn't changed)
@@ -669,8 +681,17 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
 
       // Smoothly damp environmental channels
       const airspeed = clamp(craft.aero.airspeed ?? signals.playerAirspeed ?? 65, 0, 260);
-      const rainRaw = clamp(signals.rainOnGlass ?? craft.aero.rainOnGlass ?? 0, 0, 1);
-      const mistRaw = clamp(signals.mistOnGlass ?? craft.aero.mistOnGlass ?? 0, 0, 1);
+      const safeMoistureBurst = Number.isFinite(moistureBurst) ? clamp(moistureBurst, 0, 1) : 0;
+      const rainRaw = clamp(
+        Math.max(signals.rainOnGlass ?? craft.aero.rainOnGlass ?? 0, safeMoistureBurst * 0.72),
+        0,
+        1
+      );
+      const mistRaw = clamp(
+        Math.max(signals.mistOnGlass ?? craft.aero.mistOnGlass ?? 0, safeMoistureBurst),
+        0,
+        1
+      );
       const sprayRaw = clamp(signals.seaSprayOnGlass ?? craft.aero.seaSprayOnGlass ?? 0, 0, 1);
       const frostRaw = clamp(signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0, 0, 1);
       const dustRaw = clamp(signals.dustOnGlass ?? craft.aero.dustOnGlass ?? 0, 0, 1);

@@ -179,10 +179,13 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(visor.chainTimer).toBeGreaterThanOrEqual(5.5);
     expect(visor.scannerRangeM).toBeLessThanOrEqual(650);
 
-    // Move near an on_foot secret (or fallback secret in scanner radius) and test scanner + claim
+    // Move near an inner-mid secret (Sortie mode excludes requiresCrownPad outer frontier secrets)
     const worldSecrets = getSecretsForWorld(sim.getActiveWorldId());
     expect(worldSecrets.length).toBeGreaterThanOrEqual(2);
-    const onFootSecret = worldSecrets.find((s) => s.claimMode === 'on_foot') ?? worldSecrets[0];
+    const onFootSecret =
+      worldSecrets.find((s) => s.claimMode === 'on_foot' && !s.requiresCrownPad) ??
+      worldSecrets.find((s) => !s.requiresCrownPad) ??
+      worldSecrets[0];
 
     sim.deployOnFoot({
       pos: {
@@ -499,7 +502,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     }
     expect(pelagia.getLastInteractableEvent()?.tidalBell).toBe(true);
 
-    // Borealis thin-ice rupture exposes active patch, drops pilot, spikes frostLoad & dips stamina
+    // Borealis thin-ice stays walkable ice during warning/cracking, then plunges on exact rupture tick
     const borealis = createSimForWorld('borealis_fjord', false);
     const ice = borealis.getWorldInteractables().thinIcePatches[0];
     expect(ice).toBeDefined();
@@ -508,20 +511,41 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
       yaw: 0,
       vel: { x: 0, y: 0, z: 0 },
     });
+    expect(borealis.getOnFootState().grounded).toBe(true);
+    expect(borealis.getOnFootState().surfaceKind).toBe('ice');
+    expect(borealis.getOnFootState().swimming).toBe(false);
     borealis.setOnFootInput({ sprint: true });
     const preFrost = borealis.getOnFootState().frostLoad;
     const preStam = borealis.getOnFootState().stamina;
+    let sawWalkableIceWarning = false;
+    let sawWalkableIceCracking = false;
     let rupturedEv = false;
     for (let i = 0; i < 240; i++) {
       borealis.step({ player: rawKeys }, FIXED_DT);
       const activePatch = borealis.getActiveThinIcePatch();
-      if (activePatch && activePatch.fractureState === 'ruptured') {
+      const ofsIce = borealis.getOnFootState();
+      if (activePatch && activePatch.fractureState === 'warning') {
+        expect(ofsIce.grounded).toBe(true);
+        expect(ofsIce.swimming).toBe(false);
+        expect(ofsIce.surfaceKind).toBe('ice');
+        sawWalkableIceWarning = true;
+      } else if (activePatch && activePatch.fractureState === 'cracking') {
+        expect(ofsIce.grounded).toBe(true);
+        expect(ofsIce.swimming).toBe(false);
+        expect(ofsIce.surfaceKind).toBe('ice');
+        sawWalkableIceCracking = true;
+      } else if (activePatch && activePatch.fractureState === 'ruptured') {
         rupturedEv = true;
         break;
       }
     }
+    expect(sawWalkableIceWarning).toBe(true);
+    expect(sawWalkableIceCracking).toBe(true);
     expect(rupturedEv).toBe(true);
     expect(borealis.getOnFootState().grounded).toBe(false);
+    expect(borealis.getOnFootState().swimming).toBe(true);
+    expect(borealis.getOnFootState().pos.y).toBeLessThan(ice.waterHeight - 0.5);
+    expect(borealis.getOnFootState().surfaceKind).toBe('water');
     expect(borealis.getOnFootState().frostLoad).toBeGreaterThan(preFrost);
     expect(borealis.getOnFootState().stamina).toBeLessThan(preStam);
     expect(borealis.getLastInteractableEvent()?.thinIceRuptured).toBe(true);
@@ -621,16 +645,39 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
           ofs.waterDepth = 4.0;
           sim.step({ player: rawKeys }, FIXED_DT);
         } else if (secret.claimMode === 'parkour') {
-          const p = sim.getPlayer()!;
-          const seq = sim.getSkillSequenceState(p.id)!;
-          recordExternalSequence(seq, 'SPEED VAULT', 'CLEAN');
-          sim.restoreSkillSequenceState(p.id, seq);
+          const coursePieces = sim.getParkourCourse()?.pieces ?? [];
+          const approachPieces = sim.getSecretApproachPieces();
+          expect(approachPieces.length).toBeGreaterThanOrEqual(3);
+          const courseIds = new Set(coursePieces.map((p) => p.id));
+          for (const pc of approachPieces) {
+            expect(courseIds.has(pc.id)).toBe(false);
+            expect(Math.hypot(pc.obb.cx - secret.pos.x, pc.obb.cz - secret.pos.z)).toBeLessThanOrEqual(30);
+          }
+          const rail = approachPieces.find((p) => p.kind === 'vault_rail')!;
+          expect(rail).toBeDefined();
+          const distToSecret = Math.hypot(rail.obb.cx - secret.pos.x, rail.obb.cz - secret.pos.z);
+          expect(distToSecret).toBeLessThanOrEqual(secret.claimRadiusM);
+          const startX = rail.x + Math.sin(rail.yaw) * 2.4;
+          const startZ = rail.z + Math.cos(rail.yaw) * 2.4;
+          const startY = sim.terrain.heightAt(startX, startZ);
           sim.deployOnFoot({
-            pos: { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z },
-            yaw: 0,
-            vel: { x: 0, y: 0, z: 0 },
+            pos: { x: startX, y: startY, z: startZ },
+            yaw: rail.yaw,
+            vel: { x: -Math.sin(rail.yaw) * 7.5, y: 0, z: -Math.cos(rail.yaw) * 7.5 },
+            initialInput: { forward: true, sprint: true, jump: true },
           });
-          sim.step({ player: rawKeys }, FIXED_DT);
+          let sawVaultVerb = false;
+          for (let tick = 0; tick < 60; tick++) {
+            sim.step({ player: rawKeys }, FIXED_DT);
+            const verb = sim.getOnFootState().parkourVerb;
+            if (verb === 'speed_vault' || verb === 'kong_vault') {
+              sawVaultVerb = true;
+            }
+            if (sawVaultVerb && sim.getDiscoveredSecrets().has(secret.id)) {
+              break;
+            }
+          }
+          expect(sawVaultVerb).toBe(true);
         } else {
           sim.deployOnFoot({
             pos: { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z },
@@ -722,6 +769,334 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     reentrySim.step({ player: rawKeys }, FIXED_DT);
     expect(reentrySim.getSpaceDynamicsTelemetry().reentryForces.heatDelta).toBeGreaterThan(0);
     expect(rp.aero.reentryHeatFactor).toBeGreaterThan(0.25);
+  });
+
+  it('syncs elevated parkour deck surfaceKind=dock, aglM<0.05, walkPhase>4.0, and lastLandingSeq on touchdown', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', false);
+    const course = sim.getParkourCourse()!;
+    const deck = course.pieces.find((p) => p.id === 'cal_deck_start')!;
+    expect(deck).toBeDefined();
+
+    // Deploy directly onto cal_deck_start (above tarn water)
+    sim.deployOnFoot({
+      pos: { x: deck.x, y: deck.deckY, z: deck.z + 8 },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    sim.setOnFootInput({ forward: false, sprint: false, jump: false });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    const idleOfs = sim.getOnFootState();
+    expect(idleOfs.grounded).toBe(true);
+    expect(idleOfs.surfaceKind).toBe('dock');
+    expect(idleOfs.waterDepth).toBe(0);
+    expect(Math.abs(idleOfs.pos.y - idleOfs.groundHeight)).toBeLessThan(0.05);
+    expect(idleOfs.wading).toBe(false);
+    expect(idleOfs.swimming).toBe(false);
+
+    // Sprint 1s (120 ticks) along cal_deck_start (avoiding vault rail at z=56)
+    sim.deployOnFoot({
+      pos: { x: deck.x, y: deck.deckY, z: deck.z + 10 },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    sim.setOnFootInput({ forward: true, sprint: true, jump: false });
+    let maxWalkPhase = 0;
+    for (let i = 0; i < 120; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      if (sim.getOnFootState().walkPhase > maxWalkPhase) {
+        maxWalkPhase = sim.getOnFootState().walkPhase;
+      }
+    }
+    const sprintOfs = sim.getOnFootState();
+    expect(sprintOfs.grounded).toBe(true);
+    expect(sprintOfs.surfaceKind).toBe('dock');
+    expect(sprintOfs.waterDepth).toBe(0);
+    expect(Math.abs(sprintOfs.pos.y - sprintOfs.groundHeight)).toBeLessThan(0.05);
+    expect(sprintOfs.walkPhase).toBeGreaterThan(4.0);
+    expect(maxWalkPhase).toBeGreaterThan(4.0);
+
+    // Jump and land back on elevated deck -> lastLandingSeq increments
+    sim.deployOnFoot({
+      pos: { x: deck.x, y: deck.deckY, z: deck.z + 4 },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    const seqBefore = sim.getOnFootState().lastLandingSeq ?? 0;
+    sim.setOnFootInput({ jump: true });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    sim.setOnFootInput({ jump: false });
+    let landed = false;
+    for (let i = 0; i < 180; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      if ((sim.getOnFootState().lastLandingSeq ?? 0) > seqBefore && sim.getOnFootState().grounded) {
+        landed = true;
+        break;
+      }
+    }
+    expect(landed).toBe(true);
+    expect(sim.getOnFootState().surfaceKind).toBe('dock');
+  });
+
+  it('populates live footContactL/R & footLockL/R on slopes, handTargetL/R & contactLockL/R during vault/vine, and headLookTarget', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', false);
+
+    // 1. Find a genuine sloped dry terrain spot on Aurelia
+    let slopeX = 0;
+    let slopeZ = 0;
+    let foundSlope = false;
+    for (let x = -250; x <= 250 && !foundSlope; x += 25) {
+      for (let z = -250; z <= 250 && !foundSlope; z += 25) {
+        const w = sim.terrain.waterHeightAt(x, z);
+        const h = sim.terrain.heightAt(x, z);
+        if (w > h - 1.0) continue;
+        const hx = sim.terrain.heightAt(x + 0.5, z) - sim.terrain.heightAt(x - 0.5, z);
+        if (Math.abs(hx) > 0.08 && Math.abs(hx) < 0.45) {
+          slopeX = x;
+          slopeZ = z;
+          foundSlope = true;
+        }
+      }
+    }
+    expect(foundSlope).toBe(true);
+    const slopeY = sim.terrain.heightAt(slopeX, slopeZ);
+    sim.deployOnFoot({ pos: { x: slopeX, y: slopeY, z: slopeZ }, yaw: 0, vel: { x: 0, y: 0, z: 0 } });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    const ofsSlope = sim.getOnFootState();
+    expect(ofsSlope.grounded).toBe(true);
+    expect(ofsSlope.footLockL).toBeGreaterThan(0);
+    expect(ofsSlope.footLockR).toBeGreaterThan(0);
+    expect(Math.abs(ofsSlope.footContactL.y - ofsSlope.footContactR.y)).toBeGreaterThan(0.005);
+    expect(Math.hypot(ofsSlope.headLookTarget.x, ofsSlope.headLookTarget.y, ofsSlope.headLookTarget.z)).toBeGreaterThan(1e-3);
+
+    // 2. Live vault contactLock & handTarget on cal_vault_rail_1
+    const course = sim.getParkourCourse()!;
+    const rail = course.pieces.find((p) => p.kind === 'vault_rail')!;
+    const deck = course.pieces.find((p) => p.id === 'cal_deck_start')!;
+    expect(rail).toBeDefined();
+    sim.deployOnFoot({
+      pos: { x: rail.x, y: deck.deckY, z: rail.z + 2.0 },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: -7.5 },
+      initialInput: { forward: true, sprint: true, jump: true },
+    });
+    let sawVaultHandLock = false;
+    for (let i = 0; i < 60; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const ofsV = sim.getOnFootState();
+      if (ofsV.parkourVerb === 'speed_vault' || ofsV.parkourVerb === 'kong_vault') {
+        expect(ofsV.contactLockL).toBeGreaterThan(0);
+        expect(Number.isFinite(ofsV.handTargetL.x)).toBe(true);
+        expect(Number.isFinite(ofsV.handTargetL.y)).toBe(true);
+        expect(Number.isFinite(ofsV.handTargetL.z)).toBe(true);
+        sawVaultHandLock = true;
+        break;
+      }
+    }
+    expect(sawVaultHandLock).toBe(true);
+
+    // 3. Live vine_swing contactLock & handTarget on a world with a vine_anchor
+    let sawVineHandLock = false;
+    for (const w of FLIGHT_WORLDS) {
+      const wSim = createSimForWorld(w, false);
+      const vine = wSim.getParkourCourse()?.pieces.find((p) => p.kind === 'vine_anchor');
+      if (!vine) continue;
+      wSim.deployOnFoot({
+        pos: { x: vine.x, y: vine.deckY - vine.ropeLength - 0.6, z: vine.z + 0.4 },
+        yaw: 0,
+        vel: { x: 0, y: 0, z: -5.0 },
+        initialInput: { forward: true, jump: true },
+      });
+      for (let i = 0; i < 20; i++) {
+        wSim.step({ player: rawKeys }, FIXED_DT);
+        const ofsVine = wSim.getOnFootState();
+        if (ofsVine.parkourVerb === 'vine_swing') {
+          expect(ofsVine.contactLockL).toBeGreaterThan(0);
+          expect(ofsVine.contactLockR).toBeGreaterThan(0);
+          expect(ofsVine.vineAnchorId).toBe(vine.id);
+          expect(Math.hypot(ofsVine.handTargetL.x - vine.x, ofsVine.handTargetL.y - vine.deckY, ofsVine.handTargetL.z - vine.z)).toBeLessThan(vine.ropeLength + 2.0);
+          sawVineHandLock = true;
+          break;
+        }
+      }
+      if (sawVineHandLock) break;
+    }
+    expect(sawVineHandLock).toBe(true);
+  });
+
+  it('closes the flat-ground sprint_ramp loophole for parkour secrets and gates requiresCrownPad secrets in Sortie mode', () => {
+    const rawKeys = createEmptyRawKeys();
+
+    // 1. Flat-ground sprint_ramp > 60m from any parkour piece must NOT claim a 'parkour' secret;
+    //    for secrets now paired with grounded mini-parkour approaches, verify pieces sit within 60m
+    //    and remain strictly separate from timed courses.
+    const aurelia = createSimForWorld('calibration', true);
+    const parkourSecret = getSecretsForWorld('calibration').find((s) => s.claimMode === 'parkour')!;
+    expect(parkourSecret).toBeDefined();
+    const allPieces = [
+      ...aurelia.getParkourCourse()!.pieces,
+      ...aurelia.getSecretApproachPieces(),
+    ];
+    const minPieceDist = Math.min(
+      ...allPieces.map((p) => Math.hypot(p.obb.cx - parkourSecret.pos.x, p.obb.cz - parkourSecret.pos.z))
+    );
+    if (minPieceDist > 60) {
+      aurelia.deployOnFoot({
+        pos: { x: parkourSecret.pos.x, y: parkourSecret.pos.y, z: parkourSecret.pos.z + 6 },
+        yaw: 0,
+        vel: { x: 0, y: 0, z: -6.0 },
+        initialInput: { forward: true, sprint: true },
+      });
+      let sawSprintRamp = false;
+      for (let i = 0; i < 60; i++) {
+        aurelia.step({ player: rawKeys }, FIXED_DT);
+        if (aurelia.getOnFootState().parkourVerb === 'sprint_ramp') sawSprintRamp = true;
+      }
+      expect(sawSprintRamp).toBe(true);
+      expect(aurelia.getDiscoveredSecrets().has(parkourSecret.id)).toBe(false);
+    } else {
+      expect(aurelia.getSecretApproachPieces().length).toBeGreaterThanOrEqual(3);
+      const courseDist = Math.min(
+        ...aurelia
+          .getParkourCourse()!
+          .pieces.map((p) => Math.hypot(p.obb.cx - parkourSecret.pos.x, p.obb.cz - parkourSecret.pos.z))
+      );
+      expect(courseDist).toBeGreaterThan(60);
+    }
+
+    // 2. Sortie (expedition=false, terrain.extended=false) ignores requiresCrownPad secrets in scanner & claim; Expedition sees them
+    const borealisCrown = getSecretsForWorld('borealis_fjord').find((s) => s.requiresCrownPad)!;
+    expect(borealisCrown).toBeDefined();
+
+    const sortie = createSimForWorld('borealis_fjord', false);
+    expect(sortie.terrain.extended).toBe(false);
+    sortie.deployOnFoot({
+      pos: { x: borealisCrown.pos.x, y: sortie.terrain.heightAt(borealisCrown.pos.x, borealisCrown.pos.z), z: borealisCrown.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    sortie.step({ player: rawKeys }, FIXED_DT);
+    expect(sortie.getScannerOutput().active).toBe(false);
+    expect(sortie.getScannerOutput().signalStrength).toBe(0);
+    expect(sortie.getDiscoveredSecrets().has(borealisCrown.id)).toBe(false);
+
+    // Same check on aircraft scanner in Sortie
+    sortie.setVehicleMode('aircraft');
+    const sp = sortie.getPlayer()!;
+    sp.pos = { x: borealisCrown.pos.x, y: borealisCrown.pos.y + 20, z: borealisCrown.pos.z };
+    sp.vel = { x: 0, y: 0, z: -45 };
+    sortie.step({ player: rawKeys }, FIXED_DT);
+    expect(sortie.getScannerOutput().active).toBe(false);
+    expect(sortie.getDiscoveredSecrets().has(borealisCrown.id)).toBe(false);
+
+    // Expedition mode (terrain.extended=true) still detects the same crown-pad secret
+    const expedition = createSimForWorld('borealis_fjord', true);
+    expect(expedition.terrain.extended).toBe(true);
+    expedition.deployOnFoot({
+      pos: { x: borealisCrown.pos.x, y: expedition.terrain.heightAt(borealisCrown.pos.x, borealisCrown.pos.z), z: borealisCrown.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    expedition.step({ player: rawKeys }, FIXED_DT);
+    expect(expedition.getScannerOutput().active).toBe(true);
+    expect(expedition.getScannerOutput().signalStrength).toBeGreaterThan(0);
+  });
+
+  it('wires grounded mini-parkour approach pieces for all 4 parkour Tier-3 secrets strictly separate from timed courses', () => {
+    const rawKeys = createEmptyRawKeys();
+    const expected: readonly { world: FlightWorld; secretId: string }[] = [
+      { world: 'calibration', secretId: 'aurelia_glacier_chime' },
+      { world: 'roche_slingshot', secretId: 'orion_perigee_prism' },
+      { world: 'velvet_shear', secretId: 'calypso_cenote_harp' },
+      { world: 'borealis_fjord', secretId: 'borealis_frost_orrery' },
+    ];
+
+    for (const { world, secretId } of expected) {
+      const sim = createSimForWorld(world, true);
+      const secret = getSecretsForWorld(world).find((s) => s.id === secretId)!;
+      expect(secret).toBeDefined();
+      expect(secret.claimMode).toBe('parkour');
+
+      const coursePieces = sim.getParkourCourse()?.pieces ?? [];
+      const approachPieces = sim.getSecretApproachPieces();
+      expect(approachPieces.length).toBeGreaterThanOrEqual(3);
+      const courseIds = new Set(coursePieces.map((p) => p.id));
+      for (const pc of approachPieces) {
+        expect(courseIds.has(pc.id)).toBe(false);
+        expect(Math.hypot(pc.obb.cx - secret.pos.x, pc.obb.cz - secret.pos.z)).toBeLessThanOrEqual(30);
+        const gY = sim.terrain.heightAt(pc.x, pc.z);
+        expect(pc.deckY).toBeGreaterThanOrEqual(gY - 0.1);
+        expect(pc.foundationBottomY).toBeLessThanOrEqual(gY - 2.0);
+        const wY = sim.terrain.waterHeightAt(pc.x, pc.z);
+        expect(wY <= -500 || gY > wY).toBe(true);
+      }
+
+      // Standing on the approach ledge syncs support surface (never water / airborne)
+      const ledge = approachPieces.find((p) => p.kind === 'ledge')!;
+      expect(ledge).toBeDefined();
+      sim.deployOnFoot({
+        pos: { x: ledge.x, y: ledge.deckY, z: ledge.z },
+        yaw: ledge.yaw,
+        vel: { x: 0, y: 0, z: 0 },
+      });
+      sim.step({ player: rawKeys }, FIXED_DT);
+      expect(sim.getOnFootState().grounded).toBe(true);
+      expect(sim.getOnFootState().surfaceKind).not.toBe('water');
+      expect(Math.abs(sim.getOnFootState().pos.y - ledge.deckY)).toBeLessThan(0.15);
+    }
+
+    // Worlds without 'parkour' secrets return empty approach lists
+    for (const w of ['twin_mirrors', 'grand_harmonic', 'vulcan_caldera', 'free_flight'] as const) {
+      const sim = createSimForWorld(w, true);
+      expect(sim.getSecretApproachPieces()).toEqual([]);
+    }
+  });
+
+  it('persists applyReentryTestState across subsequent sim.step() ticks and clears on initWorld', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', true);
+    sim.applyReentryTestState({
+      karmanFraction: 0.75,
+      heatFactor: 0.88,
+      machNumber: 5.5,
+      vhfBlackout: true,
+    });
+    for (let i = 0; i < 6; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+    }
+    const p = sim.getPlayer()!;
+    const tel = sim.getSpaceDynamicsTelemetry();
+    expect(tel.machNumber).toBeCloseTo(5.5, 2);
+    expect(p.aero.machNumber).toBeCloseTo(5.5, 2);
+    expect(p.aero.reentryHeatFactor).toBeCloseTo(0.88, 2);
+    expect(p.aero.karmanFraction).toBeCloseTo(0.75, 2);
+    expect(tel.vhfBlackout.blackoutActive).toBe(true);
+    expect(tel.vhfBlackout.signalStrength).toBe(0);
+
+    // Re-initializing world clears the test hook automatically
+    const enc = region('calibration');
+    sim.initWorld({
+      ...enc,
+      encounterId: 'calibration',
+      expedition: true,
+      spawns: [
+        {
+          id: 'player',
+          name: 'SOL-79',
+          isPlayer: true,
+          tier: 'chronos_dart',
+          upgrades: { ...createDefaultDossier().upgrades },
+          pos: { x: 0, y: 120, z: 0 },
+          vel: { x: 0, y: 0, z: -48 },
+          autoTrim: true,
+        },
+      ],
+    });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    expect(sim.getSpaceDynamicsTelemetry().machNumber).toBeLessThan(1.0);
+    expect(sim.getSpaceDynamicsTelemetry().vhfBlackout.blackoutActive).toBe(false);
+    expect(sim.getPlayer()!.aero.reentryHeatFactor).toBeLessThan(0.1);
   });
 
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {

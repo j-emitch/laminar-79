@@ -1187,5 +1187,122 @@ export function getParkourCourseA(world: FlightWorld): ParkourCourse | undefined
   return undefined;
 }
 
+/**
+ * Authored mini-parkour secret approaches for worlds 1–4 Tier-3 `'parkour'` secrets.
+ * Kept strictly separate from `PARKOUR_COURSES_A` so main timed courses, waypoints,
+ * and Runnerbot benchmarks remain untouched.
+ */
+export const SECRET_APPROACH_DEFS_A: Readonly<Partial<Record<FlightWorld, readonly ParkourPieceDef[]>>> = {
+  // Aurelia-79 (`calibration`) — leads east-to-west onto `aurelia_glacier_chime` (-740, 141, -1020)
+  calibration: [
+    {
+      id: 'sec_cal_chime_rail',
+      kind: 'vault_rail',
+      biomeTag: 'aurelia_mesa',
+      materialTag: 'metal',
+      x: -718,
+      z: -1020,
+      yaw: Math.PI / 2,
+      width: 4.4,
+      depth: 0.35,
+      height: 0.16,
+      elevationOffset: 1.05,
+      cueColorHex: '#ff5a26',
+      label: 'Cirque Chime Approach Rail',
+    },
+    {
+      id: 'sec_cal_chime_ice_wall',
+      kind: 'ice_wall',
+      biomeTag: 'aurelia_mesa',
+      materialTag: 'ice',
+      x: -725.5,
+      z: -1017.2,
+      yaw: Math.PI / 2,
+      width: 1.1,
+      depth: 10.0,
+      height: 4.6,
+      cueColorHex: '#7ae7ff',
+      label: 'Cirque Chime Crampon Wall',
+    },
+    {
+      id: 'sec_cal_chime_ledge',
+      kind: 'ledge',
+      biomeTag: 'aurelia_mesa',
+      materialTag: 'stone',
+      x: -734,
+      z: -1020,
+      yaw: Math.PI / 2,
+      width: 5.0,
+      depth: 6.0,
+      height: 0.55,
+      elevationOffset: 1.2,
+      cueColorHex: '#b8f2ff',
+      label: 'Glacier Chime Perch Ledge',
+    },
+  ],
+  // Orion-79 (`roche_slingshot`) — hugs the diagonal contour ridge into `orion_perigee_prism` (780, 176, -960)
+  roche_slingshot: [
+    {
+      id: 'sec_orion_prism_rail',
+      kind: 'vault_rail',
+      biomeTag: 'orion_ridge',
+      materialTag: 'metal',
+      x: 794,
+      z: -946,
+      yaw: Math.PI / 4,
+      width: 3.6,
+      depth: 0.35,
+      height: 0.16,
+      elevationOffset: 1.0,
+      cueColorHex: '#5ce1e6',
+      label: 'Perigee Approach Vault Rail',
+    },
+    {
+      id: 'sec_orion_prism_wall',
+      kind: 'wall',
+      biomeTag: 'orion_ridge',
+      materialTag: 'stone',
+      x: 787.2,
+      z: -948.2,
+      yaw: Math.PI / 4,
+      width: 1.0,
+      depth: 8.0,
+      height: 4.5,
+      cueColorHex: '#c77dff',
+      label: 'Perigee Slate Wall-Run',
+    },
+    {
+      id: 'sec_orion_prism_ledge',
+      kind: 'ledge',
+      biomeTag: 'orion_ridge',
+      materialTag: 'stone',
+      x: 784.5,
+      z: -955.5,
+      yaw: Math.PI / 4,
+      width: 4.0,
+      depth: 4.5,
+      height: 0.5,
+      elevationOffset: 1.0,
+      cueColorHex: '#7ef9ff',
+      label: 'Perigee Prism Overlook Ledge',
+    },
+  ],
+};
+
+/**
+ * Resolve mini-parkour secret-approach pieces for worlds 1–4 (`calibration`, `roche_slingshot`).
+ * For unified 8-world lookup, call `getSecretApproachPieces(worldId, terrain)` from `parkourCoursesB.ts`.
+ */
+export function getSecretApproachPiecesA(
+  worldId: FlightWorld,
+  terrain?: TerrainField,
+): ResolvedParkourPiece[] {
+  const defs = SECRET_APPROACH_DEFS_A[worldId];
+  if (!defs || defs.length === 0) return [];
+  const courseDef = PARKOUR_COURSE_DEFS_A.find((c) => c.world === worldId);
+  const tf = makeTerrainField(courseDef?.biome ?? defs[0].biomeTag, terrain);
+  return resolvePiecesForCourse(defs, tf).pieces;
+}
+
 /** Shared foundation depth constant re-exported for validation callers. */
 export { FOUNDATION_EMBED_DEPTH_M };

@@ -232,7 +232,16 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     fallbackFootprintDecals: null,
     pureFlowMode: false,
     microDetailVisible: true,
+    expeditionHorizonScratch: {},
     expeditionHorizonOverride: null,
+    planarPrevOuterVisScratch: [],
+    activeCanopyUniforms: null,
+    renderPaused: false,
+    perfMetricsOut: {
+      fps: 60, frameMs: 16.67, drawCalls: 120, triangles: 40000,
+      pixelRatio: 1, qualityTier: initialTier, geometries: 10, textures: 5,
+      renderPaused: false, activeDrawCalls: 120,
+    },
     onFootPilot: null,
     firstPersonPilotEnabled: false,
     pilotLocomotionCtx: null,
@@ -521,41 +530,31 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.kineticStreaksGroup.visible).toBe(false);
   });
 
-  it('retargets cockpitSunLight to ±18m without global energy leak, mutually excludes Layer-0 shadow passes, and restores ±0.92m Layer-1 in cockpit', () => {
+  it('disables exterior near-cascade cleanly (nearCascadeActive=false, zero wasted shadowScratchRT) and restores ±0.92m Layer-1 in cockpit', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals } = createTestSim('twin_mirrors', vec3(12, 40, -18));
     signals.playerAgl = 40;
     const baseTotal = rig.sunLight.intensity;
 
-    // Switch to exterior -> near cascade with zero flat energy leak outside ±18m
+    // Switch to exterior -> single 2048² sunLight stays at full intensity, cockpitSunLight disabled cleanly
     rig.wr.setCockpitVisible(false);
-    expect(rig.cockpitSunLight.parent).toBe(rig.scene);
-    expect(rig.cockpitSunLight.shadow.camera.left).toBe(-18);
-    expect(rig.cockpitSunLight.shadow.camera.right).toBe(18);
-    expect(rig.cockpitSunLight.shadow.camera.top).toBe(18);
-    expect(rig.cockpitSunLight.shadow.camera.bottom).toBe(-18);
-    expect(rig.cockpitSunLight.layers.mask).toBe(1); // Layer 0 only
-    expect(rig.sunLight.intensity).toBeCloseTo(baseTotal, 4);
+    expect(rig.cockpitSunLight.parent).toBe(rig.cockpitRoot);
     expect(rig.cockpitSunLight.intensity).toBe(0);
+    expect(rig.cockpitSunLight.castShadow).toBe(false);
+    expect(rig.sunLight.intensity).toBeCloseTo(baseTotal, 4);
+    expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(false);
 
-    // Frame 0: sunLight initializes alone (mutually excluded from Layer-0 near-cascade shadowScratchRT)
+    // Frames 0..2: only sunLight shadow initializes; zero wasted exterior shadowScratchRT passes
     rig.wr.setExternalCameraOverride(true, vec3(14.37, 2.0, -7.83), vec3(14.37, 2.0, -20), 75, 0, undefined, 0.13);
-    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
-    expect(rig.passLog).not.toContain('shadowScratchRT');
+    for (let i = 0; i < 3; i++) {
+      rig.passLog.length = 0;
+      rig.raw.cockpitShadowForceRefresh = true;
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+      expect(rig.passLog).not.toContain('shadowScratchRT');
+    }
     expect(rig.sunLight.shadow.map).not.toBeNull();
     expect(rig.cockpitSunLight.shadow.map).toBeNull();
-
-    // Frame 1: needsInitialNearCascade yields one slot -> shadowScratchRT runs alone and populates map
-    rig.passLog.length = 0;
-    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
-    expect(rig.passLog).toContain('shadowScratchRT');
-    expect(rig.cockpitSunLight.shadow.map).not.toBeNull();
-
-    // Frame 2: intensity is 0 in near_cascade -> skips redundant Layer-0 shadowScratchRT refresh
-    rig.passLog.length = 0;
-    rig.raw.cockpitShadowForceRefresh = true;
-    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
-    expect(rig.passLog).not.toContain('shadowScratchRT');
+    expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(false);
 
     // Switch back to cockpit -> exact Layer-1 ±0.92m restore
     rig.wr.setCockpitVisible(true);
@@ -563,6 +562,7 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.cockpitSunLight.shadow.camera.left).toBeCloseTo(-0.92, 4);
     expect(rig.cockpitSunLight.shadow.camera.right).toBeCloseTo(0.92, 4);
     expect(rig.cockpitSunLight.layers.mask).toBe(2); // Layer 1 only
+    expect(rig.cockpitSunLight.castShadow).toBe(true);
     expect(rig.sunLight.intensity).toBeCloseTo(baseTotal, 4);
     expect(rig.cockpitSunLight.intensity).toBeCloseTo(0.68, 4);
   });
@@ -589,6 +589,19 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(frameRtSets.flat()).toContain('mirrorRT');
     expect(frameRtSets.flat()).toContain('shadowScratchRT');
     expect(rig.waterHandle.setPlanarReflection).toHaveBeenCalled();
+
+    // Verify outerTerrainMesh is hidden during planarReflRT and restored afterwards
+    const outerMesh = (rig.raw.outerTerrainMeshes as THREE.Mesh[])[0];
+    expect(outerMesh.visible).toBe(true);
+    let outerVisDuringPlanar: boolean | undefined;
+    rig.terrainHandle.setPlanarClipPass.mockImplementation((on: boolean) => {
+      if (on) outerVisDuringPlanar = outerMesh.visible;
+    });
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(outerVisDuringPlanar).toBe(false);
+    expect(outerMesh.visible).toBe(true);
 
     // Verify Layer-2 clip pass toggled true -> false on terrain, scenicLandmarks, and outerTerrain
     expect(rig.terrainHandle.setPlanarClipPass).toHaveBeenCalledWith(true, -0.5);
@@ -740,42 +753,23 @@ describe('WorldRenderer HC2 Integration', () => {
     (rig.raw.reentryPlasma as ReentryPlasmaVisual).dispose();
   });
 
-  it('disposes light.shadow before light.dispose() in disposeCockpit() and WorldRenderer.dispose()', () => {
+  it('disposes light.shadow exactly once via light.dispose() in disposeCockpit() and WorldRenderer.dispose()', () => {
     const rig = makeHC2RendererRig('ULTRA');
-    const order: string[] = [];
     const cockpitLight = rig.cockpitSunLight;
-    vi.spyOn(cockpitLight.shadow, 'dispose').mockImplementation(() => {
-      order.push('cockpit.shadow.dispose');
-    });
-    vi.spyOn(cockpitLight, 'dispose').mockImplementation(() => {
-      order.push('cockpit.light.dispose');
-    });
-    vi.spyOn(rig.sunLight.shadow, 'dispose').mockImplementation(() => {
-      order.push('sun.shadow.dispose');
-    });
-    vi.spyOn(rig.sunLight, 'dispose').mockImplementation(() => {
-      order.push('sun.light.dispose');
-    });
+    const cockpitShadowSpy = vi.spyOn(cockpitLight.shadow, 'dispose');
+    const cockpitLightSpy = vi.spyOn(cockpitLight, 'dispose');
 
     (WorldRenderer.prototype as unknown as {
       disposeCockpit: (c: { root: THREE.Group }) => void;
     }).disposeCockpit.call(rig.raw, { root: rig.cockpitRoot });
-    expect(order).toEqual(['cockpit.shadow.dispose', 'cockpit.light.dispose']);
+    expect(cockpitLightSpy).toHaveBeenCalledTimes(1);
+    expect(cockpitShadowSpy).toHaveBeenCalledTimes(1);
 
     const disposeRig = makeHC2RendererRig('ULTRA');
-    const fullOrder: string[] = [];
-    vi.spyOn(disposeRig.cockpitSunLight.shadow, 'dispose').mockImplementation(() => {
-      fullOrder.push('cockpit.shadow.dispose');
-    });
-    vi.spyOn(disposeRig.cockpitSunLight, 'dispose').mockImplementation(() => {
-      fullOrder.push('cockpit.light.dispose');
-    });
-    vi.spyOn(disposeRig.sunLight.shadow, 'dispose').mockImplementation(() => {
-      fullOrder.push('sun.shadow.dispose');
-    });
-    vi.spyOn(disposeRig.sunLight, 'dispose').mockImplementation(() => {
-      fullOrder.push('sun.light.dispose');
-    });
+    const cShadowSpy = vi.spyOn(disposeRig.cockpitSunLight.shadow, 'dispose');
+    const cLightSpy = vi.spyOn(disposeRig.cockpitSunLight, 'dispose');
+    const sShadowSpy = vi.spyOn(disposeRig.sunLight.shadow, 'dispose');
+    const sLightSpy = vi.spyOn(disposeRig.sunLight, 'dispose');
     Object.assign(disposeRig.raw, {
       regions: { dispose: vi.fn() },
       arrivals: { dispose: vi.fn() },
@@ -793,12 +787,10 @@ describe('WorldRenderer HC2 Integration', () => {
       lockBeamMat: { dispose: vi.fn() },
     });
     WorldRenderer.prototype.dispose.call(disposeRig.raw);
-    expect(fullOrder).toEqual([
-      'cockpit.shadow.dispose',
-      'cockpit.light.dispose',
-      'sun.shadow.dispose',
-      'sun.light.dispose',
-    ]);
+    expect(cLightSpy).toHaveBeenCalledTimes(1);
+    expect(cShadowSpy).toHaveBeenCalledTimes(1);
+    expect(sLightSpy).toHaveBeenCalledTimes(1);
+    expect(sShadowSpy).toHaveBeenCalledTimes(1);
   });
 
   it('steps persistent CraftWeatheringState live, pushes to parked craft mounts, and exposes get/set API', () => {
@@ -936,5 +928,77 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(gov.recordFrame(150)).toBe(false);
     expect(gov.recordFrame(150)).toBe(true);
     expect(gov.qualityTier).toBe('PERF');
+  });
+
+  it('wires R3-B APIs: zero-alloc horizon scratch, eye/scenery/visor helpers, renderPaused metrics, and spaceTel bloom/collar/moisture', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 180, 0));
+
+    // Zero-alloc horizon params reuse scratch object
+    rig.wr.setExpeditionHorizonParams({ sinTheta: 0.97, horizonDipRad: 0.24 });
+    const firstRef = rig.raw.expeditionHorizonOverride;
+    rig.wr.setExpeditionHorizonParams({ sinTheta: 0.95, karmanFactor: 0.8 });
+    expect(rig.raw.expeditionHorizonOverride).toBe(firstRef);
+    expect((firstRef as { sinTheta?: number; horizonDipRad?: number }).sinTheta).toBe(0.95);
+    expect((firstRef as { horizonDipRad?: number }).horizonDipRad).toBeUndefined();
+    rig.wr.setExpeditionHorizonParams(null);
+    expect(rig.raw.expeditionHorizonOverride).toBeNull();
+
+    // Visor reset & landing scenery toggle
+    rig.wr.resetVisorEnvSmoothers();
+    expect(rig.helmetVisor.resetEnvSmoothers).toHaveBeenCalledTimes(1);
+    const setVisibleSpy = vi.fn();
+    rig.raw.surveyVisual = { setVisible: setVisibleSpy };
+    rig.wr.setLandingSceneryVisible(false);
+    rig.wr.setLandingSceneryVisible(true);
+    expect(setVisibleSpy).toHaveBeenNthCalledWith(1, false);
+    expect(setVisibleSpy).toHaveBeenNthCalledWith(2, true);
+
+    // 1P eye helper delegates cleanly when pilot mounted, null otherwise
+    const eyeOut = new THREE.Vector3();
+    expect(rig.wr.getOnFoot1PEyeWorldPos(eyeOut, -0.3)).toBeNull();
+    const getEyeSpy = vi.fn((out: THREE.Vector3) => out.set(1, 2, 3));
+    rig.raw.onFootPilot = { group: new THREE.Group(), getFirstPersonEyeWorldPos: getEyeSpy };
+    const eyeRes = rig.wr.getOnFoot1PEyeWorldPos(eyeOut, -0.3);
+    expect(eyeRes).toBe(eyeOut);
+    expect(getEyeSpy).toHaveBeenCalledWith(eyeOut, -0.3);
+
+    // renderPaused / activeDrawCalls reporting
+    rig.wr.setRenderPausedFlag(true);
+    const pausedMetrics = rig.wr.getPerfMetrics();
+    expect(pausedMetrics.renderPaused).toBe(true);
+    expect(pausedMetrics.activeDrawCalls).toBe(0);
+    rig.wr.setRenderPausedFlag(false);
+    const activeMetrics = rig.wr.getPerfMetrics();
+    expect(activeMetrics.renderPaused).toBe(false);
+    expect(activeMetrics.activeDrawCalls).toBe(activeMetrics.drawCalls);
+
+    // spaceTel wiring: whiteoutBloom -> bloomPass, condensationCollar -> aeroVisuals, canopyMoistureBurst -> canopy uRain/uMist (never uFrost/uIcing)
+    const aeroUpdateSpy = vi.fn();
+    rig.raw.aeroVisuals = { update: aeroUpdateSpy, kineticStreaksGroup: rig.kineticStreaksGroup };
+    const canopyUniforms = {
+      uRain: { value: 0.1 },
+      uMist: { value: 0.05 },
+      uFrost: { value: 0 },
+      uIcing: { value: 0 },
+    };
+    rig.raw.activeCanopyUniforms = canopyUniforms;
+    vi.spyOn(sim, 'getSpaceDynamicsTelemetry').mockReturnValue({
+      maxQ: { normalizedLoad: 0.95, structuralRumble: 0.4, condensationCollar: 0.77, overstressed: false },
+      cloudPunch: {
+        initialized: true, prevInCloudFactor: 0.8, prevAltM: 500, inCloudRate: -4,
+        whiteoutBloom: 0.9, canopyMoistureBurst: 0.8, breakoutImpulse: 0.9,
+        punchedOutThisTick: true, punchedInThisTick: false, lastEvent: 'EXIT_TOP', cooldownSec: 0.1,
+      },
+      vhfBlackout: { blackoutActive: false, signalLoss: 0, radioStatic: 0, navDrift: 0, plasmaIntensity: 0 },
+    } as unknown as ReturnType<typeof sim.getSpaceDynamicsTelemetry>);
+    const startBloom = (rig.raw.bloomPass as { strength: number }).strength;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect((rig.raw.bloomPass as { strength: number }).strength).toBeGreaterThan(startBloom);
+    expect(aeroUpdateSpy.mock.calls.at(-1)?.[8]).toBeCloseTo(0.77, 5);
+    expect(canopyUniforms.uRain.value).toBeCloseTo(0.8 * 0.72, 5);
+    expect(canopyUniforms.uMist.value).toBeCloseTo(0.8, 5);
+    expect(canopyUniforms.uFrost.value).toBe(0);
+    expect(canopyUniforms.uIcing.value).toBe(0);
   });
 });

@@ -202,6 +202,11 @@ export interface ParkourState {
   vaultDuration: number;
   vaultExitVx: number;
   vaultExitVz: number;
+  vaultHandX: number;
+  vaultHandY: number;
+  vaultHandZ: number;
+  vaultHandRightX: number;
+  vaultHandRightZ: number;
 
   vineAnchorX: number;
   vineAnchorY: number;
@@ -262,6 +267,14 @@ export interface ParkourStepOutput {
   activePieceId: string;
   waterDepth: number;
   inWater: boolean;
+  handTargetLX: number;
+  handTargetLY: number;
+  handTargetLZ: number;
+  handTargetRX: number;
+  handTargetRY: number;
+  handTargetRZ: number;
+  contactLockL: number;
+  contactLockR: number;
 }
 
 interface FaceProbeScratch {
@@ -365,6 +378,11 @@ export function createParkourState(x = 0, y = 0, z = 0, yawRad = 0): ParkourStat
     vaultDuration: 0.22,
     vaultExitVx: 0,
     vaultExitVz: 0,
+    vaultHandX: 0,
+    vaultHandY: 0,
+    vaultHandZ: 0,
+    vaultHandRightX: 1,
+    vaultHandRightZ: 0,
     vineAnchorX: 0,
     vineAnchorY: 0,
     vineAnchorZ: 0,
@@ -422,6 +440,14 @@ export function createParkourOutput(): ParkourStepOutput {
     activePieceId: '',
     waterDepth: 0,
     inWater: false,
+    handTargetLX: 0,
+    handTargetLY: 0,
+    handTargetLZ: 0,
+    handTargetRX: 0,
+    handTargetRY: 0,
+    handTargetRZ: 0,
+    contactLockL: 0,
+    contactLockR: 0,
   };
 }
 
@@ -943,6 +969,8 @@ function resetOutput(out: ParkourStepOutput): void {
   out.vineAttachedThisTick = false;
   out.flowSpamRejectedThisTick = false;
   out.obliqueLedgeRejectedThisTick = false;
+  out.contactLockL = 0;
+  out.contactLockR = 0;
 }
 
 function finalizeOutput(
@@ -974,6 +1002,95 @@ function finalizeOutput(
   out.activePieceId = state.activePieceId;
   out.waterDepth = depth;
   out.inWater = depth > 0.05 && state.y <= safeW + 0.05;
+
+  // Populate world-space hand IK targets & lock weights (zero-GC flat fields)
+  if (state.mode === 'vault') {
+    const t = clampVal(state.stateTimer / Math.max(0.08, state.vaultDuration), 0, 1);
+    const lock = t <= 0.85 ? 1 : clampVal((1 - t) / 0.15, 0, 1);
+    const isKong = state.lastVerb === 'kong_vault';
+    const rx = state.vaultHandRightX;
+    const rz = state.vaultHandRightZ;
+    if (isKong) {
+      out.handTargetLX = state.vaultHandX - rx * 0.22;
+      out.handTargetLY = state.vaultHandY;
+      out.handTargetLZ = state.vaultHandZ - rz * 0.22;
+      out.handTargetRX = state.vaultHandX + rx * 0.22;
+      out.handTargetRY = state.vaultHandY;
+      out.handTargetRZ = state.vaultHandZ + rz * 0.22;
+      out.contactLockL = lock;
+      out.contactLockR = lock;
+    } else {
+      out.handTargetLX = state.vaultHandX - rx * 0.18;
+      out.handTargetLY = state.vaultHandY;
+      out.handTargetLZ = state.vaultHandZ - rz * 0.18;
+      out.handTargetRX = state.vaultHandX + rx * 0.18;
+      out.handTargetRY = state.vaultHandY;
+      out.handTargetRZ = state.vaultHandZ + rz * 0.18;
+      out.contactLockL = lock;
+      out.contactLockR = 0;
+    }
+  } else if (state.mode === 'ledge_hang' || state.mode === 'ledge_mantle') {
+    const lipOffset = CAPSULE_RADIUS + 0.35;
+    const lipX = state.ledgeTargetX + state.wallNormalX * lipOffset;
+    const lipY = state.ledgeTargetY - 0.02;
+    const lipZ = state.ledgeTargetZ + state.wallNormalZ * lipOffset;
+    const rx = -state.wallNormalZ;
+    const rz = state.wallNormalX;
+    let lock = 1;
+    if (state.mode === 'ledge_mantle') {
+      const t = clampVal(state.stateTimer / Math.max(0.08, state.ledgeDuration), 0, 1);
+      lock = t <= 0.8 ? 1 : clampVal((1 - t) / 0.2, 0, 1);
+    }
+    out.handTargetLX = lipX - rx * 0.24;
+    out.handTargetLY = lipY;
+    out.handTargetLZ = lipZ - rz * 0.24;
+    out.handTargetRX = lipX + rx * 0.24;
+    out.handTargetRY = lipY;
+    out.handTargetRZ = lipZ + rz * 0.24;
+    out.contactLockL = lock;
+    out.contactLockR = lock;
+  } else if (state.mode === 'wall_climb') {
+    const wallX = state.x - state.wallNormalX * (CAPSULE_RADIUS + 0.02);
+    const wallZ = state.z - state.wallNormalZ * (CAPSULE_RADIUS + 0.02);
+    const rx = -state.wallNormalZ;
+    const rz = state.wallNormalX;
+    const osc = Math.sin(state.stateTimer * 14) * 0.14;
+    out.handTargetLX = wallX - rx * 0.22;
+    out.handTargetLY = state.y + 1.48 + osc;
+    out.handTargetLZ = wallZ - rz * 0.22;
+    out.handTargetRX = wallX + rx * 0.22;
+    out.handTargetRY = state.y + 1.48 - osc;
+    out.handTargetRZ = wallZ + rz * 0.22;
+    out.contactLockL = 1;
+    out.contactLockR = 1;
+  } else if (state.mode === 'vine_swing') {
+    const handY = state.y + CAPSULE_STANDING_HEIGHT * 0.72;
+    const dx = state.vineAnchorX - state.x;
+    const dy = state.vineAnchorY - handY;
+    const dz = state.vineAnchorZ - state.z;
+    const dLen = Math.hypot(dx, dy, dz);
+    const invD = dLen > 1e-4 ? 1 / dLen : 0;
+    const ux = invD > 0 ? dx * invD : 0;
+    const uy = invD > 0 ? dy * invD : 1;
+    const uz = invD > 0 ? dz * invD : 0;
+    out.handTargetLX = state.x;
+    out.handTargetLY = handY;
+    out.handTargetLZ = state.z;
+    out.handTargetRX = state.x + ux * 0.09;
+    out.handTargetRY = handY + uy * 0.09;
+    out.handTargetRZ = state.z + uz * 0.09;
+    out.contactLockL = 1;
+    out.contactLockR = 1;
+  } else {
+    out.handTargetLX = state.x;
+    out.handTargetLY = state.y + 1.1;
+    out.handTargetLZ = state.z;
+    out.handTargetRX = state.x;
+    out.handTargetRY = state.y + 1.1;
+    out.handTargetRZ = state.z;
+    out.contactLockL = 0;
+    out.contactLockR = 0;
+  }
 }
 
 function resolveLandingImpact(
@@ -1952,6 +2069,11 @@ export function stepParkour(
         state.vaultDuration = clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.14, 0.30);
         state.vaultExitVx = dirX * exitSpeed;
         state.vaultExitVz = dirZ * exitSpeed;
+        state.vaultHandX = _faceScratch.faceX + dirX * Math.min(0.22, thickness * 0.45);
+        state.vaultHandY = p.deckY + 0.02;
+        state.vaultHandZ = _faceScratch.faceZ + dirZ * Math.min(0.22, thickness * 0.45);
+        state.vaultHandRightX = -dirZ;
+        state.vaultHandRightZ = dirX;
         state.lastVaultRetainedRatio = retention;
 
         const verb: ParkourVerb = isKong ? 'kong_vault' : 'speed_vault';

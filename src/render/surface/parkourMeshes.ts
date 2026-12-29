@@ -114,21 +114,21 @@ const ELEVATED_KINDS = new Set<ParkourPieceKind>([
  * All emissiveIntensity values stay strictly <= 0.42 (<= 0.45 cap, << 0.94 bloom).
  */
 const ARCHETYPE_MATERIAL_SPECS: Record<ParkourPieceKind, ArchetypeMaterialSpec> = {
-  wall: { baseColor: 0x9b968e, roughness: 0.86, metalness: 0.04, emissiveIntensity: 0.34 },
-  vault_block: { baseColor: 0xa29c92, roughness: 0.82, metalness: 0.05, emissiveIntensity: 0.40 },
+  wall: { baseColor: 0x858a90, roughness: 0.86, metalness: 0.04, emissiveIntensity: 0.34 },
+  vault_block: { baseColor: 0x8a9096, roughness: 0.82, metalness: 0.05, emissiveIntensity: 0.40 },
   vault_rail: { baseColor: 0x6f7780, roughness: 0.36, metalness: 0.72, emissiveIntensity: 0.40 },
-  ledge: { baseColor: 0x948d83, roughness: 0.84, metalness: 0.05, emissiveIntensity: 0.38 },
+  ledge: { baseColor: 0x7d8389, roughness: 0.84, metalness: 0.05, emissiveIntensity: 0.38 },
   springboard: { baseColor: 0x566470, roughness: 0.38, metalness: 0.62, emissiveIntensity: 0.44 },
-  hex_pillar: { baseColor: 0x4f4b48, roughness: 0.88, metalness: 0.08, emissiveIntensity: 0.36 },
+  hex_pillar: { baseColor: 0x4b4e52, roughness: 0.88, metalness: 0.08, emissiveIntensity: 0.36 },
   vine_anchor: { baseColor: 0x6b5842, roughness: 0.90, metalness: 0.02, emissiveIntensity: 0.36 },
   snow_cushion: { baseColor: 0x8fb8cc, roughness: 0.88, metalness: 0.0, emissiveIntensity: 0.36 },
   thermal_vent: { baseColor: 0x423c3a, roughness: 0.91, metalness: 0.06, emissiveIntensity: 0.44 },
   ice_wall: { baseColor: 0x66a9c2, roughness: 0.24, metalness: 0.08, emissiveIntensity: 0.40 },
-  chimney_pair: { baseColor: 0x878079, roughness: 0.87, metalness: 0.05, emissiveIntensity: 0.34 },
+  chimney_pair: { baseColor: 0x787d82, roughness: 0.87, metalness: 0.05, emissiveIntensity: 0.34 },
 };
 
 const SKIRT_MATERIAL_SPEC: ArchetypeMaterialSpec = {
-  baseColor: 0x5c5854,
+  baseColor: 0x565c62,
   roughness: 0.88,
   metalness: 0.14,
   emissiveIntensity: 0.0,
@@ -172,6 +172,8 @@ varying float vPkCueMask;
 varying vec4 vPkCueState;
 varying float vPkGroundOffsetM;
 varying vec3 vPkLocalPos;
+varying vec3 vPkWorldPos;
+varying vec3 vPkWorldNormal;
 varying vec3 vPkInstColor;
 `;
 
@@ -180,6 +182,21 @@ vPkCueMask = aCueMask;
 vPkCueState = aCueState;
 vPkGroundOffsetM = aGroundOffsetM;
 vPkLocalPos = position;
+mat4 pkWorldMat = modelMatrix;
+#ifdef USE_INSTANCING
+  pkWorldMat = modelMatrix * instanceMatrix;
+#endif
+vec4 pkWp = pkWorldMat * vec4(position, 1.0);
+vPkWorldPos = pkWp.xyz;
+vec3 pkC0 = pkWorldMat[0].xyz;
+vec3 pkC1 = pkWorldMat[1].xyz;
+vec3 pkC2 = pkWorldMat[2].xyz;
+vec3 pkUnscaledN = vec3(
+  normal.x / max(dot(pkC0, pkC0), 1e-6),
+  normal.y / max(dot(pkC1, pkC1), 1e-6),
+  normal.z / max(dot(pkC2, pkC2), 1e-6)
+);
+vPkWorldNormal = normalize(pkC0 * pkUnscaledN.x + pkC1 * pkUnscaledN.y + pkC2 * pkUnscaledN.z + vec3(0.0, 1e-6, 0.0));
 vPkInstColor = vec3(1.0);
 #ifdef USE_INSTANCING_COLOR
   vPkInstColor = instanceColor.xyz;
@@ -199,6 +216,8 @@ varying float vPkCueMask;
 varying vec4 vPkCueState;
 varying float vPkGroundOffsetM;
 varying vec3 vPkLocalPos;
+varying vec3 vPkWorldPos;
+varying vec3 vPkWorldNormal;
 varying vec3 vPkInstColor;
 
 float pkHash21(vec2 p) {
@@ -207,15 +226,90 @@ float pkHash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
+float pkNoise2(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = pkHash21(cell);
+  float b = pkHash21(cell + vec2(1.0, 0.0));
+  float c = pkHash21(cell + vec2(0.0, 1.0));
+  float d = pkHash21(cell + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float pkFbm3(vec2 p) {
+  float acc = pkNoise2(p) * 0.56;
+  acc += pkNoise2(p * 2.13 + vec2(17.1, 31.7)) * 0.29;
+  acc += pkNoise2(p * 4.47 + vec2(9.3, 47.2)) * 0.15;
+  return acc;
+}
+
+vec3 pkTriplanarWeights(vec3 wn) {
+  vec3 aw = abs(wn);
+  vec3 w = aw * aw * aw * aw;
+  return w / max(w.x + w.y + w.z, 1e-4);
+}
+
+float pkJointMask1D(float coord, float periodM, float widthM) {
+  float d = abs(fract(coord / periodM + 0.5) - 0.5) * periodM;
+  return 1.0 - smoothstep(widthM * 0.35, widthM, d);
+}
+
+vec2 pkEvalConcreteDetail(vec3 worldPos, vec3 worldNormal, float baseRough) {
+  vec3 wn = normalize(worldNormal + vec3(0.0, 1e-6, 0.0));
+  vec3 tw = pkTriplanarWeights(wn);
+  float camDist = length(cameraPosition - worldPos);
+  float nearDetail = 1.0 - smoothstep(28.0, 120.0, camDist);
+  float concreteWeight = smoothstep(0.42, 0.78, baseRough);
+
+  // Triplanar world-space multi-octave concrete/stone mineral grain (zero UV stretch).
+  float macroX = pkFbm3(worldPos.zy * 0.55);
+  float macroY = pkFbm3(worldPos.xz * 0.55);
+  float macroZ = pkFbm3(worldPos.xy * 0.55);
+  float macro = macroX * tw.x + macroY * tw.y + macroZ * tw.z;
+
+  float fineX = pkNoise2(worldPos.zy * 4.8 + vec2(11.3, 2.7)) * 0.62 + pkNoise2(worldPos.zy * 13.5) * 0.38;
+  float fineY = pkNoise2(worldPos.xz * 4.8 + vec2(11.3, 2.7)) * 0.62 + pkNoise2(worldPos.xz * 13.5) * 0.38;
+  float fineZ = pkNoise2(worldPos.xy * 4.8 + vec2(11.3, 2.7)) * 0.62 + pkNoise2(worldPos.xy * 13.5) * 0.38;
+  float fine = fineX * tw.x + fineY * tw.y + fineZ * tw.z;
+
+  float grainVal = mix(0.5, macro * 0.60 + fine * 0.40, 0.42 + 0.58 * nearDetail);
+
+  // Subtle 2m panel seams & 4m structural pier expansion joints.
+  float seamH = max(pkJointMask1D(worldPos.x, 2.0, 0.045), pkJointMask1D(worldPos.z, 2.0, 0.045)) * 0.55;
+  float seamH4 = max(pkJointMask1D(worldPos.x, 4.0, 0.065), pkJointMask1D(worldPos.z, 4.0, 0.065)) * 0.90;
+  float horizJoint = max(seamH, seamH4);
+
+  float vertLift = pkJointMask1D(worldPos.y, 2.0, 0.045) * 0.55;
+  float vertBay = max(
+    pkJointMask1D(worldPos.x, 4.0, 0.065) * tw.z,
+    pkJointMask1D(worldPos.z, 4.0, 0.065) * tw.x
+  ) * 0.85;
+  float sideJoint = max(vertLift, vertBay);
+
+  float joint = (horizJoint * tw.y + sideJoint * (1.0 - tw.y)) * nearDetail * concreteWeight;
+  return vec2(grainVal, clamp(joint, 0.0, 1.0));
+}
+
 vec3 pkBiomeBodyTint(vec3 baseRgb, float styleCode) {
   if (styleCode < 0.5) return baseRgb;
   if (styleCode < 1.5) return mix(baseRgb, baseRgb * vec3(0.76, 0.90, 1.04), 0.38);
-  if (styleCode < 2.5) return mix(baseRgb, baseRgb * vec3(0.76, 0.70, 0.64), 0.32);
+  if (styleCode < 2.5) return mix(baseRgb, baseRgb * vec3(0.80, 0.78, 0.76), 0.28);
   if (styleCode < 3.5) return mix(baseRgb, baseRgb * vec3(0.74, 0.90, 0.92), 0.30);
   return mix(baseRgb, baseRgb * vec3(0.84, 0.94, 0.78), 0.30);
 }
 
-vec3 pkEvalTrimColor(vec3 bodyBase, vec3 cueTint, vec4 cueState, float cueMask, vec3 localPos, float groundOffsetM) {
+vec3 pkEvalTrimColor(
+  vec3 bodyBase,
+  vec3 cueTint,
+  vec4 cueState,
+  float cueMask,
+  vec3 localPos,
+  vec3 worldPos,
+  vec3 worldNormal,
+  float groundOffsetM,
+  float baseRough
+) {
   float cueStrength = clamp(cueState.x, 0.0, 1.0);
   float styleCode = cueState.y;
   float wetness = clamp(cueState.z, 0.0, 1.0);
@@ -235,15 +329,33 @@ vec3 pkEvalTrimColor(vec3 bodyBase, vec3 cueTint, vec4 cueState, float cueMask, 
   // Dampen body albedo near water lines.
   body *= mix(1.0, 0.76, wetness * 0.62);
 
-  // Micro mineral grain breaks up flat matte slabs with zero texture fetch.
-  float grain = pkHash21(floor((localPos.xz + vec2(localPos.y * 1.73, localPos.y * 0.91)) * 22.0));
-  body *= 0.95 + 0.08 * grain;
+  // World-space multi-octave concrete/stone mineral grain + 2m/4m pier expansion joints.
+  vec2 detail = pkEvalConcreteDetail(worldPos, worldNormal, baseRough);
+  float grain = detail.x;
+  float joint = detail.y;
+  float concreteWeight = smoothstep(0.42, 0.78, baseRough);
+
+  body *= mix(0.91, 1.09, grain);
+  body *= mix(1.0, 0.80, joint * 0.72);
+
+  // Organic weathered edge bevel wear along slab/pier arrises (modulated by world-space noise).
+  vec3 lp = abs(localPos);
+  float ex = max(0.0, 0.5 - lp.x);
+  float ey = max(0.0, 0.5 - lp.y);
+  float ez = max(0.0, 0.5 - lp.z);
+  float dMin1 = min(ex, min(ey, ez));
+  float dMax1 = max(ex, max(ey, ez));
+  float dMid = ex + ey + ez - dMin1 - dMax1;
+  float bevelBand = 1.0 - smoothstep(0.008, 0.055, dMid);
+  float chipNoise = pkNoise2(worldPos.xz * 6.5 + vec2(worldPos.y * 5.3, worldPos.y * 2.9));
+  float edgeWear = bevelBand * smoothstep(0.28, 0.82, chipNoise) * concreteWeight;
+  body = mix(body, body * 1.12 + vec3(0.03), edgeWear * 0.55);
 
   float dimMix = mix(0.42, 1.0, clamp(uPureFlowDim, 0.0, 1.0));
   float trimWeight = clamp(cueMask * (0.38 + 0.56 * cueStrength) * dimMix, 0.0, 0.92);
 
-  // Subtle style-specific patina modulation on the trim strip.
-  float shimmer = 0.94 + 0.06 * sin(uParkourTime * 2.1 + localPos.x * 6.0 + localPos.z * 6.0);
+  // Subtle style-specific patina modulation on the trim strip (world-space phase).
+  float shimmer = 0.94 + 0.06 * sin(uParkourTime * 2.1 + worldPos.x * 1.4 + worldPos.z * 1.4);
   vec3 naturalEdge = cueTint;
   if (styleCode > 1.5 && styleCode < 2.5) {
     // Amber rim gets gentle volcanic warmth breathing.
@@ -259,10 +371,12 @@ vec3 pkEvalTrimColor(vec3 bodyBase, vec3 cueTint, vec4 cueState, float cueMask, 
   return clamp(mix(body, naturalEdge, trimWeight), 0.0, 1.0);
 }
 
-float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask) {
+float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask, vec3 worldPos, vec3 worldNormal) {
   float styleCode = cueState.y;
   float wetness = clamp(cueState.z, 0.0, 1.0);
-  float r = mix(baseRough, max(0.18, baseRough * 0.48), wetness * 0.72);
+  vec2 detail = pkEvalConcreteDetail(worldPos, worldNormal, baseRough);
+  float r = baseRough + (detail.x - 0.5) * 0.14 + detail.y * 0.08;
+  r = mix(r, max(0.18, r * 0.48), wetness * 0.72);
   if (cueMask > 0.05) {
     if (styleCode < 0.5) {
       // Matte mineral oxide chalk edge lip.
@@ -302,20 +416,41 @@ vec3 pkEvalCueEmissive(vec3 baseEmissive, vec3 cueTint, vec4 cueState, float cue
 
 export const PARKOUR_THERMAL_PLUME_VERT = /* glsl */ `
 attribute vec4 aPlumeMeta;
+attribute float aPlumePart;
 uniform float uParkourTime;
 varying vec2 vPlumeUv;
 varying vec4 vPlumeMeta;
+varying vec3 vPlumeViewNormal;
+varying vec3 vPlumeViewDir;
+varying float vPlumePart;
 
 void main() {
   vPlumeUv = uv;
   vPlumeMeta = aPlumeMeta;
+  vPlumePart = aPlumePart;
   vec3 pos = position;
   float phase = aPlumeMeta.x;
   float sway = aPlumeMeta.y;
   float rise = smoothstep(0.0, 1.0, uv.y);
+  float breath = 1.0 + 0.08 * sin(uv.y * 6.0 - uParkourTime * 2.4 + phase) * rise;
+  pos.x *= breath;
+  pos.z *= breath;
   pos.x += sin(uv.y * 5.2 - uParkourTime * 2.1 + phase) * sway * rise;
   pos.z += cos(uv.y * 4.4 - uParkourTime * 1.7 + phase * 1.3) * sway * rise;
-  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(pos, 1.0);
+
+  mat4 mvInst = modelViewMatrix * instanceMatrix;
+  vec4 mvPos = mvInst * vec4(pos, 1.0);
+  vec3 c0 = mvInst[0].xyz;
+  vec3 c1 = mvInst[1].xyz;
+  vec3 c2 = mvInst[2].xyz;
+  vec3 invN = vec3(
+    normal.x / max(dot(c0, c0), 1e-6),
+    normal.y / max(dot(c1, c1), 1e-6),
+    normal.z / max(dot(c2, c2), 1e-6)
+  );
+  vPlumeViewNormal = normalize(c0 * invN.x + c1 * invN.y + c2 * invN.z + vec3(0.0, 1e-6, 0.0));
+  vPlumeViewDir = normalize(-mvPos.xyz + vec3(0.0, 0.0, 1e-6));
+  gl_Position = projectionMatrix * mvPos;
 }
 `;
 
@@ -324,6 +459,9 @@ uniform float uPureFlowDim;
 uniform float uParkourTime;
 varying vec2 vPlumeUv;
 varying vec4 vPlumeMeta;
+varying vec3 vPlumeViewNormal;
+varying vec3 vPlumeViewDir;
+varying float vPlumePart;
 
 float tpHash21(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -349,19 +487,47 @@ void main() {
   float dimGain = mix(0.28, 1.0, flowDim);
 
   float rise = clamp(vPlumeUv.y, 0.0, 1.0);
-  float fadeBottom = smoothstep(0.0, 0.14, rise);
-  float fadeTop = 1.0 - smoothstep(0.55, 1.0, rise);
-  float n1 = tpNoise2(vec2(vPlumeUv.x * 5.0 + phase, rise * 3.8 - uParkourTime * 1.45));
-  float n2 = tpNoise2(vec2(vPlumeUv.x * 9.0 - phase * 0.7, rise * 7.2 - uParkourTime * 2.35));
-  float wisp = smoothstep(0.22, 0.88, n1 * 0.62 + n2 * 0.38);
+  vec3 N = normalize(vPlumeViewNormal + vec3(0.0, 1e-6, 0.0));
+  vec3 V = normalize(vPlumeViewDir + vec3(0.0, 0.0, 1e-6));
+  float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
 
-  vec3 baseEmber = vec3(0.45, 0.21, 0.07);
-  vec3 warmSteam = vec3(0.38, 0.33, 0.30);
-  vec3 col = mix(baseEmber, warmSteam, smoothstep(0.08, 0.68, rise));
+  // Soft Fresnel edge roll-off on outer shell + horizontal edge fade on crossed inner fins.
+  float shellFade = pow(ndotv, 1.6);
+  float finEdgeX = smoothstep(0.0, 0.28, vPlumeUv.x) * (1.0 - smoothstep(0.72, 1.0, vPlumeUv.x));
+  float finFade = finEdgeX * smoothstep(0.05, 0.36, ndotv);
+  float edgeFade = mix(shellFade, finFade, clamp(vPlumePart, 0.0, 1.0));
+
+  float fadeBottom = smoothstep(0.0, 0.16, rise);
+  float fadeTop = 1.0 - smoothstep(0.46, 1.0, rise);
+
+  // Periodic cylindrical coordinates eliminate vertical UV seam on the outer shell.
+  float ang = vPlumeUv.x * 6.2831853;
+  vec2 ringCoord = vec2(cos(ang), sin(ang));
+  float n1 = tpNoise2(ringCoord * 1.6 + vec2(phase, rise * 2.8 - uParkourTime * 1.15));
+  float n2 = tpNoise2(ringCoord * 3.2 - vec2(phase * 0.7, rise * 5.4 - uParkourTime * 2.05));
+  float n3 = tpNoise2(ringCoord * 6.1 + vec2(phase * 1.3, rise * 9.2 - uParkourTime * 3.20));
+  float wisp = smoothstep(0.18, 0.90, n1 * 0.48 + n2 * 0.34 + n3 * 0.18);
+
+  // Layered rising ember wisps and sparse spark flecks near the volcanic throat.
+  float emberField = tpNoise2(ringCoord * 5.2 + vec2(phase * 2.1, rise * 7.6 - uParkourTime * 3.55));
+  float emberWisp = smoothstep(0.54, 0.88, emberField) * (1.0 - smoothstep(0.18, 0.84, rise));
+  float sparkNoise = tpNoise2(ringCoord * 11.5 - vec2(phase * 1.7, rise * 14.0 - uParkourTime * 4.8));
+  float sparkFleck = smoothstep(0.84, 0.96, sparkNoise) * (1.0 - smoothstep(0.12, 0.72, rise));
+
+  // Soft caldera base glow hugging the lower fumarole mouth.
+  float baseGlow = exp(-rise * 5.0) * fadeBottom;
+
+  vec3 baseEmber = vec3(0.54, 0.24, 0.08);
+  vec3 hotCore = vec3(0.62, 0.36, 0.12);
+  vec3 warmSteam = vec3(0.40, 0.36, 0.34);
+  vec3 col = mix(baseEmber, warmSteam, smoothstep(0.10, 0.68, rise));
+  col = mix(col, hotCore, clamp(emberWisp * 0.55 + baseGlow * 0.45 + sparkFleck * 0.85, 0.0, 0.9));
+
   float flicker = 0.84 + 0.16 * sin(uParkourTime * 4.2 + phase * 3.0);
-  col = clamp(col * flicker * mix(0.55, 1.0, flowDim), vec3(0.0), vec3(0.45));
+  col = clamp(col * flicker * mix(0.55, 1.0, flowDim), vec3(0.0), vec3(0.58));
 
-  float alpha = clamp(fadeBottom * fadeTop * (0.34 + 0.66 * wisp) * heatStrength * 0.56 * dimGain, 0.0, 0.62);
+  float bodyDensity = (0.28 + 0.72 * wisp) * 0.54 + emberWisp * 0.24 + sparkFleck * 0.28 + baseGlow * 0.30;
+  float alpha = clamp(fadeBottom * fadeTop * edgeFade * bodyDensity * heatStrength * dimGain, 0.0, 0.68);
   if (alpha < 0.01) discard;
   gl_FragColor = vec4(col, alpha);
 }
@@ -503,11 +669,11 @@ function applyParkourShaderPatch(
       .replace('#include <common>', `#include <common>\n${PARKOUR_CUE_FRAGMENT_PARS}`)
       .replace(
         '#include <color_fragment>',
-        /* glsl */ `diffuseColor.rgb = pkEvalTrimColor(diffuseColor.rgb, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos, vPkGroundOffsetM);`,
+        /* glsl */ `diffuseColor.rgb = pkEvalTrimColor(diffuseColor.rgb, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos, vPkWorldPos, vPkWorldNormal, vPkGroundOffsetM, roughness);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        /* glsl */ `#include <roughnessmap_fragment>\nroughnessFactor = pkEvalRoughness(roughnessFactor, vPkCueState, vPkCueMask);`,
+        /* glsl */ `#include <roughnessmap_fragment>\nroughnessFactor = pkEvalRoughness(roughnessFactor, vPkCueState, vPkCueMask, vPkWorldPos, vPkWorldNormal);`,
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -949,66 +1115,108 @@ function buildVineRopeGeometry(): THREE.BufferGeometry {
 /** Hollow tapered cylinder + crossed inner fins rising y ∈ [0.0, 1.0] for thermal fumarole plumes. */
 function buildThermalPlumeGeometry(): THREE.BufferGeometry {
   const pos: number[] = [];
+  const norm: number[] = [];
   const uv: number[] = [];
-  const segs = 10;
-  const rings = 4;
+  const part: number[] = [];
+  const segs = 14;
+  const rings = 6;
   const rBase = 0.42;
   const rTop = 0.88;
+  const slopeY = -(rTop - rBase);
+
+  const pushTri = (
+    ax: number, ay: number, az: number, anx: number, any: number, anz: number, au: number, av: number,
+    bx: number, by: number, bz: number, bnx: number, bny: number, bnz: number, bu: number, bv: number,
+    cx: number, cy: number, cz: number, cnx: number, cny: number, cnz: number, cu: number, cv: number,
+    partCode: number,
+  ) => {
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    norm.push(anx, any, anz, bnx, bny, bnz, cnx, cny, cnz);
+    uv.push(au, av, bu, bv, cu, cv);
+    part.push(partCode, partCode, partCode);
+  };
 
   for (let r = 0; r < rings; r++) {
     const v0 = r / rings;
     const v1 = (r + 1) / rings;
-    const rad0 = rBase + (rTop - rBase) * v0;
-    const rad1 = rBase + (rTop - rBase) * v1;
+    const rad0 = rBase + (rTop - rBase) * Math.pow(v0, 1.08);
+    const rad1 = rBase + (rTop - rBase) * Math.pow(v1, 1.08);
     for (let i = 0; i < segs; i++) {
       const u0 = i / segs;
       const u1 = (i + 1) / segs;
       const a0 = u0 * Math.PI * 2;
       const a1 = u1 * Math.PI * 2;
-      const x00 = Math.cos(a0) * rad0;
-      const z00 = Math.sin(a0) * rad0;
-      const x10 = Math.cos(a1) * rad0;
-      const z10 = Math.sin(a1) * rad0;
-      const x11 = Math.cos(a1) * rad1;
-      const z11 = Math.sin(a1) * rad1;
-      const x01 = Math.cos(a0) * rad1;
-      const z01 = Math.sin(a0) * rad1;
+      const c0 = Math.cos(a0);
+      const s0 = Math.sin(a0);
+      const c1 = Math.cos(a1);
+      const s1 = Math.sin(a1);
 
-      pos.push(
-        x00, v0, z00, x10, v0, z10, x11, v1, z11,
-        x00, v0, z00, x11, v1, z11, x01, v1, z01,
+      const n0Len = Math.hypot(c0, slopeY, s0) || 1;
+      const n1Len = Math.hypot(c1, slopeY, s1) || 1;
+      const n0x = c0 / n0Len;
+      const n0y = slopeY / n0Len;
+      const n0z = s0 / n0Len;
+      const n1x = c1 / n1Len;
+      const n1y = slopeY / n1Len;
+      const n1z = s1 / n1Len;
+
+      const x00 = c0 * rad0;
+      const z00 = s0 * rad0;
+      const x10 = c1 * rad0;
+      const z10 = s1 * rad0;
+      const x11 = c1 * rad1;
+      const z11 = s1 * rad1;
+      const x01 = c0 * rad1;
+      const z01 = s0 * rad1;
+
+      pushTri(
+        x00, v0, z00, n0x, n0y, n0z, u0, v0,
+        x10, v0, z10, n1x, n1y, n1z, u1, v0,
+        x11, v1, z11, n1x, n1y, n1z, u1, v1,
+        0.0,
       );
-      uv.push(
-        u0, v0, u1, v0, u1, v1,
-        u0, v0, u1, v1, u0, v1,
+      pushTri(
+        x00, v0, z00, n0x, n0y, n0z, u0, v0,
+        x11, v1, z11, n1x, n1y, n1z, u1, v1,
+        x01, v1, z01, n0x, n0y, n0z, u0, v1,
+        0.0,
       );
     }
   }
 
-  // Two crossed vertical core fins keep plume readable from top-down and sprint angles.
+  // Two crossed vertical core fins keep plume volumetric from top-down and sprint angles
+  // while remaining tucked inside the outer Fresnel-faded shell.
   for (let p = 0; p < 2; p++) {
     const ang = p * Math.PI * 0.5 + 0.35;
     const dx = Math.cos(ang);
     const dz = Math.sin(ang);
+    const fnx = -dz;
+    const fnz = dx;
     for (let r = 0; r < rings; r++) {
       const v0 = r / rings;
       const v1 = (r + 1) / rings;
-      const w0 = 0.34 + 0.28 * v0;
-      const w1 = 0.34 + 0.28 * v1;
-      pos.push(
-        -dx * w0, v0, -dz * w0, dx * w0, v0, dz * w0, dx * w1, v1, dz * w1,
-        -dx * w0, v0, -dz * w0, dx * w1, v1, dz * w1, -dx * w1, v1, -dz * w1,
+      const w0 = 0.28 + 0.30 * Math.pow(v0, 0.85);
+      const w1 = 0.28 + 0.30 * Math.pow(v1, 0.85);
+      pushTri(
+        -dx * w0, v0, -dz * w0, fnx, 0, fnz, 0, v0,
+        dx * w0, v0, dz * w0, fnx, 0, fnz, 1, v0,
+        dx * w1, v1, dz * w1, fnx, 0, fnz, 1, v1,
+        1.0,
       );
-      uv.push(
-        0, v0, 1, v0, 1, v1,
-        0, v0, 1, v1, 0, v1,
+      pushTri(
+        -dx * w0, v0, -dz * w0, fnx, 0, fnz, 0, v0,
+        dx * w1, v1, dz * w1, fnx, 0, fnz, 1, v1,
+        -dx * w1, v1, -dz * w1, fnx, 0, fnz, 0, v1,
+        1.0,
       );
     }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('aPlumePart', new THREE.Float32BufferAttribute(part, 1));
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return geo;
@@ -1393,7 +1601,7 @@ export function buildParkourMeshes(
     mesh.receiveShadow = receiveShadow;
     mesh.count = skirtEntries.length;
 
-    _color.setHex(0x64605b);
+    _color.setHex(0x60666c);
     for (let i = 0; i < skirtEntries.length; i++) {
       const e = skirtEntries[i];
       _pos.set(e.x, e.y, e.z);

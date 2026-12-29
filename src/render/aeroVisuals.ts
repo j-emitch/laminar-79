@@ -710,14 +710,21 @@ export class AeroVisualsSystem {
     sunDirWorld: { x: number; y: number; z: number },
     sunColor: THREE.Color,
     dt: number,
-    opts?: AeroVisualsUpdateOpts
+    opts?: AeroVisualsUpdateOpts,
+    condensationCollarBoost = 0
   ): void {
     const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.08);
     this.setTier(player.tier);
 
     // 1. Update Dewpoint Wing / LEX Vapor Condensation Cones
-    const cond = clamp(player.aero.condensationIntensity ?? 0, 0, 1);
-    const spanFrac = clamp(player.aero.condensationSpanFraction ?? cond, 0, 1);
+    const safeCollarBoost = Number.isFinite(condensationCollarBoost)
+      ? clamp(condensationCollarBoost, 0, 1)
+      : 0;
+    const cond = Math.max(clamp(player.aero.condensationIntensity ?? 0, 0, 1), safeCollarBoost);
+    const spanFrac = Math.max(
+      clamp(player.aero.condensationSpanFraction ?? cond, 0, 1),
+      safeCollarBoost * 0.85
+    );
     const leftSep = clamp(player.aero.leftWingSepX ?? player.aero.separationX ?? 1, 0, 1);
     const rightSep = clamp(player.aero.rightWingSepX ?? player.aero.separationX ?? 1, 0, 1);
     const bendL = player.aero.wingBendLeftRad ?? 0;

@@ -183,13 +183,29 @@ function localToWorldXYZ(
 const GEO_CUSTOM_ATTRS = ['aPart', 'aArchT', 'aRockAO'] as const;
 const COLLAR_CUSTOM_ATTRS = ['aDepthAtten', 'aCollarMeta', 'aCollarLocalXZ'] as const;
 
+interface StrobeBatchEntry {
+  mesh: THREE.Mesh;
+  colorValue: THREE.Color;
+  intensity: { value: number };
+  baseRadius: number;
+  maxRadius: number;
+  maxDist: number;
+}
+
 interface LandmarkMaterialCaches {
   geoMats: Map<number, THREE.ShaderMaterial>;
   archMats: Map<string, THREE.ShaderMaterial>;
+  emissiveMats: Map<string, { mat: THREE.ShaderMaterial; colorValue: THREE.Color }>;
   lanternGlassMat: THREE.ShaderMaterial | null;
   solarCollectorMat: THREE.ShaderMaterial | null;
   solarHaloMat: THREE.ShaderMaterial | null;
+  solarMirrorMat: THREE.ShaderMaterial | null;
   surfCollarMat: THREE.ShaderMaterial | null;
+  icicleMat: THREE.ShaderMaterial | null;
+  vinesMat: THREE.ShaderMaterial | null;
+  crownFoliageMat: THREE.ShaderMaterial | null;
+  oceanBeamMat: THREE.ShaderMaterial | null;
+  strobeEntries: StrobeBatchEntry[];
   reflectionMacroMats: Set<THREE.Material>;
   planarClipUniforms: Array<Record<string, THREE.IUniform>>;
 }
@@ -198,10 +214,17 @@ function createLandmarkMaterialCaches(): LandmarkMaterialCaches {
   return {
     geoMats: new Map(),
     archMats: new Map(),
+    emissiveMats: new Map(),
     lanternGlassMat: null,
     solarCollectorMat: null,
     solarHaloMat: null,
+    solarMirrorMat: null,
     surfCollarMat: null,
+    icicleMat: null,
+    vinesMat: null,
+    crownFoliageMat: null,
+    oceanBeamMat: null,
+    strobeEntries: [],
     reflectionMacroMats: new Set(),
     planarClipUniforms: [],
   };
@@ -961,19 +984,27 @@ function createGeologicalLandmarkMaterial(
           basalt *= mix(1.0, 0.24, clamp(wetBand * 0.86 + drenchCore * 0.14, 0.0, 1.0));
           basalt = mix(basalt, basalt * vec3(0.84, 0.96, 1.08), wetBand * 0.56);
 
-          // Crisp lacy white sea-foam splash line clinging to basalt rock crevices & rising with surf surge!
-          float foamLaceA = ridgedNoise2(vWorldPos.xz * 0.36 + vec2(uTime * 0.36, -uTime * 0.28));
-          float foamLaceB = vnoise2(vWorldPos.xz * 1.05 - vec2(uTime * 0.48, uTime * 0.24));
-          float splashCrest = (1.0 - smoothstep(0.05, 3.15, abs(tideH - 0.72)));
-          float waterContact = (1.0 - smoothstep(-0.25, 1.35, tideH)) * smoothstep(-2.4, -0.35, tideH);
-          float foamDrive = foamLaceA * 0.58 + foamLaceB * 0.42 + hexJoint * 0.22 + waterContact * 0.52;
-          float splashLine = clamp(
-            max(splashCrest * smoothstep(0.28, 0.72, foamDrive), waterContact * smoothstep(0.18, 0.58, foamDrive) * 0.92),
+          // Crisp lacy sea-foam splash wisps broken up by high-frequency vertical noise & wave-height modulation!
+          float foamLaceA = ridgedNoise2(vWorldPos.xz * 0.42 + vec2(uTime * 0.36, -uTime * 0.28));
+          float foamLaceB = vnoise2(vWorldPos.xz * 1.35 - vec2(uTime * 0.48, uTime * 0.24));
+          float foamVertHi = vnoise2(vec2(vWorldPos.x * 1.25 + vWorldPos.z * 0.95, aboveWater * 2.35 - uTime * 0.58));
+          float foamVertMid = ridgedNoise2(vec2(vWorldPos.x * 0.72 - vWorldPos.z * 0.88, aboveWater * 1.45 + uTime * 0.32));
+          float waveMod = clamp(
+            0.22 + 0.78 * smoothstep(-0.65, 1.05, sin(uTime * 2.3 + vWorldPos.x * 0.16 - vWorldPos.z * 0.13) + 0.65 * (foamVertMid - 0.45)),
             0.0,
             1.0
           );
-          vec3 seaFoamCol = vec3(0.88, 0.97, 0.99);
-          albedo = mix(basalt, seaFoamCol, splashLine * 0.90);
+          float tideHBreak = tideH + (foamVertHi - 0.5) * 1.65 + (foamVertMid - 0.5) * 1.15;
+          float splashCrest = (1.0 - smoothstep(0.08, 2.25, abs(tideHBreak - 0.82))) * waveMod;
+          float waterContact = (1.0 - smoothstep(-0.22, 0.95, tideHBreak)) * smoothstep(-2.1, -0.35, tideHBreak);
+          float foamDrive = foamLaceA * 0.34 + foamLaceB * 0.26 + foamVertHi * 0.24 + foamVertMid * 0.16 + hexJoint * 0.18 + waterContact * 0.24;
+          float splashLine = clamp(
+            max(splashCrest * smoothstep(0.42, 0.84, foamDrive), waterContact * smoothstep(0.36, 0.76, foamDrive) * 0.72),
+            0.0,
+            1.0
+          );
+          vec3 seaFoamCol = vec3(0.86, 0.95, 0.98);
+          albedo = mix(basalt, seaFoamCol, splashLine * 0.58);
 
           // Turquoise coral-lagoon upward caustic bounce light kissing wet tidal basalt & overhanging sea-cave soffit!
           float causticShim = 0.74 + 0.26 * sin(vWorldPos.x * 0.38 + uTime * 1.9) * cos(vWorldPos.z * 0.38 - uTime * 1.6);
@@ -1513,8 +1544,14 @@ function createArchitecturalLandmarkMaterial(
 function createHazeFadedEmissiveMaterial(
   initialColor: THREE.Color,
   env: SharedEnvUniforms,
-  disposables: Array<{ dispose(): void }>
+  disposables: Array<{ dispose(): void }>,
+  caches?: LandmarkMaterialCaches
 ): { mat: THREE.ShaderMaterial; colorValue: THREE.Color } {
+  const cacheKey = initialColor.getHexString();
+  const cached = caches?.emissiveMats.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
   const colorValue = initialColor.clone();
   const mat = new THREE.ShaderMaterial({
     fog: false,
@@ -1595,7 +1632,9 @@ function createHazeFadedEmissiveMaterial(
     `,
   });
   disposables.push(mat);
-  return { mat, colorValue };
+  const entry = { mat, colorValue };
+  caches?.emissiveMats.set(cacheKey, entry);
+  return entry;
 }
 
 /**
@@ -1607,7 +1646,9 @@ function createLongRangeStrobeMesh(
   initialColor: THREE.Color,
   baseRadius: number,
   maxRadius: number,
-  disposables: Array<{ dispose(): void }>
+  disposables: Array<{ dispose(): void }>,
+  caches?: LandmarkMaterialCaches,
+  maxDist = 2600
 ): { mesh: THREE.Mesh; colorValue: THREE.Color; intensity: { value: number } } {
   const geo = new THREE.PlaneGeometry(1, 1);
   const colorValue = initialColor.clone();
@@ -1667,6 +1708,9 @@ function createLongRangeStrobeMesh(
   mesh.frustumCulled = false;
   mesh.renderOrder = 6;
   disposables.push(geo, mat);
+  if (caches) {
+    caches.strobeEntries.push({ mesh, colorValue, intensity, baseRadius, maxRadius, maxDist });
+  }
   return { mesh, colorValue, intensity };
 }
 
@@ -1752,8 +1796,8 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
   const isBasalt = spec.partMode === 'basalt';
   const isIce = spec.partMode === 'ice';
   const isSandstone = spec.partMode === 'sandstone';
-  const segU = isBasalt ? 68 : 60;
-  const segV = isBasalt ? 32 : 28;
+  const segU = isBasalt ? 48 : 52;
+  const segV = isBasalt ? 22 : 24;
   const rows = segU + 1;
   const cols = segV + 1;
 
@@ -2152,23 +2196,33 @@ function buildHexBasaltColumnClusterGeometry(
       pushRingStrip(subRing, splashRing, 0.38, archT, botAO, midAO);
       pushRingStrip(splashRing, topRing, 0.45, archT, midAO, topAO);
     } else if (hasSplashFlare) {
-      // Low tide-washed splash-zone stepping columns (topY <= waterY + 5.2m): broad organically flared footing!
-      const fSub = clamp((subShelfY - bottomY) / h, 0.12, 0.78);
+      // Low tide-washed coastal basalt shelves (topY <= waterY + 5.2m): organic bevel/taper into irregular sloped rocks!
+      const fSub = clamp((subShelfY - bottomY) / h, 0.12, 0.72);
       const rSub = radiusBot * (1.0 + splashFlare * 1.18);
-      const rDeep = radiusBot * (1.0 + splashFlare * 1.46);
-      const botRing = makeRing(0.0, bottomY, rDeep, false, 0.16);
-      const subRing = makeRing(fSub, bottomY + fSub * h, rSub, false, 0.14);
-      topRing = makeRing(1.0, topY, radiusTop * (1.0 + splashFlare * 0.24), true, 0.06);
+      const rDeep = radiusBot * (1.0 + splashFlare * 1.48);
+      const rBevel = radiusTop * (0.62 + splashFlare * 0.14);
+      const slopeBoost = 1.65;
+      const botRing = makeRing(0.0, bottomY, rDeep, false, 0.22);
+      const subRing = makeRing(fSub, bottomY + fSub * h, rSub, false, 0.20);
+      topRing = makeRing(1.0, topY, rBevel, false, 0.24);
+      // Apply stronger organic slope across top ring vertices instead of boxy flat-topped step
+      for (let s = 0; s < 6; s++) {
+        const a = rotY + (s / 6) * Math.PI * 2;
+        const slopeTilt = (Math.cos(a) * capSlopeX + Math.sin(a) * capSlopeZ) * radiusTop * slopeBoost;
+        const stepJag = (hash3(cx * 0.37 + s, topY * 0.29, cz * 0.37) - 0.52) * Math.min(1.4, h * 0.16);
+        topRing[s][1] += slopeTilt + stepJag;
+      }
 
       pushRingStrip(botRing, subRing, 0.30, archT, botAO, botAO);
-      pushRingStrip(subRing, topRing, 0.40, archT, botAO, topAO);
+      pushRingStrip(subRing, topRing, 0.42, archT, botAO, topAO);
     } else {
       const botRing = makeRing(0.0, bottomY, radiusBot, false, 0.0);
       topRing = makeRing(1.0, topY, radiusTop, true, 0.0);
       pushRingStrip(botRing, topRing, 0.45, archT, botAO, topAO);
     }
 
-    const capCenterY = topY + 0.18 * radiusTop;
+    const capRidge = hasSplashFlare && topY <= splashShoulderY + 1.2 ? 0.52 : 0.18;
+    const capCenterY = topY + capRidge * radiusTop;
     for (let s = 0; s < 6; s++) {
       const n = (s + 1) % 6;
       const t0 = topRing[s];
@@ -2192,7 +2246,7 @@ function buildHexBasaltColumnClusterGeometry(
     const pierX = s * halfSpan * 1.02;
 
     // 1A. Outer Giant's Causeway stepped hexagonal sea-stack footings (tide-washed low steps -> tall outer crags)
-    const stackCols = 28;
+    const stackCols = 16;
     for (let k = 0; k < stackCols; k++) {
       const ringFrac = k / stackCols;
       const ang = ringFrac * Math.PI * 2 * 2.618 + rng() * 0.45;
@@ -2206,24 +2260,24 @@ function buildHexBasaltColumnClusterGeometry(
 
       const distFromPier = Math.hypot(lx - pierX, lz);
       const prox = clamp(1.0 - distFromPier / (spec.pierThicknessX * 2.35), 0.05, 1.0);
-      // Dramatic stepped organ-pipe terraces: low wave-washed basalt steps (+2.5..+14m) rising to rugged cliff stacks (+22..+44m)!
+      // Dramatic stepped organ-pipe terraces: low wave-washed basalt slopes (+2.2..+14m) rising to rugged cliff stacks (+22..+44m)!
       const tierStep = Math.floor(rng() * 5) * 4.2;
-      const topY = waterLocalY + 2.4 + prox * spec.height * 0.46 + tierStep * (0.45 + prox * 0.55);
-      const rad = 2.6 + rng() * 2.8 + prox * 1.4;
-      const rot = (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.14;
-      const outerFlare = 0.22 + (1.0 - prox) * 0.18;
+      const topY = waterLocalY + 2.2 + prox * spec.height * 0.46 + tierStep * (0.45 + prox * 0.55);
+      const rad = 2.9 + rng() * 3.1 + prox * 1.5;
+      const rot = (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.22;
+      const outerFlare = 0.26 + (1.0 - prox) * 0.22;
       addHexPrism(
         lx,
         lz,
         leg.bottomY,
         topY,
-        rad * 1.14,
-        rad * 0.94,
+        rad * 1.24,
+        rad * 0.82,
         rot,
-        (rng() - 0.5) * 1.8,
-        (rng() - 0.5) * 1.8,
-        (rng() - 0.5) * 0.42,
-        (rng() - 0.5) * 0.42,
+        (rng() - 0.5) * 2.0,
+        (rng() - 0.5) * 2.0,
+        (rng() - 0.5) * 0.58,
+        (rng() - 0.5) * 0.58,
         s < 0 ? 0.08 : 0.92,
         0.56 + prox * 0.22,
         outerFlare
@@ -2231,7 +2285,7 @@ function buildHexBasaltColumnClusterGeometry(
     }
 
     // 1B. Tall Fractured Vertical Basalt Buttress Pilasters rising tightly up both pier flanks & front/back faces
-    const pilasterCount = 16;
+    const pilasterCount = 10;
     for (let k = 0; k < pilasterCount; k++) {
       const a = (k / pilasterCount) * Math.PI * 2 + rng() * 0.25;
       const ca = Math.cos(a);
@@ -2241,15 +2295,15 @@ function buildHexBasaltColumnClusterGeometry(
       const lx = s * halfSpan * 0.96 + ca * spec.pierThicknessX * (0.68 + rng() * 0.34);
       const lz = sa * spec.depthZBase * (0.72 + rng() * 0.38);
       const topY = spec.height * (0.42 + rng() * 0.44);
-      const rad = 2.4 + rng() * 2.3;
+      const rad = 2.7 + rng() * 2.5;
       const leanTowardCenter = -s * (1.2 + rng() * 2.2) * (topY / Math.max(40, spec.height));
       addHexPrism(
         lx,
         lz,
         leg.bottomY,
         topY,
-        rad * 1.14,
-        rad * 0.90,
+        rad * 1.18,
+        rad * 0.88,
         (rng() - 0.5) * 0.22,
         leanTowardCenter,
         (rng() - 0.5) * 1.4,
@@ -2263,9 +2317,9 @@ function buildHexBasaltColumnClusterGeometry(
 
     // 1C. Low Wave-Washed Outer Tidal Basalt Splash-Zone Reef Shelves (below waterY + 4.5m)
     //     Organically tapering the outer Giant's Causeway perimeter down into breaking surf collars!
-    const reefStepCount = 14;
+    const reefStepCount = 8;
     for (let k = 0; k < reefStepCount; k++) {
-      const ang = (k / reefStepCount) * Math.PI * 2 + (rng() - 0.5) * 0.28;
+      const ang = (k / reefStepCount) * Math.PI * 2 + (rng() - 0.5) * 0.32;
       const radialDist = spec.pierThicknessX * (1.72 + rng() * 0.82);
       let lx = pierX + Math.cos(ang) * radialDist + s * (6.5 + rng() * 6.5);
       const lz = Math.sin(ang) * radialDist * 1.14 + (rng() - 0.5) * 3.8;
@@ -2273,32 +2327,32 @@ function buildHexBasaltColumnClusterGeometry(
       if (s < 0 && lx > -halfSpan * 0.78) lx = -halfSpan * 0.78 - rng() * 5.0;
       if (s > 0 && lx < halfSpan * 0.78) lx = halfSpan * 0.78 + rng() * 5.0;
 
-      const topY = waterLocalY + 0.75 + rng() * 3.25;
-      const rad = 3.1 + rng() * 2.4;
-      const rot = (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.2;
+      const topY = waterLocalY + 0.65 + rng() * 3.15;
+      const rad = 3.5 + rng() * 2.6;
+      const rot = (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.28;
       activeBuf = detailBuf;
       addHexPrism(
         lx,
         lz,
         leg.bottomY,
         topY,
-        rad * 1.24,
-        rad * 0.92,
+        rad * 1.38,
+        rad * 0.72,
         rot,
-        (rng() - 0.5) * 1.2,
-        (rng() - 0.5) * 1.2,
-        (rng() - 0.5) * 0.34,
-        (rng() - 0.5) * 0.34,
+        (rng() - 0.5) * 1.8,
+        (rng() - 0.5) * 1.8,
+        (rng() - 0.5) * 0.56,
+        (rng() - 0.5) * 0.56,
         s < 0 ? 0.04 : 0.96,
         0.46,
-        0.38
+        0.48
       );
       activeBuf = mainBuf;
     }
   }
 
   // 2. Stepped Asymmetric Volcanic Basalt Pinnacle Crown (strictly rooted atop upper arch extrados!)
-  const crownCount = 18;
+  const crownCount = 12;
   for (let k = 0; k < crownCount; k++) {
     const t = k / Math.max(1, crownCount - 1);
     const u = 0.25 + t * 0.50;
@@ -2481,7 +2535,8 @@ function buildIcicleFringeMesh(
   lm: ScenicLandmarkDef,
   env: SharedEnvUniforms,
   disposables: Array<{ dispose(): void }>,
-  timeUniforms?: Array<Record<string, THREE.IUniform>>
+  timeUniforms?: Array<Record<string, THREE.IUniform>>,
+  caches?: LandmarkMaterialCaches
 ): THREE.Mesh {
   const rng = makeRng(hashStringSeed(lm.id) ^ 0x51c1c1e);
   const pos: number[] = [];
@@ -2533,110 +2588,116 @@ function buildIcicleFringeMesh(
   geo.setAttribute('aTipFrac', new THREE.BufferAttribute(new Float32Array(fracY), 1));
   geo.computeBoundingSphere();
 
-  const uniforms: Record<string, THREE.IUniform> = {
-    uTime: { value: 0 },
-    uSunDir: { value: env.sunDir.clone() },
-    uSunColor: { value: env.sunColor.clone() },
-    uSkyZenith: { value: env.skyZenith.clone() },
-    uSkyHorizon: { value: env.skyHorizon.clone() },
-    uHazeColor: { value: env.hazeColor.clone() },
-    uHazeDensity: { value: env.hazeDensity },
-    uValleyBaseY: { value: env.valleyBaseY },
-    uGroundBounce: { value: env.groundBounce.clone() },
-    uDustFactor: { value: env.dustFactor },
-    uHumidity: { value: env.humidity },
-    uAuroraIntensity: { value: env.auroraIntensity },
-    uTwilightIce: { value: env.isTwilightRidge ? 1.0 : 0.0 },
-  };
-  const mat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    fog: false,
-    uniforms,
-    vertexShader: /* glsl */ `
-      attribute float aTipFrac;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying float vTipFrac;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        vTipFrac = aTipFrac;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform vec3 uSkyZenith;
-      uniform vec3 uSkyHorizon;
-      uniform vec3 uHazeColor;
-      uniform float uHazeDensity;
-      uniform float uValleyBaseY;
-      uniform vec3 uGroundBounce;
-      uniform float uDustFactor;
-      uniform float uHumidity;
-      uniform float uAuroraIntensity;
-      uniform float uTwilightIce;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying float vTipFrac;
-
-      ${SKY_SCATTER_GLSL}
-      ${LANDMARK_AERIAL_HAZE_GLSL}
-
-      void main() {
-        vec3 N = normalize(vWorldNormal);
-        vec3 toCam = cameraPosition - vWorldPos;
-        float distToCam = length(toCam);
-        vec3 V = toCam / max(distToCam, 0.001);
-        vec3 H = normalize(uSunDir + V);
-
-        float fres = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.4);
-        float spec = pow(max(abs(dot(N, H)), 0.0), 96.0) * 1.08;
-        float backGlow = pow(max(dot(-V, uSunDir), 0.0), 3.0) * 0.46;
-
-        vec3 iceBase = mix(vec3(0.46, 0.80, 0.98), vec3(0.88, 0.96, 1.0), 0.42 + 0.44 * fres + 0.14 * vTipFrac);
-        vec3 col = iceBase * mix(vec3(0.75, 0.86, 0.96), uSunColor, 0.50) + uSunColor * (spec + backGlow);
-        if (uAuroraIntensity > 0.01) {
-          float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.025 + uTime * 0.65 + vWorldPos.z * 0.018);
-          vec3 aurCol = mix(vec3(0.08, 0.78, 0.60), vec3(0.24, 0.46, 0.72), aurWave);
-          vec3 twilightCol = mix(vec3(0.42, 0.52, 0.72), vec3(0.66, 0.72, 0.88), aurWave);
-          col += mix(aurCol, twilightCol, uTwilightIce) * (0.14 + 0.34 * fres + 0.14 * vTipFrac) * uAuroraIntensity * mix(0.16, 0.08, uTwilightIce);
+  let mat = caches?.icicleMat ?? null;
+  if (!mat) {
+    const uniforms: Record<string, THREE.IUniform> = {
+      uTime: { value: 0 },
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyZenith: { value: env.skyZenith.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+      uValleyBaseY: { value: env.valleyBaseY },
+      uGroundBounce: { value: env.groundBounce.clone() },
+      uDustFactor: { value: env.dustFactor },
+      uHumidity: { value: env.humidity },
+      uAuroraIntensity: { value: env.auroraIntensity },
+      uTwilightIce: { value: env.isTwilightRidge ? 1.0 : 0.0 },
+    };
+    mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+      uniforms,
+      vertexShader: /* glsl */ `
+        attribute float aTipFrac;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying float vTipFrac;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vTipFrac = aTipFrac;
+          gl_Position = projectionMatrix * viewMatrix * wp;
         }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uSkyZenith;
+        uniform vec3 uSkyHorizon;
+        uniform vec3 uHazeColor;
+        uniform float uHazeDensity;
+        uniform float uValleyBaseY;
+        uniform vec3 uGroundBounce;
+        uniform float uDustFactor;
+        uniform float uHumidity;
+        uniform float uAuroraIntensity;
+        uniform float uTwilightIce;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying float vTipFrac;
 
-        col = applyLandmarkAerialHaze(
-          col,
-          vWorldPos,
-          -V,
-          distToCam,
-          1.0,
-          uSunDir,
-          uSunColor,
-          uSkyZenith,
-          uSkyHorizon,
-          uHazeColor,
-          uHazeDensity,
-          uValleyBaseY,
-          uGroundBounce,
-          uDustFactor,
-          uHumidity
-        );
-        col = min(col, vec3(0.94));
+        ${SKY_SCATTER_GLSL}
+        ${LANDMARK_AERIAL_HAZE_GLSL}
 
-        float alpha = clamp(mix(0.80, 0.50, vTipFrac) + fres * 0.24, 0.0, 0.90);
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-  });
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 toCam = cameraPosition - vWorldPos;
+          float distToCam = length(toCam);
+          vec3 V = toCam / max(distToCam, 0.001);
+          vec3 H = normalize(uSunDir + V);
 
-  disposables.push(geo, mat);
-  if (timeUniforms) timeUniforms.push(uniforms);
+          float fres = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.4);
+          float spec = pow(max(abs(dot(N, H)), 0.0), 96.0) * 1.08;
+          float backGlow = pow(max(dot(-V, uSunDir), 0.0), 3.0) * 0.46;
+
+          vec3 iceBase = mix(vec3(0.46, 0.80, 0.98), vec3(0.88, 0.96, 1.0), 0.42 + 0.44 * fres + 0.14 * vTipFrac);
+          vec3 col = iceBase * mix(vec3(0.75, 0.86, 0.96), uSunColor, 0.50) + uSunColor * (spec + backGlow);
+          if (uAuroraIntensity > 0.01) {
+            float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.025 + uTime * 0.65 + vWorldPos.z * 0.018);
+            vec3 aurCol = mix(vec3(0.08, 0.78, 0.60), vec3(0.24, 0.46, 0.72), aurWave);
+            vec3 twilightCol = mix(vec3(0.42, 0.52, 0.72), vec3(0.66, 0.72, 0.88), aurWave);
+            col += mix(aurCol, twilightCol, uTwilightIce) * (0.14 + 0.34 * fres + 0.14 * vTipFrac) * uAuroraIntensity * mix(0.16, 0.08, uTwilightIce);
+          }
+
+          col = applyLandmarkAerialHaze(
+            col,
+            vWorldPos,
+            -V,
+            distToCam,
+            1.0,
+            uSunDir,
+            uSunColor,
+            uSkyZenith,
+            uSkyHorizon,
+            uHazeColor,
+            uHazeDensity,
+            uValleyBaseY,
+            uGroundBounce,
+            uDustFactor,
+            uHumidity
+          );
+          col = min(col, vec3(0.94));
+
+          float alpha = clamp(mix(0.80, 0.50, vTipFrac) + fres * 0.24, 0.0, 0.90);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    disposables.push(mat);
+    if (timeUniforms) timeUniforms.push(uniforms);
+    if (caches) caches.icicleMat = mat;
+  }
+
+  disposables.push(geo);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.renderOrder = 2;
+  mesh.userData.isIcicleFringe = true;
   return mesh;
 }
 
@@ -2649,7 +2710,8 @@ function buildHangingJungleVinesMesh(
   lm: ScenicLandmarkDef,
   env: SharedEnvUniforms,
   disposables: Array<{ dispose(): void }>,
-  timeUniforms: Array<Record<string, THREE.IUniform>>
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  caches?: LandmarkMaterialCaches
 ): THREE.Mesh {
   const rng = makeRng(hashStringSeed(lm.id) ^ 0x71e5);
   const pos: number[] = [];
@@ -2666,7 +2728,7 @@ function buildHangingJungleVinesMesh(
     yaw: number,
     phase: number
   ) => {
-    const segs = 7;
+    const segs = 4;
     const dx = Math.cos(yaw) * vineW * 0.5;
     const dz = Math.sin(yaw) * vineW * 0.5;
     const nx = -Math.sin(yaw);
@@ -2730,118 +2792,125 @@ function buildHangingJungleVinesMesh(
   geo.setAttribute('aSway', new THREE.BufferAttribute(new Float32Array(swayArr), 2));
   geo.computeBoundingSphere();
 
-  const uniforms: Record<string, THREE.IUniform> = {
-    uTime: { value: 0 },
-    uSunDir: { value: env.sunDir.clone() },
-    uSunColor: { value: env.sunColor.clone() },
-    uSkyHorizon: { value: env.skyHorizon.clone() },
-    uSkyZenith: { value: env.skyZenith.clone() },
-    uHazeColor: { value: env.hazeColor.clone() },
-    uHazeDensity: { value: env.hazeDensity },
-    uValleyBaseY: { value: env.valleyBaseY },
-    uGroundBounce: { value: env.groundBounce.clone() },
-    uDustFactor: { value: env.dustFactor },
-    uHumidity: { value: env.humidity },
-  };
+  let mat = caches?.vinesMat ?? null;
+  if (!mat) {
+    const uniforms: Record<string, THREE.IUniform> = {
+      uTime: { value: 0 },
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uSkyZenith: { value: env.skyZenith.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+      uValleyBaseY: { value: env.valleyBaseY },
+      uGroundBounce: { value: env.groundBounce.clone() },
+      uDustFactor: { value: env.dustFactor },
+      uHumidity: { value: env.humidity },
+    };
 
-  const mat = new THREE.ShaderMaterial({
-    side: THREE.DoubleSide,
-    fog: false,
-    uniforms,
-    vertexShader: /* glsl */ `
-      attribute vec2 aSway;
-      uniform float uTime;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying float vHang;
+    mat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      fog: false,
+      uniforms,
+      vertexShader: /* glsl */ `
+        attribute vec2 aSway;
+        uniform float uTime;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying float vHang;
 
-      void main() {
-        vec3 p = position;
-        float hang = aSway.x;
-        float phase = aSway.y;
-        // Graceful jungle breeze pendulum sway increasing toward vine tips
-        float breeze = sin(uTime * 1.35 + phase + hang * 2.4) * 1.45 * hang * hang;
-        float gust = cos(uTime * 0.85 + phase * 1.7) * 0.72 * hang;
-        p.x += breeze;
-        p.z += gust;
+        void main() {
+          vec3 p = position;
+          float hang = aSway.x;
+          float phase = aSway.y;
+          // Graceful jungle breeze pendulum sway increasing toward vine tips
+          float breeze = sin(uTime * 1.35 + phase + hang * 2.4) * 1.45 * hang * hang;
+          float gust = cos(uTime * 0.85 + phase * 1.7) * 0.72 * hang;
+          p.x += breeze;
+          p.z += gust;
 
-        vec4 wp = modelMatrix * vec4(p, 1.0);
-        vUv = uv;
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        vHang = hang;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform vec3 uSkyHorizon;
-      uniform vec3 uSkyZenith;
-      uniform vec3 uHazeColor;
-      uniform float uHazeDensity;
-      uniform float uValleyBaseY;
-      uniform vec3 uGroundBounce;
-      uniform float uDustFactor;
-      uniform float uHumidity;
+          vec4 wp = modelMatrix * vec4(p, 1.0);
+          vUv = uv;
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vHang = hang;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uSkyHorizon;
+        uniform vec3 uSkyZenith;
+        uniform vec3 uHazeColor;
+        uniform float uHazeDensity;
+        uniform float uValleyBaseY;
+        uniform vec3 uGroundBounce;
+        uniform float uDustFactor;
+        uniform float uHumidity;
 
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying float vHang;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying float vHang;
 
-      ${NOISE_GLSL}
-      ${SKY_SCATTER_GLSL}
-      ${LANDMARK_AERIAL_HAZE_GLSL}
+        ${NOISE_GLSL}
+        ${SKY_SCATTER_GLSL}
+        ${LANDMARK_AERIAL_HAZE_GLSL}
 
-      void main() {
-        // Organic serrated leafy vine silhouette cutout (zero rectangular ribbon blocks!)
-        float centerX = abs(vUv.x - 0.5) * 2.0;
-        float leafWave = 0.5 + 0.5 * sin(vUv.y * 28.0 + vnoise2(vWorldPos.xz * 0.4) * 5.0);
-        float stemWidth = mix(0.24, 0.96, leafWave) * (1.0 - vHang * 0.45);
-        float edgeNoise = vnoise2(vec2(vUv.x * 6.0, vUv.y * 16.0));
-        if (centerX > stemWidth * (0.72 + 0.38 * edgeNoise)) discard;
+        void main() {
+          // Organic serrated leafy vine silhouette cutout (zero rectangular ribbon blocks!)
+          float centerX = abs(vUv.x - 0.5) * 2.0;
+          float leafWave = 0.5 + 0.5 * sin(vUv.y * 28.0 + vnoise2(vWorldPos.xz * 0.4) * 5.0);
+          float stemWidth = mix(0.24, 0.96, leafWave) * (1.0 - vHang * 0.45);
+          float edgeNoise = vnoise2(vec2(vUv.x * 6.0, vUv.y * 16.0));
+          if (centerX > stemWidth * (0.72 + 0.38 * edgeNoise)) discard;
 
-        vec3 N = normalize(vWorldNormal);
-        vec3 toCam = cameraPosition - vWorldPos;
-        float distToCam = length(toCam);
-        vec3 viewDir = -toCam / max(distToCam, 0.001);
+          vec3 N = normalize(vWorldNormal);
+          vec3 toCam = cameraPosition - vWorldPos;
+          float distToCam = length(toCam);
+          vec3 viewDir = -toCam / max(distToCam, 0.001);
 
-        float ndl = max((abs(dot(N, uSunDir)) + 0.35) / 1.35, 0.0);
-        float sss = pow(max(dot(viewDir, uSunDir), 0.0), 2.5) * 0.34;
-        vec3 deepEmerald = vec3(0.032, 0.14, 0.048);
-        vec3 sunlitMoss = vec3(0.11, 0.31, 0.078);
-        vec3 albedo = mix(deepEmerald, sunlitMoss, clamp(0.32 + 0.48 * leafWave + 0.25 * vHang, 0.0, 1.0));
-        vec3 hemi = mix(uGroundBounce * 0.45, mix(uSkyHorizon, uSkyZenith, 0.45) * 0.65, 0.55);
-        vec3 col = albedo * (hemi + uSunColor * (ndl * 1.38 + sss));
+          float ndl = max((abs(dot(N, uSunDir)) + 0.35) / 1.35, 0.0);
+          float sss = pow(max(dot(viewDir, uSunDir), 0.0), 2.5) * 0.34;
+          vec3 deepEmerald = vec3(0.032, 0.14, 0.048);
+          vec3 sunlitMoss = vec3(0.11, 0.31, 0.078);
+          vec3 albedo = mix(deepEmerald, sunlitMoss, clamp(0.32 + 0.48 * leafWave + 0.25 * vHang, 0.0, 1.0));
+          vec3 hemi = mix(uGroundBounce * 0.45, mix(uSkyHorizon, uSkyZenith, 0.45) * 0.65, 0.55);
+          vec3 col = albedo * (hemi + uSunColor * (ndl * 1.38 + sss));
 
-        col = applyLandmarkAerialHaze(
-          col,
-          vWorldPos,
-          viewDir,
-          distToCam,
-          1.0,
-          uSunDir,
-          uSunColor,
-          uSkyZenith,
-          uSkyHorizon,
-          uHazeColor,
-          uHazeDensity,
-          uValleyBaseY,
-          uGroundBounce,
-          uDustFactor,
-          uHumidity
-        );
-        col = min(col, vec3(0.90));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
+          col = applyLandmarkAerialHaze(
+            col,
+            vWorldPos,
+            viewDir,
+            distToCam,
+            1.0,
+            uSunDir,
+            uSunColor,
+            uSkyZenith,
+            uSkyHorizon,
+            uHazeColor,
+            uHazeDensity,
+            uValleyBaseY,
+            uGroundBounce,
+            uDustFactor,
+            uHumidity
+          );
+          col = min(col, vec3(0.90));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    disposables.push(mat);
+    timeUniforms.push(uniforms);
+    if (caches) caches.vinesMat = mat;
+  }
 
-  disposables.push(geo, mat);
-  timeUniforms.push(uniforms);
-  return new THREE.Mesh(geo, mat);
+  disposables.push(geo);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.userData.isKarstVines = true;
+  return mesh;
 }
 
 /**
@@ -2853,7 +2922,8 @@ function buildArchCrownFoliageMesh(
   lm: ScenicLandmarkDef,
   env: SharedEnvUniforms,
   disposables: Array<{ dispose(): void }>,
-  timeUniforms: Array<Record<string, THREE.IUniform>>
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  caches?: LandmarkMaterialCaches
 ): THREE.Mesh {
   const rng = makeRng(hashStringSeed(lm.id) ^ 0x4ca90);
   const pos: number[] = [];
@@ -2873,8 +2943,8 @@ function buildArchCrownFoliageMesh(
     bCol: number,
     sd: number
   ) => {
-    const segU = 12;
-    const segV = 7;
+    const segU = 8;
+    const segV = 5;
     const vert = (iu: number, iv: number): [number, number, number, number, number, number, number] => {
       const uIdx = iu % segU;
       const phi = (uIdx / segU) * Math.PI * 2;
@@ -2938,129 +3008,135 @@ function buildArchCrownFoliageMesh(
   geo.setAttribute('aHFrac', new THREE.BufferAttribute(new Float32Array(hFrac), 1));
   geo.computeBoundingSphere();
 
-  const uniforms: Record<string, THREE.IUniform> = {
-    uTime: { value: 0 },
-    uSunDir: { value: env.sunDir.clone() },
-    uSunColor: { value: env.sunColor.clone() },
-    uSkyZenith: { value: env.skyZenith.clone() },
-    uSkyHorizon: { value: env.skyHorizon.clone() },
-    uHazeColor: { value: env.hazeColor.clone() },
-    uHazeDensity: { value: env.hazeDensity },
-    uValleyBaseY: { value: env.valleyBaseY },
-    uGroundBounce: { value: env.groundBounce.clone() },
-    uDustFactor: { value: env.dustFactor },
-    uHumidity: { value: env.humidity },
-    uCloudDensity: { value: env.cloudDensity },
-    uCloudBaseY: { value: env.cloudBaseY },
-  };
+  let mat = caches?.crownFoliageMat ?? null;
+  if (!mat) {
+    const uniforms: Record<string, THREE.IUniform> = {
+      uTime: { value: 0 },
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyZenith: { value: env.skyZenith.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+      uValleyBaseY: { value: env.valleyBaseY },
+      uGroundBounce: { value: env.groundBounce.clone() },
+      uDustFactor: { value: env.dustFactor },
+      uHumidity: { value: env.humidity },
+      uCloudDensity: { value: env.cloudDensity },
+      uCloudBaseY: { value: env.cloudBaseY },
+    };
 
-  const mat = new THREE.ShaderMaterial({
-    fog: false,
-    uniforms,
-    vertexShader: /* glsl */ `
-      attribute vec3 aTint;
-      attribute float aHFrac;
-      uniform float uTime;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying vec3 vTint;
-      varying float vHFrac;
+    mat = new THREE.ShaderMaterial({
+      fog: false,
+      uniforms,
+      vertexShader: /* glsl */ `
+        attribute vec3 aTint;
+        attribute float aHFrac;
+        uniform float uTime;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying vec3 vTint;
+        varying float vHFrac;
 
-      void main() {
-        vec3 p = position;
-        float sway = sin(uTime * 1.45 + position.x * 0.09 + position.z * 0.07) * 0.45 * aHFrac;
-        p.x += sway;
-        vec4 wp = modelMatrix * vec4(p, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        vTint = aTint;
-        vHFrac = aHFrac;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform vec3 uSkyZenith;
-      uniform vec3 uSkyHorizon;
-      uniform vec3 uHazeColor;
-      uniform float uHazeDensity;
-      uniform float uValleyBaseY;
-      uniform vec3 uGroundBounce;
-      uniform float uDustFactor;
-      uniform float uHumidity;
-      uniform float uCloudDensity;
-      uniform float uCloudBaseY;
-
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying vec3 vTint;
-      varying float vHFrac;
-
-      ${NOISE_GLSL}
-      ${SKY_SCATTER_GLSL}
-      ${LANDMARK_AERIAL_HAZE_GLSL}
-
-      void main() {
-        vec3 N = normalize(vWorldNormal);
-        vec3 toCam = cameraPosition - vWorldPos;
-        float distToCam = length(toCam);
-        vec3 viewDir = -toCam / max(distToCam, 0.001);
-
-        float leafMacro = fbm3Fast(vWorldPos * 0.24);
-        float leafFine = vnoise3(vWorldPos * 0.95);
-        float leafMicro = vnoise3(vWorldPos * 2.2);
-        float rimView = 1.0 - clamp(abs(dot(N, -viewDir)), 0.0, 1.0);
-        if (rimView > 0.34 && distToCam < 650.0) {
-          if (leafFine * 0.62 + leafMicro * 0.38 < smoothstep(0.34, 0.95, rimView) * 0.74) discard;
+        void main() {
+          vec3 p = position;
+          float sway = sin(uTime * 1.45 + position.x * 0.09 + position.z * 0.07) * 0.45 * aHFrac;
+          p.x += sway;
+          vec4 wp = modelMatrix * vec4(p, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vTint = aTint;
+          vHFrac = aHFrac;
+          gl_Position = projectionMatrix * viewMatrix * wp;
         }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uSkyZenith;
+        uniform vec3 uSkyHorizon;
+        uniform vec3 uHazeColor;
+        uniform float uHazeDensity;
+        uniform float uValleyBaseY;
+        uniform vec3 uGroundBounce;
+        uniform float uDustFactor;
+        uniform float uHumidity;
+        uniform float uCloudDensity;
+        uniform float uCloudBaseY;
 
-        vec3 leafPerturb = vec3(
-          vnoise3(vWorldPos * 0.85 + vec3(2.9, 0.0, 0.0)) - 0.5,
-          vnoise3(vWorldPos * 0.85 + vec3(0.0, 5.3, 0.0)) - 0.5,
-          vnoise3(vWorldPos * 0.85 + vec3(0.0, 0.0, 7.9)) - 0.5
-        ) * (0.72 * (1.0 - smoothstep(80.0, 900.0, distToCam)));
-        N = normalize(N + leafPerturb);
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying vec3 vTint;
+        varying float vHFrac;
 
-        float leafDapple = 0.48 + 0.28 * leafMacro + 0.22 * leafFine + 0.14 * leafMicro;
-        vec3 sunLeaf = vTint * vec3(1.22, 1.18, 0.78);
-        vec3 albedo = mix(vTint * 0.45, sunLeaf, clamp(vHFrac * 0.68 + leafFine * 0.32, 0.0, 1.0)) * leafDapple;
+        ${NOISE_GLSL}
+        ${SKY_SCATTER_GLSL}
+        ${LANDMARK_AERIAL_HAZE_GLSL}
 
-        float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
-        float wrapNdl = max((dot(N, uSunDir) + 0.38) / 1.38, 0.0);
-        float leafSSS = pow(max(dot(viewDir, uSunDir), 0.0), 3.0) * 0.26 * vHFrac * cloudShadow;
-        vec3 hemi = mix(uGroundBounce * 0.44, mix(uSkyHorizon, uSkyZenith, 0.44) * 0.68, N.y * 0.5 + 0.5);
-        vec3 lit = albedo * (hemi * (0.48 + 0.52 * vHFrac) + uSunColor * (wrapNdl * 1.44 * cloudShadow + leafSSS));
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 toCam = cameraPosition - vWorldPos;
+          float distToCam = length(toCam);
+          vec3 viewDir = -toCam / max(distToCam, 0.001);
 
-        vec3 col = applyLandmarkAerialHaze(
-          lit,
-          vWorldPos,
-          viewDir,
-          distToCam,
-          1.0,
-          uSunDir,
-          uSunColor,
-          uSkyZenith,
-          uSkyHorizon,
-          uHazeColor,
-          uHazeDensity,
-          uValleyBaseY,
-          uGroundBounce,
-          uDustFactor,
-          uHumidity
-        );
-        col = min(col, vec3(0.92));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
+          float leafMacro = fbm3Fast(vWorldPos * 0.24);
+          float leafFine = vnoise3(vWorldPos * 0.95);
+          float leafMicro = vnoise3(vWorldPos * 2.2);
+          float rimView = 1.0 - clamp(abs(dot(N, -viewDir)), 0.0, 1.0);
+          if (rimView > 0.34 && distToCam < 650.0) {
+            if (leafFine * 0.62 + leafMicro * 0.38 < smoothstep(0.34, 0.95, rimView) * 0.74) discard;
+          }
 
-  disposables.push(geo, mat);
-  timeUniforms.push(uniforms);
+          vec3 leafPerturb = vec3(
+            vnoise3(vWorldPos * 0.85 + vec3(2.9, 0.0, 0.0)) - 0.5,
+            vnoise3(vWorldPos * 0.85 + vec3(0.0, 5.3, 0.0)) - 0.5,
+            vnoise3(vWorldPos * 0.85 + vec3(0.0, 0.0, 7.9)) - 0.5
+          ) * (0.72 * (1.0 - smoothstep(80.0, 900.0, distToCam)));
+          N = normalize(N + leafPerturb);
+
+          float leafDapple = 0.48 + 0.28 * leafMacro + 0.22 * leafFine + 0.14 * leafMicro;
+          vec3 sunLeaf = vTint * vec3(1.22, 1.18, 0.78);
+          vec3 albedo = mix(vTint * 0.45, sunLeaf, clamp(vHFrac * 0.68 + leafFine * 0.32, 0.0, 1.0)) * leafDapple;
+
+          float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
+          float wrapNdl = max((dot(N, uSunDir) + 0.38) / 1.38, 0.0);
+          float leafSSS = pow(max(dot(viewDir, uSunDir), 0.0), 3.0) * 0.26 * vHFrac * cloudShadow;
+          vec3 hemi = mix(uGroundBounce * 0.44, mix(uSkyHorizon, uSkyZenith, 0.44) * 0.68, N.y * 0.5 + 0.5);
+          vec3 lit = albedo * (hemi * (0.48 + 0.52 * vHFrac) + uSunColor * (wrapNdl * 1.44 * cloudShadow + leafSSS));
+
+          vec3 col = applyLandmarkAerialHaze(
+            lit,
+            vWorldPos,
+            viewDir,
+            distToCam,
+            1.0,
+            uSunDir,
+            uSunColor,
+            uSkyZenith,
+            uSkyHorizon,
+            uHazeColor,
+            uHazeDensity,
+            uValleyBaseY,
+            uGroundBounce,
+            uDustFactor,
+            uHumidity
+          );
+          col = min(col, vec3(0.92));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    disposables.push(mat);
+    timeUniforms.push(uniforms);
+    if (caches) caches.crownFoliageMat = mat;
+  }
+
+  disposables.push(geo);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
+  mesh.userData.isKarstCrown = true;
   return mesh;
 }
 
@@ -3093,7 +3169,7 @@ function buildSurfFoamCollarMesh(
   const isSeaArch = Boolean(waveOpts?.isSeaArch);
   const safeInnerR = Math.max(0.25, innerR);
   const safeOuterR = Math.max(safeInnerR + 0.5, outerR);
-  const geo = new THREE.RingGeometry(safeInnerR, safeOuterR, isSeaArch ? 64 : 44, isSeaArch ? 14 : 6);
+  const geo = new THREE.RingGeometry(safeInnerR, safeOuterR, isSeaArch ? 36 : 24, isSeaArch ? 6 : 3);
   geo.rotateX(-Math.PI * 0.5);
 
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
@@ -3266,19 +3342,19 @@ function buildSurfFoamCollarMesh(
           float swashB = smoothstep(0.30, 0.86, 0.5 + 0.5 * sin(t * waveFreqB - uTime * 4.35 - coastLobeB * 4.1));
           float swashC = smoothstep(0.42, 0.90, 0.5 + 0.5 * sin(t * 11.5 + uTime * 2.15 + shoreBreak * 3.6));
 
-          // Dense churning whitewater apron hugging both sea-arch basalt column clusters vs compact rig leg collar
-          float innerCoreEnd = mix(0.34, 0.60, vIsSeaArch);
-          float innerApron = (1.0 - smoothstep(0.02, innerCoreEnd, t)) * mix(0.94, 1.0, vIsSeaArch);
+          // Feathered breaking whitewater apron hugging both sea-arch basalt clusters vs compact rig leg collar
+          float innerCoreEnd = mix(0.28, 0.34, vIsSeaArch);
+          float innerApron = (1.0 - smoothstep(0.02, innerCoreEnd, t)) * mix(0.84, 0.74, vIsSeaArch);
           float breakerRing = max(swashA, max(swashB * 0.86, swashC * 0.68)) *
-            smoothstep(0.02, 0.14, t) * (1.0 - smoothstep(mix(0.34, 0.52, vIsSeaArch), 0.96, t));
+            smoothstep(0.02, 0.16, t) * (1.0 - smoothstep(mix(0.32, 0.44, vIsSeaArch), 0.96, t));
 
-          // Soft lacy erosion mask so outer tendrils dissolve gossamer-thin with ZERO ring boundary!
-          float outerFeather = (1.0 - smoothstep(0.56, 0.98, t)) * (1.0 - smoothstep(0.84, 1.0, rawT));
-          float erosionGate = smoothstep(0.14, 0.60, lacy * 0.58 + coastLobeB * 0.30 + innerApron * 0.62);
-          float whiteCrest = clamp((innerApron * (0.72 + 0.38 * fineWeb) + breakerRing * (0.58 + 0.62 * fineWeb)) * erosionGate, 0.0, 1.0);
+          // Wide lacy erosion mask so inner core and outer tendrils dissolve organically with ZERO white tape edge!
+          float outerFeather = (1.0 - smoothstep(0.46, 0.96, t)) * (1.0 - smoothstep(0.78, 1.0, rawT));
+          float erosionGate = smoothstep(0.24, 0.78, lacy * 0.62 + coastLobeB * 0.28 + innerApron * 0.30);
+          float whiteCrest = clamp((innerApron * (0.58 + 0.46 * fineWeb) + breakerRing * (0.52 + 0.60 * fineWeb)) * erosionGate, 0.0, 1.0);
           // Turbulent turquoise-aqua aerated under-foam glowing right around breaking surf
           float aquaChurn = clamp(
-            (innerApron * 0.78 + breakerRing * 0.55) * smoothstep(0.12, 0.52, coastLobeA * 0.55 + lacy * 0.45) * outerFeather,
+            (innerApron * 0.62 + breakerRing * 0.48) * smoothstep(0.16, 0.58, coastLobeA * 0.55 + lacy * 0.45) * outerFeather,
             0.0,
             1.0
           );
@@ -3324,7 +3400,7 @@ function buildSurfFoamCollarMesh(
           );
           finalCol = min(finalCol, vec3(0.94));
 
-          float alpha = clamp(max(whiteCrest * 0.94, aquaChurn * 0.52) * outerFeather, 0.0, 0.92);
+          float alpha = clamp(max(whiteCrest * 0.76, aquaChurn * 0.44) * outerFeather, 0.0, 0.76);
           if (alpha < 0.015) discard;
           gl_FragColor = vec4(finalCol, alpha);
         }
@@ -3433,12 +3509,7 @@ function buildNaturalArchLandmark(
     archBatcher.add(root, rockMat, true, true, hexClusterGeo, archIdentityMat4);
     if (basaltDetailGeo) {
       disposables.push(basaltDetailGeo);
-      const basaltDetailMesh = new THREE.Mesh(basaltDetailGeo, rockMat);
-      basaltDetailMesh.castShadow = false;
-      basaltDetailMesh.receiveShadow = true;
-      root.add(basaltDetailMesh);
-      protectedObjects.add(basaltDetailMesh);
-      cullRegistry.register(basaltDetailMesh, 1500, localToWorldXYZ(lm, 0, waterLocalY + 2.0, 0));
+      archBatcher.add(root, rockMat, true, true, basaltDetailGeo, archIdentityMat4);
     }
   } else {
     // Sculpted flanking rock abutment shoulders deeply anchored around BOTH legs
@@ -3467,16 +3538,16 @@ function buildNaturalArchLandmark(
 
   // Biome-specific signature craft details!
   if (isIce) {
-    const icicles = buildIcicleFringeMesh(spine, lm, env, disposables, timeUniforms);
+    const icicles = buildIcicleFringeMesh(spine, lm, env, disposables, timeUniforms, caches);
     root.add(icicles);
     protectedObjects.add(icicles);
-    cullRegistry.register(icicles, 1400, localToWorldXYZ(lm, 0, lm.height * 0.85, 0));
     // Crystalline blue-white glacial rim facet shards catching skylight & aurora bounce along the upper crest
     const shardRng = makeRng(seed ^ 0x1ce54a2);
     const shardGeo = new THREE.OctahedronGeometry(1.0, 0);
     disposables.push(shardGeo);
     const shardCount = 24;
     const shardInst = new THREE.InstancedMesh(shardGeo, icicles.material, shardCount);
+    shardInst.userData.isIcicleShards = true;
     disposables.push(shardInst);
     const dummy = new THREE.Object3D();
     for (let k = 0; k < shardCount; k++) {
@@ -3505,13 +3576,11 @@ function buildNaturalArchLandmark(
     shardInst.renderOrder = 2;
     root.add(shardInst);
     protectedObjects.add(shardInst);
-    cullRegistry.register(shardInst, 1600, localToWorldXYZ(lm, 0, lm.height * 1.05, 0));
   } else if (isKarst) {
-    const vines = buildHangingJungleVinesMesh(spine, lm, env, disposables, timeUniforms);
+    const vines = buildHangingJungleVinesMesh(spine, lm, env, disposables, timeUniforms, caches);
     root.add(vines);
     protectedObjects.add(vines);
-    cullRegistry.register(vines, 1400, localToWorldXYZ(lm, 0, lm.height * 0.72, 0));
-    const crownFoliage = buildArchCrownFoliageMesh(spine, lm, env, disposables, timeUniforms);
+    const crownFoliage = buildArchCrownFoliageMesh(spine, lm, env, disposables, timeUniforms, caches);
     root.add(crownFoliage);
     protectedObjects.add(crownFoliage);
   } else if (isSea) {
@@ -3695,7 +3764,8 @@ function buildObservatoryDomeLandmark(
   const { mat: beaconMat, colorValue: beaconColor } = createHazeFadedEmissiveMaterial(
     new THREE.Color(1.55, 0.16, 0.08),
     env,
-    disposables
+    disposables,
+    caches
   );
 
   const obsBatcher = new StaticMeshBatcher(disposables);
@@ -3941,22 +4011,12 @@ function buildObservatoryDomeLandmark(
   obsMat4.compose(obsPos, obsQuat, obsScale);
   obsScale.set(1, 1, 1);
   obsBatcher.add(root, beaconMat, false, false, beaconGeo, obsMat4);
-  const spireStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 3.2, 52.0, disposables);
+  const spireStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 3.2, 52.0, disposables, caches, 2200);
   spireStrobe.mesh.position.set(spireX, beaconApexY, spireZ);
-  const domeStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.18, 0.08), 2.4, 38.0, disposables);
+  const domeStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.18, 0.08), 2.4, 38.0, disposables, caches, 2200);
   domeStrobe.mesh.position.set(0, domeBeaconPosY, domeBeaconPosZ);
   protectedObjects.add(spireStrobe.mesh);
   protectedObjects.add(domeStrobe.mesh);
-  cullRegistry.register(
-    spireStrobe.mesh,
-    2200,
-    localToWorldXYZ(lm, spireStrobe.mesh.position.x, spireStrobe.mesh.position.y, spireStrobe.mesh.position.z)
-  );
-  cullRegistry.register(
-    domeStrobe.mesh,
-    2200,
-    localToWorldXYZ(lm, domeStrobe.mesh.position.x, domeStrobe.mesh.position.y, domeStrobe.mesh.position.z)
-  );
   root.add(spireStrobe.mesh, domeStrobe.mesh);
   obsBatcher.flush();
 
@@ -4113,22 +4173,25 @@ function buildOceanRigLandmark(
   const { mat: lanternGlowMat } = createHazeFadedEmissiveMaterial(
     new THREE.Color(1.52, 1.12, 0.54),
     env,
-    disposables
+    disposables,
+    caches
   );
   const { mat: amberNavMat, colorValue: amberNavColor } = createHazeFadedEmissiveMaterial(
     new THREE.Color(1.38, 0.82, 0.18),
     env,
-    disposables
+    disposables,
+    caches
   );
   const { mat: redBeaconMat, colorValue: redBeaconColor } = createHazeFadedEmissiveMaterial(
     new THREE.Color(1.52, 0.16, 0.08),
     env,
-    disposables
+    disposables,
+    caches
   );
 
-  // Shared unit primitives from global quantized primitive cache (NEVER pushed to per-world disposables!)
-  const unitCyl6Geo = getSharedCylinder(1, 1, 1, 6);
-  const unitCyl8Geo = getSharedCylinder(1, 1, 1, 8);
+  // Shared open-ended low-poly struts from global primitive cache (NEVER pushed to per-world disposables!)
+  const unitCyl6Geo = getSharedCylinder(1, 1, 1, 4, true);
+  const unitCyl8Geo = getSharedCylinder(1, 1, 1, 6, true);
   const unitBoxGeo = getSharedBox(1, 1, 1);
   const batcher = new StaticMeshBatcher(disposables);
 
@@ -4196,7 +4259,7 @@ function buildOceanRigLandmark(
     y: number,
     z: number,
     castShadow = true,
-    receiveShadow = true,
+    _receiveShadow = true,
     rx = 0,
     ry = 0,
     rz = 0,
@@ -4214,7 +4277,7 @@ function buildOceanRigLandmark(
     tmpScale.set(sx, sy, sz);
     tmpMat4.compose(tmpMid, tmpQuat, tmpScale);
     if (curTransform) tmpMat4.premultiply(curTransform);
-    batcher.add(parent, mat, castShadow, receiveShadow, geo, tmpMat4);
+    batcher.add(parent, mat, castShadow, true, geo, tmpMat4);
   };
 
   // =========================================================================
@@ -4730,7 +4793,7 @@ function buildOceanRigLandmark(
   heliRingGeo.rotateX(-Math.PI * 0.5);
   const hBarVGeo = getSharedBox(1.12, 0.12, 6.9);
   const hBarHGeo = getSharedBox(4.6, 0.12, 1.12);
-  const navLightGeo = new THREE.SphereGeometry(0.28, 8, 6);
+  const navLightGeo = new THREE.OctahedronGeometry(0.28, 0);
   disposables.push(heliRingGeo, navLightGeo);
 
   addBatched(root, heliPadGeo, helipadDeckMat, heliX, heliY, heliZ, true, true);
@@ -4840,9 +4903,9 @@ function buildOceanRigLandmark(
     );
   }
 
-  const galRailTopGeo = new THREE.TorusGeometry(4.12, 0.085, 6, 32);
+  const galRailTopGeo = new THREE.TorusGeometry(4.12, 0.085, 4, 16);
   galRailTopGeo.rotateX(Math.PI * 0.5);
-  const galRailMidGeo = new THREE.TorusGeometry(4.12, 0.062, 6, 32);
+  const galRailMidGeo = new THREE.TorusGeometry(4.12, 0.062, 4, 16);
   galRailMidGeo.rotateX(Math.PI * 0.5);
   disposables.push(galRailTopGeo, galRailMidGeo);
   addBatched(root, galRailTopGeo, safetyYellowMat, lhX, lanternY + 1.85, lhZ, false, false);
@@ -4966,7 +5029,7 @@ function buildOceanRigLandmark(
     const mz = lhZ + Math.sin(a) * (glassR + 0.04);
     addStrut(root, mx, glassCenterY - glassH * 0.5, mz, mx, glassCenterY + glassH * 0.5, mz, 0.085, darkTrussMat);
   }
-  const astragalGeo = new THREE.TorusGeometry(glassR + 0.05, 0.075, 6, 28);
+  const astragalGeo = new THREE.TorusGeometry(glassR + 0.05, 0.075, 4, 14);
   astragalGeo.rotateX(Math.PI * 0.5);
   disposables.push(astragalGeo);
   for (const ry of [glassCenterY - glassH * 0.18, glassCenterY + glassH * 0.18]) {
@@ -4985,11 +5048,11 @@ function buildOceanRigLandmark(
   beamPivot.position.set(lhX, glassCenterY, lhZ);
 
   // Physical rotating multi-tier brass Fresnel optic drum & twin opposing bullseye condenser lenses!
-  const fresnelRingGeo = new THREE.TorusGeometry(1.32, 0.11, 6, 18);
+  const fresnelRingGeo = new THREE.TorusGeometry(1.32, 0.11, 4, 12);
   fresnelRingGeo.rotateX(Math.PI * 0.5);
-  const bullseyeGeo = new THREE.CylinderGeometry(0.76, 0.92, 0.42, 14);
+  const bullseyeGeo = new THREE.CylinderGeometry(0.76, 0.92, 0.42, 10);
   bullseyeGeo.rotateX(Math.PI * 0.5);
-  const lampCoreGeo = new THREE.SphereGeometry(0.92, 14, 10);
+  const lampCoreGeo = new THREE.SphereGeometry(0.92, 8, 6);
   disposables.push(fresnelRingGeo, bullseyeGeo, lampCoreGeo);
 
   addBatched(beamPivot, lampCoreGeo, lanternGlowMat, 0, 0, 0, false, false);
@@ -4998,7 +5061,7 @@ function buildOceanRigLandmark(
   }
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
-    addStrut(beamPivot, Math.cos(a) * 1.28, -1.15, Math.sin(a) * 1.28, Math.cos(a) * 1.28, 1.15, Math.sin(a) * 1.28, 0.075, brassMat);
+    addStrut(beamPivot, Math.cos(a) * 1.28, -1.15, Math.sin(a) * 1.28, Math.cos(a) * 1.28, 1.15, Math.sin(a) * 1.28, 0.075, brassMat, false, false);
   }
   for (const zSign of [-1, 1] as const) {
     addBatched(beamPivot, bullseyeGeo, brassMat, 0, 0, zSign * 1.25, false, false, 0, zSign < 0 ? Math.PI : 0, 0);
@@ -5009,144 +5072,142 @@ function buildOceanRigLandmark(
   // zero milky solid cone cutting across bright Pelagia-54 daylight ocean!)
   const beamLen = 190;
   const beamRad = 18.0;
-  const beamGeo = new THREE.ConeGeometry(beamRad, beamLen, 24, 1, true);
+  const beamSingleGeo = new THREE.ConeGeometry(beamRad, beamLen, 16, 1, true);
   // Shift cone so narrow apex starts cleanly at the Fresnel lens bullseye and fans outward along +Z
-  beamGeo.translate(0, -beamLen * 0.5, 0);
-  beamGeo.rotateX(-Math.PI * 0.5);
+  beamSingleGeo.translate(0, -beamLen * 0.5, 0);
+  beamSingleGeo.rotateX(-Math.PI * 0.5);
+  const beamHalfA = beamSingleGeo.clone();
+  beamHalfA.rotateX(0.055);
+  beamHalfA.translate(0, 0, 1.4);
+  const beamHalfB = beamSingleGeo.clone();
+  beamHalfB.rotateY(Math.PI);
+  beamHalfB.rotateX(0.055);
+  beamHalfB.translate(0, 0, -1.4);
+  const beamGeo = mergeStaticGeometries([beamHalfA, beamHalfB]);
+  beamSingleGeo.dispose();
+  beamHalfA.dispose();
+  beamHalfB.dispose();
 
-  const beamUniforms: Record<string, THREE.IUniform> = {
-    uTime: { value: 0 },
-    uBeamLen: { value: beamLen },
-    uSunDir: { value: env.sunDir.clone() },
-    uSunColor: { value: env.sunColor.clone() },
-    uSkyZenith: { value: env.skyZenith.clone() },
-    uSkyHorizon: { value: env.skyHorizon.clone() },
-    uHazeColor: { value: env.hazeColor.clone() },
-    uHazeDensity: { value: env.hazeDensity },
-    uValleyBaseY: { value: env.valleyBaseY },
-    uGroundBounce: { value: env.groundBounce.clone() },
-    uDustFactor: { value: env.dustFactor },
-    uHumidity: { value: env.humidity },
-  };
-  const beamMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.FrontSide,
-    fog: false,
-    uniforms: beamUniforms,
-    vertexShader: /* glsl */ `
-      varying vec3 vLocalPos;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying vec3 vBeamAxis;
-      void main() {
-        vLocalPos = position;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        vBeamAxis = normalize(mat3(modelMatrix) * vec3(0.0, 0.0, 1.0));
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform float uBeamLen;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform vec3 uSkyZenith;
-      uniform vec3 uSkyHorizon;
-      uniform vec3 uHazeColor;
-      uniform float uHazeDensity;
-      uniform float uValleyBaseY;
-      uniform vec3 uGroundBounce;
-      uniform float uDustFactor;
-      uniform float uHumidity;
-      varying vec3 vLocalPos;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying vec3 vBeamAxis;
+  let beamMat = caches.oceanBeamMat;
+  if (!beamMat) {
+    const beamUniforms: Record<string, THREE.IUniform> = {
+      uTime: { value: 0 },
+      uBeamLen: { value: beamLen },
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyZenith: { value: env.skyZenith.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+      uValleyBaseY: { value: env.valleyBaseY },
+      uGroundBounce: { value: env.groundBounce.clone() },
+      uDustFactor: { value: env.dustFactor },
+      uHumidity: { value: env.humidity },
+    };
+    beamMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      fog: false,
+      uniforms: beamUniforms,
+      vertexShader: /* glsl */ `
+        varying vec3 vLocalPos;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying vec3 vBeamAxis;
+        void main() {
+          vLocalPos = position;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vBeamAxis = normalize(mat3(modelMatrix) * vec3(0.0, 0.0, 1.0));
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform float uBeamLen;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uSkyZenith;
+        uniform vec3 uSkyHorizon;
+        uniform vec3 uHazeColor;
+        uniform float uHazeDensity;
+        uniform float uValleyBaseY;
+        uniform vec3 uGroundBounce;
+        uniform float uDustFactor;
+        uniform float uHumidity;
+        varying vec3 vLocalPos;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying vec3 vBeamAxis;
 
-      ${NOISE_GLSL}
-      ${SKY_SCATTER_GLSL}
-      ${AERIAL_FOG_GLSL}
+        ${NOISE_GLSL}
+        ${SKY_SCATTER_GLSL}
+        ${AERIAL_FOG_GLSL}
 
-      void main() {
-        float axial = clamp(vLocalPos.z / max(uBeamLen, 1.0), 0.0, 1.0);
-        vec3 N = normalize(vWorldNormal);
-        vec3 toCam = cameraPosition - vWorldPos;
-        float distToCam = length(toCam);
-        vec3 V = toCam / max(distToCam, 0.001);
-        vec3 viewDir = -V;
+        void main() {
+          float axial = clamp(abs(vLocalPos.z) / max(uBeamLen, 1.0), 0.0, 1.0);
+          vec3 N = normalize(vWorldNormal);
+          vec3 toCam = cameraPosition - vWorldPos;
+          float distToCam = length(toCam);
+          vec3 V = toCam / max(distToCam, 0.001);
+          vec3 viewDir = -V;
 
-        // Feather-soft edge Fresnel + steep distance attenuation + view-angle atmospheric scatter fade
-        float edgeSoft = pow(clamp(dot(N, V), 0.0, 1.0), 2.45);
-        float startFade = smoothstep(0.0, 0.055, axial);
-        float distAtten = pow(1.0 - axial, 2.35);
-        // Subtle Mie forward-glint when beam sweeps near pilot sightline, ultra-faint when viewed broadside in daylight!
-        float angleGlint = 0.42 + 0.58 * pow(clamp(abs(dot(V, normalize(vBeamAxis))), 0.0, 1.0), 1.6);
-        float mistMotes = 0.80 + 0.20 * fbm3Fast(vWorldPos * 0.032 + vec3(uTime * 0.30, 0.0, uTime * 0.20));
+          // Feather-soft edge Fresnel + steep distance attenuation + view-angle atmospheric scatter fade
+          float edgeSoft = pow(clamp(dot(N, V), 0.0, 1.0), 2.45);
+          float startFade = smoothstep(0.0, 0.055, axial);
+          float distAtten = pow(1.0 - axial, 2.35);
+          // Subtle Mie forward-glint when beam sweeps near pilot sightline, ultra-faint when viewed broadside in daylight!
+          float angleGlint = 0.42 + 0.58 * pow(clamp(abs(dot(V, normalize(vBeamAxis))), 0.0, 1.0), 1.6);
+          float mistMotes = 0.80 + 0.20 * fbm3Fast(vWorldPos * 0.032 + vec3(uTime * 0.30, 0.0, uTime * 0.20));
 
-        // Unified terrain-matched analytical volumetric aerial fog attenuation
-        float totalHaze = clamp(1.0 - exp(-evalAerialOpticalDepth(cameraPosition.y, vWorldPos.y, distToCam, 420.0, uHazeDensity * 0.82, uValleyBaseY, 115.0)), 0.0, 0.78);
-        vec3 skyAerial = evalRayleighMieSky(
-          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
-          uSunDir,
-          uSunColor,
-          uSkyZenith,
-          uSkyHorizon,
-          uHazeColor,
-          uGroundBounce,
-          uDustFactor,
-          uHumidity,
-          false
-        );
-        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-        float hazeFade = 1.0 - totalHaze * 0.90;
+          // Unified terrain-matched analytical volumetric aerial fog attenuation
+          float totalHaze = clamp(1.0 - exp(-evalAerialOpticalDepth(cameraPosition.y, vWorldPos.y, distToCam, 420.0, uHazeDensity * 0.82, uValleyBaseY, 115.0)), 0.0, 0.78);
+          vec3 skyAerial = evalRayleighMieSky(
+            vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+            uSunDir,
+            uSunColor,
+            uSkyZenith,
+            uSkyHorizon,
+            uHazeColor,
+            uGroundBounce,
+            uDustFactor,
+            uHumidity,
+            false
+          );
+          vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+          vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
+          float hazeFade = 1.0 - totalHaze * 0.90;
 
-        vec3 warmGlint = mix(vec3(0.96, 0.78, 0.44), vec3(0.84, 0.60, 0.26), axial);
-        warmGlint = mix(warmGlint, hazeCol * 0.42, totalHaze * 0.65) * hazeFade;
-        // ~75-80% daylight attenuation vs prior milky cone: whisper-subtle translucent atmospheric glint!
-        float alpha = clamp(edgeSoft * startFade * distAtten * angleGlint * mistMotes * 0.062 * hazeFade, 0.0, 0.066);
-        if (alpha < 0.002) discard;
-        gl_FragColor = vec4(warmGlint, alpha);
-      }
-    `,
-  });
+          vec3 warmGlint = mix(vec3(0.96, 0.78, 0.44), vec3(0.84, 0.60, 0.26), axial);
+          warmGlint = mix(warmGlint, hazeCol * 0.42, totalHaze * 0.65) * hazeFade;
+          // ~75-80% daylight attenuation vs prior milky cone: whisper-subtle translucent atmospheric glint!
+          float alpha = clamp(edgeSoft * startFade * distAtten * angleGlint * mistMotes * 0.062 * hazeFade, 0.0, 0.066);
+          if (alpha < 0.002) discard;
+          gl_FragColor = vec4(warmGlint, alpha);
+        }
+      `,
+    });
+    disposables.push(beamMat);
+    timeUniforms.push(beamUniforms);
+    caches.oceanBeamMat = beamMat;
+  }
 
-  disposables.push(beamGeo, beamMat);
-  timeUniforms.push(beamUniforms);
-
-  const beamA = new THREE.Mesh(beamGeo, beamMat);
-  beamA.position.z = 1.4;
-  beamA.rotation.x = 0.055;
-  const beamB = new THREE.Mesh(beamGeo, beamMat);
-  beamB.position.z = -1.4;
-  beamB.rotation.y = Math.PI;
-  beamB.rotation.x = 0.055;
-  beamA.renderOrder = 4;
-  beamB.renderOrder = 4;
-  beamPivot.add(beamA, beamB);
+  disposables.push(beamGeo);
+  const beamPair = new THREE.Mesh(beamGeo, beamMat);
+  beamPair.renderOrder = 4;
+  beamPivot.add(beamPair);
   root.add(beamPivot);
   protectedObjects.add(beamPivot);
 
-  const mastStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 2.8, 48.0, disposables);
+  const mastStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 2.8, 48.0, disposables, caches, 2200);
   mastStrobe.mesh.position.set(mastX, mastBeaconY, mastZ);
-  const lighthouseStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.72, 0.24), 3.6, 56.0, disposables);
+  const lighthouseStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.72, 0.24), 3.6, 56.0, disposables, caches, 3000);
   lighthouseStrobe.mesh.position.copy(beamPivot.position);
   protectedObjects.add(mastStrobe.mesh);
   protectedObjects.add(lighthouseStrobe.mesh);
-  cullRegistry.register(
-    mastStrobe.mesh,
-    2200,
-    localToWorldXYZ(lm, mastStrobe.mesh.position.x, mastStrobe.mesh.position.y, mastStrobe.mesh.position.z)
-  );
-  cullRegistry.register(
-    lighthouseStrobe.mesh,
-    3000,
-    localToWorldXYZ(lm, lighthouseStrobe.mesh.position.x, lighthouseStrobe.mesh.position.y, lighthouseStrobe.mesh.position.z)
-  );
   root.add(mastStrobe.mesh, lighthouseStrobe.mesh);
 
   // Collapse static struts, trusses, rails, mullions, and window boxes into 1 merged mesh per (parent, material, castShadow).
@@ -5225,7 +5286,8 @@ function buildSolarArrayLandmark(
   const { mat: beaconMat, colorValue: beaconColor } = createHazeFadedEmissiveMaterial(
     new THREE.Color(1.5, 0.22, 0.10),
     env,
-    disposables
+    disposables,
+    caches
   );
 
   // 1. Sleek Tapered Central Receiver Tower + Buried Foundation Plinth
@@ -5479,160 +5541,166 @@ function buildSolarArrayLandmark(
   const panelGeo = getSharedBox(8.0, 5.2, 0.22);
   const pylonGeo = getSharedCylinder(0.28, 0.42, 6.2, 6);
 
-  const mirrorUniforms: Record<string, THREE.IUniform> = {
-    uTime: { value: 0 },
-    uSunDir: { value: env.sunDir.clone() },
-    uSunColor: { value: env.sunColor.clone() },
-    uSkyZenith: { value: env.skyZenith.clone() },
-    uSkyHorizon: { value: env.skyHorizon.clone() },
-    uHazeColor: { value: env.hazeColor.clone() },
-    uHazeDensity: { value: env.hazeDensity },
-    uValleyBaseY: { value: env.valleyBaseY },
-    uGroundBounce: { value: env.groundBounce.clone() },
-    uDustFactor: { value: env.dustFactor },
-    uHumidity: { value: env.humidity },
-    uCloudDensity: { value: env.cloudDensity },
-    uCloudBaseY: { value: env.cloudBaseY },
-    uSunShadowMap: { value: env.fallbackShadowTex },
-    uSunShadowMatrix: { value: new THREE.Matrix4() },
-    uHasSunShadow: { value: 0.0 },
-    uShadowTapCount: { value: 9.0 },
-  };
-  const mirrorMat = new THREE.ShaderMaterial({
-    fog: false,
-    uniforms: mirrorUniforms,
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      void main() {
-        vUv = uv;
-        vec4 localP = instanceMatrix * vec4(position, 1.0);
-        vec4 wp = modelMatrix * localP;
-        vWorldPos = wp.xyz;
-        // Exact inverse-transpose (cofactor) normal transform for instanced heliostat panels:
-        mat3 im = mat3(instanceMatrix);
-        mat3 instNormalMat = mat3(
-          cross(im[1], im[2]),
-          cross(im[2], im[0]),
-          cross(im[0], im[1])
-        );
-        vWorldNormal = normalize(mat3(modelMatrix) * normalize(instNormalMat * normal));
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform vec3 uSkyZenith;
-      uniform vec3 uSkyHorizon;
-      uniform vec3 uHazeColor;
-      uniform float uHazeDensity;
-      uniform float uValleyBaseY;
-      uniform vec3 uGroundBounce;
-      uniform float uDustFactor;
-      uniform float uHumidity;
-      uniform float uCloudDensity;
-      uniform float uCloudBaseY;
+  let mirrorMat = caches.solarMirrorMat;
+  if (!mirrorMat) {
+    const mirrorUniforms: Record<string, THREE.IUniform> = {
+      uTime: { value: 0 },
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyZenith: { value: env.skyZenith.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+      uValleyBaseY: { value: env.valleyBaseY },
+      uGroundBounce: { value: env.groundBounce.clone() },
+      uDustFactor: { value: env.dustFactor },
+      uHumidity: { value: env.humidity },
+      uCloudDensity: { value: env.cloudDensity },
+      uCloudBaseY: { value: env.cloudBaseY },
+      uSunShadowMap: { value: env.fallbackShadowTex },
+      uSunShadowMatrix: { value: new THREE.Matrix4() },
+      uHasSunShadow: { value: 0.0 },
+      uShadowTapCount: { value: 9.0 },
+    };
+    mirrorMat = new THREE.ShaderMaterial({
+      fog: false,
+      uniforms: mirrorUniforms,
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        void main() {
+          vUv = uv;
+          vec4 localP = instanceMatrix * vec4(position, 1.0);
+          vec4 wp = modelMatrix * localP;
+          vWorldPos = wp.xyz;
+          // Exact inverse-transpose (cofactor) normal transform for instanced heliostat panels:
+          mat3 im = mat3(instanceMatrix);
+          mat3 instNormalMat = mat3(
+            cross(im[1], im[2]),
+            cross(im[2], im[0]),
+            cross(im[0], im[1])
+          );
+          vWorldNormal = normalize(mat3(modelMatrix) * normalize(instNormalMat * normal));
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uSkyZenith;
+        uniform vec3 uSkyHorizon;
+        uniform vec3 uHazeColor;
+        uniform float uHazeDensity;
+        uniform float uValleyBaseY;
+        uniform vec3 uGroundBounce;
+        uniform float uDustFactor;
+        uniform float uHumidity;
+        uniform float uCloudDensity;
+        uniform float uCloudBaseY;
 
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
 
-      ${NOISE_GLSL}
-      ${SKY_SCATTER_GLSL}
-      ${AERIAL_FOG_GLSL}
-      ${SUN_SHADOW_PCF_GLSL}
+        ${NOISE_GLSL}
+        ${SKY_SCATTER_GLSL}
+        ${AERIAL_FOG_GLSL}
+        ${SUN_SHADOW_PCF_GLSL}
 
-      void main() {
-        vec3 N = normalize(vWorldNormal);
-        vec3 toCam = cameraPosition - vWorldPos;
-        float distToCam = length(toCam);
-        vec3 V = toCam / max(distToCam, 0.001);
-        vec3 viewDir = -V;
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 toCam = cameraPosition - vWorldPos;
+          float distToCam = length(toCam);
+          vec3 V = toCam / max(distToCam, 0.001);
+          vec3 viewDir = -V;
 
-        float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
-        float sunShadow = evalRealSunShadowPCF(vWorldPos, N, uSunDir, distToCam);
-        float totalSunVis = cloudShadow * sunShadow;
+          float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
+          float sunShadow = evalRealSunShadowPCF(vWorldPos, N, uSunDir, distToCam);
+          float totalSunVis = cloudShadow * sunShadow;
 
-        // Panel mullion frame seams (4x2 mirror sub-panes)
-        float borderX = smoothstep(0.03, 0.07, vUv.x) * smoothstep(0.03, 0.07, 1.0 - vUv.x);
-        float borderY = smoothstep(0.04, 0.09, vUv.y) * smoothstep(0.04, 0.09, 1.0 - vUv.y);
-        float seamX = 1.0 - smoothstep(0.012, 0.032, abs(fract(vUv.x * 4.0) - 0.5));
-        float seamY = 1.0 - smoothstep(0.015, 0.040, abs(fract(vUv.y * 2.0) - 0.5));
-        float isMirror = borderX * borderY * (1.0 - max(seamX, seamY) * 0.72);
+          // Panel mullion frame seams (4x2 mirror sub-panes)
+          float borderX = smoothstep(0.03, 0.07, vUv.x) * smoothstep(0.03, 0.07, 1.0 - vUv.x);
+          float borderY = smoothstep(0.04, 0.09, vUv.y) * smoothstep(0.04, 0.09, 1.0 - vUv.y);
+          float seamX = 1.0 - smoothstep(0.012, 0.032, abs(fract(vUv.x * 4.0) - 0.5));
+          float seamY = 1.0 - smoothstep(0.015, 0.040, abs(fract(vUv.y * 2.0) - 0.5));
+          float isMirror = borderX * borderY * (1.0 - max(seamX, seamY) * 0.72);
 
-        vec3 R = reflect(-V, N);
-        R.y = max(R.y, 0.02);
-        vec3 skyRefl = evalRayleighMieSky(
-          R,
-          uSunDir,
-          uSunColor,
-          uSkyZenith,
-          uSkyHorizon,
-          uHazeColor,
-          uGroundBounce,
-          uDustFactor,
-          uHumidity,
-          false
-        );
+          vec3 R = reflect(-V, N);
+          R.y = max(R.y, 0.02);
+          vec3 skyRefl = evalRayleighMieSky(
+            R,
+            uSunDir,
+            uSunColor,
+            uSkyZenith,
+            uSkyHorizon,
+            uHazeColor,
+            uGroundBounce,
+            uDustFactor,
+            uHumidity,
+            false
+          );
 
-        vec3 H = normalize(uSunDir + V);
-        // Razor-crisp brushed heliostat sun glint catching the eye across the white Salt Playa!
-        float ndoth = max(dot(N, H), 0.0);
-        float sunGlint = (pow(ndoth, 180.0) * 1.45 + pow(ndoth, 28.0) * 0.35) * totalSunVis;
+          vec3 H = normalize(uSunDir + V);
+          // Razor-crisp brushed heliostat sun glint catching the eye across the white Salt Playa!
+          float ndoth = max(dot(N, H), 0.0);
+          float sunGlint = (pow(ndoth, 180.0) * 1.45 + pow(ndoth, 28.0) * 0.35) * totalSunVis;
 
-        vec3 frameCol = vec3(0.22, 0.24, 0.27) * (0.48 + 0.52 * max(dot(N, uSunDir), 0.0) * totalSunVis);
-        vec3 mirrorCol = skyRefl * (0.58 + 0.28 * cloudShadow) + uSunColor * sunGlint;
-        vec3 lit = mix(frameCol, mirrorCol, isMirror);
+          vec3 frameCol = vec3(0.22, 0.24, 0.27) * (0.48 + 0.52 * max(dot(N, uSunDir), 0.0) * totalSunVis);
+          vec3 mirrorCol = skyRefl * (0.58 + 0.28 * cloudShadow) + uSunColor * sunGlint;
+          vec3 lit = mix(frameCol, mirrorCol, isMirror);
 
-        // Unified terrain-matched analytical volumetric aerial fog
-        vec3 skyAerial = evalRayleighMieSky(
-          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
-          uSunDir,
-          uSunColor,
-          uSkyZenith,
-          uSkyHorizon,
-          uHazeColor,
-          uGroundBounce,
-          uDustFactor,
-          uHumidity,
-          false
-        );
-        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        vec3 col = evalAerialVolumetricFog(
-          lit,
-          cameraPosition,
-          vWorldPos,
-          uSunDir,
-          uSunColor,
-          midAerialTint,
-          skyAerial,
-          uHazeDensity * 0.82,
-          uValleyBaseY,
-          115.0,
-          420.0,
-          cloudShadow,
-          uDustFactor,
-          0.78
-        );
-        // Allow crisp heliostat sun glints slightly above 0.94 while base mirror stays disciplined!
-        col = min(col, vec3(1.18));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
+          // Unified terrain-matched analytical volumetric aerial fog
+          vec3 skyAerial = evalRayleighMieSky(
+            vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+            uSunDir,
+            uSunColor,
+            uSkyZenith,
+            uSkyHorizon,
+            uHazeColor,
+            uGroundBounce,
+            uDustFactor,
+            uHumidity,
+            false
+          );
+          vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+          vec3 col = evalAerialVolumetricFog(
+            lit,
+            cameraPosition,
+            vWorldPos,
+            uSunDir,
+            uSunColor,
+            midAerialTint,
+            skyAerial,
+            uHazeDensity * 0.82,
+            uValleyBaseY,
+            115.0,
+            420.0,
+            cloudShadow,
+            uDustFactor,
+            0.78
+          );
+          // Allow crisp heliostat sun glints slightly above 0.94 while base mirror stays disciplined!
+          col = min(col, vec3(1.18));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    disposables.push(mirrorMat);
+    timeUniforms.push(mirrorUniforms);
+    shadowUniforms.push(mirrorUniforms);
+    caches.solarMirrorMat = mirrorMat;
+  }
 
-  disposables.push(mirrorMat);
-  timeUniforms.push(mirrorUniforms);
-  shadowUniforms.push(mirrorUniforms);
   const mirrorInst = new THREE.InstancedMesh(panelGeo, mirrorMat, totalHelios);
   mirrorInst.castShadow = true;
   mirrorInst.receiveShadow = true;
+  mirrorInst.userData.isSolarMirrorInst = true;
   const pylonInst = new THREE.InstancedMesh(pylonGeo, steelDarkMat, totalHelios);
   pylonInst.castShadow = false;
   pylonInst.receiveShadow = true;
+  pylonInst.userData.isSolarPylonInst = true;
   disposables.push(mirrorInst, pylonInst);
 
   // Transform world sunDir into landmark local coordinates so heliostats physically aim the sun into collectorY!
@@ -5689,22 +5757,12 @@ function buildSolarArrayLandmark(
   mirrorInst.instanceMatrix.needsUpdate = true;
   root.add(pylonInst, mirrorInst);
 
-  const mastStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 3.4, 54.0, disposables);
+  const mastStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 3.4, 54.0, disposables, caches, 2200);
   mastStrobe.mesh.position.copy(beacon.position);
-  const collectorGlint = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.78, 0.30), 6.2, 72.0, disposables);
+  const collectorGlint = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.78, 0.30), 6.2, 72.0, disposables, caches, 3000);
   collectorGlint.mesh.position.set(0, towerH * 0.86, 0);
   protectedObjects.add(mastStrobe.mesh);
   protectedObjects.add(collectorGlint.mesh);
-  cullRegistry.register(
-    mastStrobe.mesh,
-    2200,
-    localToWorldXYZ(lm, beacon.position.x, beacon.position.y, beacon.position.z)
-  );
-  cullRegistry.register(
-    collectorGlint.mesh,
-    3000,
-    localToWorldXYZ(lm, collectorGlint.mesh.position.x, collectorGlint.mesh.position.y, collectorGlint.mesh.position.z)
-  );
   root.add(mastStrobe.mesh, collectorGlint.mesh);
 
   const phaseOff = (hashStringSeed(lm.id) % 100) * 0.0628;
@@ -6032,9 +6090,9 @@ function buildVolcanoVentLandmark(
   disposables.push(magmaDiscGeo, magmaMat);
   timeUniforms.push(magmaUniforms);
 
-  // 2. Tall, Billowing Geothermal Steam / Volcanic Ash Plumes (60 feathered spheres @ 10x7 ~120 tris!)
+  // 2. Tall, Billowing Geothermal Steam / Volcanic Ash Plumes (60 feathered spheres @ 6x4)
   const puffCount = 60;
-  const puffGeo = new THREE.SphereGeometry(1.0, 10, 7);
+  const puffGeo = new THREE.SphereGeometry(1.0, 6, 4);
   const aOrigin = new Float32Array(puffCount * 4); // lx, ly, lz, baseRadius
   const aMotion = new Float32Array(puffCount * 4); // riseHeight, driftX, driftZ, speed
   const aSeed = new Float32Array(puffCount * 4); // phase, swirlAmp, spinOff, opacity
@@ -6221,7 +6279,7 @@ function buildVolcanoVentLandmark(
 
   // 3. Rising glowing volcanic ember sparks swirling up out of the caldera throat (72 flickering sparks!)
   const emberCount = 72;
-  const emberGeo = new THREE.SphereGeometry(0.95, 8, 6);
+  const emberGeo = new THREE.OctahedronGeometry(0.85, 0);
   const aEmberSeed = new Float32Array(emberCount * 4);
   for (let i = 0; i < emberCount; i++) {
     const i4 = i * 4;
@@ -7371,12 +7429,32 @@ export function buildScenicLandmarksAndLife(
   // animated pivots, billboard strobes, and distance-culled micro details.
   group.updateMatrixWorld(true);
   const removedGeos = new Set<THREE.BufferGeometry>();
+  const removedMats = new Set<THREE.Material>();
+  const removedInstanced = new Set<THREE.InstancedMesh>();
 
   const geoStyleBuckets = new Map<number, THREE.Mesh[]>();
   const surfCollars: THREE.Mesh[] = [];
+  const icicleMeshes: THREE.Mesh[] = [];
+  const icicleShards: THREE.InstancedMesh[] = [];
+  const vineMeshes: THREE.Mesh[] = [];
+  const crownMeshes: THREE.Mesh[] = [];
+  const solarMirrorInsts: THREE.InstancedMesh[] = [];
+  const solarPylonInsts: THREE.InstancedMesh[] = [];
+
   group.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
-    if (!mesh.isMesh || (mesh as THREE.InstancedMesh).isInstancedMesh) return;
+    if (!mesh.isMesh) return;
+    if ((mesh as THREE.InstancedMesh).isInstancedMesh) {
+      const im = mesh as THREE.InstancedMesh;
+      if (im.userData.isIcicleShards === true && im.material === caches.icicleMat) {
+        icicleShards.push(im);
+      } else if (im.userData.isSolarMirrorInst === true && im.material === caches.solarMirrorMat) {
+        solarMirrorInsts.push(im);
+      } else if (im.userData.isSolarPylonInst === true) {
+        solarPylonInsts.push(im);
+      }
+      return;
+    }
     if (typeof mesh.userData.geoStyleId === 'number') {
       const styleId = mesh.userData.geoStyleId as number;
       let list = geoStyleBuckets.get(styleId);
@@ -7387,6 +7465,12 @@ export function buildScenicLandmarksAndLife(
       list.push(mesh);
     } else if (mesh.userData.isSurfCollar === true && mesh.material === caches.surfCollarMat) {
       surfCollars.push(mesh);
+    } else if (mesh.userData.isIcicleFringe === true && mesh.material === caches.icicleMat) {
+      icicleMeshes.push(mesh);
+    } else if (mesh.userData.isKarstVines === true && mesh.material === caches.vinesMat) {
+      vineMeshes.push(mesh);
+    } else if (mesh.userData.isKarstCrown === true && mesh.material === caches.crownFoliageMat) {
+      crownMeshes.push(mesh);
     }
   });
 
@@ -7447,6 +7531,250 @@ export function buildScenicLandmarksAndLife(
     disposables.push(mergedCollarGeo);
   }
 
+  // 2B. Merge ice-arch icicles & rim crystal shards into 1 draw call (preserving aTipFrac).
+  if (caches.icicleMat && icicleMeshes.length + icicleShards.length >= 2) {
+    const clones: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < icicleMeshes.length; i++) {
+      const cloned = icicleMeshes[i].geometry.clone();
+      cloned.applyMatrix4(icicleMeshes[i].matrixWorld);
+      clones.push(cloned);
+    }
+    const instMat = new THREE.Matrix4();
+    const worldInstMat = new THREE.Matrix4();
+    for (let s = 0; s < icicleShards.length; s++) {
+      const im = icicleShards[s];
+      for (let k = 0; k < im.count; k++) {
+        im.getMatrixAt(k, instMat);
+        worldInstMat.multiplyMatrices(im.matrixWorld, instMat);
+        const cloned = im.geometry.clone();
+        cloned.applyMatrix4(worldInstMat);
+        const pCount = cloned.getAttribute('position').count;
+        const tipArr = new Float32Array(pCount);
+        tipArr.fill(0.25);
+        cloned.setAttribute('aTipFrac', new THREE.BufferAttribute(tipArr, 1));
+        clones.push(cloned);
+      }
+    }
+    const mergedIceGeo = mergeGeometriesWithCustomAttrs(clones, ['aTipFrac']);
+    for (let i = 0; i < clones.length; i++) clones[i].dispose();
+    for (let i = 0; i < icicleMeshes.length; i++) {
+      const orig = icicleMeshes[i];
+      removedGeos.add(orig.geometry);
+      orig.parent?.remove(orig);
+    }
+    for (let s = 0; s < icicleShards.length; s++) {
+      const orig = icicleShards[s];
+      removedGeos.add(orig.geometry);
+      removedInstanced.add(orig);
+      orig.parent?.remove(orig);
+    }
+    const mergedIceMesh = new THREE.Mesh(mergedIceGeo, caches.icicleMat);
+    mergedIceMesh.renderOrder = 2;
+    protectedObjects.add(mergedIceMesh);
+    group.add(mergedIceMesh);
+    disposables.push(mergedIceGeo);
+  }
+
+  // 2C. Merge karst hanging vines into 1 draw call (preserving aSway).
+  if (caches.vinesMat && vineMeshes.length >= 2) {
+    const clones: THREE.BufferGeometry[] = new Array(vineMeshes.length);
+    for (let i = 0; i < vineMeshes.length; i++) {
+      const cloned = vineMeshes[i].geometry.clone();
+      cloned.applyMatrix4(vineMeshes[i].matrixWorld);
+      clones[i] = cloned;
+    }
+    const mergedVinesGeo = mergeGeometriesWithCustomAttrs(clones, ['aSway']);
+    for (let i = 0; i < clones.length; i++) clones[i].dispose();
+    for (let i = 0; i < vineMeshes.length; i++) {
+      const orig = vineMeshes[i];
+      removedGeos.add(orig.geometry);
+      orig.parent?.remove(orig);
+    }
+    const mergedVinesMesh = new THREE.Mesh(mergedVinesGeo, caches.vinesMat);
+    protectedObjects.add(mergedVinesMesh);
+    group.add(mergedVinesMesh);
+    disposables.push(mergedVinesGeo);
+  }
+
+  // 2D. Merge karst crown foliage domes into 1 draw call (preserving aTint, aHFrac).
+  if (caches.crownFoliageMat && crownMeshes.length >= 2) {
+    const clones: THREE.BufferGeometry[] = new Array(crownMeshes.length);
+    for (let i = 0; i < crownMeshes.length; i++) {
+      const cloned = crownMeshes[i].geometry.clone();
+      cloned.applyMatrix4(crownMeshes[i].matrixWorld);
+      clones[i] = cloned;
+    }
+    const mergedCrownGeo = mergeGeometriesWithCustomAttrs(clones, ['aTint', 'aHFrac']);
+    for (let i = 0; i < clones.length; i++) clones[i].dispose();
+    for (let i = 0; i < crownMeshes.length; i++) {
+      const orig = crownMeshes[i];
+      removedGeos.add(orig.geometry);
+      orig.parent?.remove(orig);
+    }
+    const mergedCrownMesh = new THREE.Mesh(mergedCrownGeo, caches.crownFoliageMat);
+    mergedCrownMesh.castShadow = true;
+    mergedCrownMesh.receiveShadow = true;
+    protectedObjects.add(mergedCrownMesh);
+    group.add(mergedCrownMesh);
+    disposables.push(mergedCrownGeo);
+  }
+
+  // 2E. Collapse multiple solar_array mirror/pylon InstancedMeshes into 1 InstancedMesh each.
+  const mergeInstGroup = (insts: THREE.InstancedMesh[], castShadow: boolean, receiveShadow: boolean) => {
+    if (insts.length < 2) return;
+    let total = 0;
+    for (let i = 0; i < insts.length; i++) total += insts[i].count;
+    const mergedInst = new THREE.InstancedMesh(insts[0].geometry, insts[0].material, total);
+    mergedInst.castShadow = castShadow;
+    mergedInst.receiveShadow = receiveShadow;
+    const localM = new THREE.Matrix4();
+    const worldM = new THREE.Matrix4();
+    let cursor = 0;
+    for (let i = 0; i < insts.length; i++) {
+      const im = insts[i];
+      for (let k = 0; k < im.count; k++) {
+        im.getMatrixAt(k, localM);
+        worldM.multiplyMatrices(im.matrixWorld, localM);
+        mergedInst.setMatrixAt(cursor++, worldM);
+      }
+      removedInstanced.add(im);
+      im.parent?.remove(im);
+    }
+    mergedInst.instanceMatrix.needsUpdate = true;
+    protectedObjects.add(mergedInst);
+    group.add(mergedInst);
+    disposables.push(mergedInst);
+  };
+  mergeInstGroup(solarMirrorInsts, true, true);
+  mergeInstGroup(solarPylonInsts, false, true);
+
+  // 2F. Collapse all long-range aviation strobes / beacon flares into 1 InstancedMesh draw call.
+  const strobes = caches.strobeEntries;
+  if (strobes.length >= 2) {
+    const strobeCount = strobes.length;
+    const strobeGeo = new THREE.PlaneGeometry(1, 1);
+    const centerArr = new Float32Array(strobeCount * 3);
+    const colorArr = new Float32Array(strobeCount * 3);
+    const intensityArr = new Float32Array(strobeCount);
+    const paramsArr = new Float32Array(strobeCount * 3);
+    const wpScratch = new THREE.Vector3();
+
+    for (let i = 0; i < strobeCount; i++) {
+      const s = strobes[i];
+      s.mesh.getWorldPosition(wpScratch);
+      centerArr[i * 3] = wpScratch.x;
+      centerArr[i * 3 + 1] = wpScratch.y;
+      centerArr[i * 3 + 2] = wpScratch.z;
+      colorArr[i * 3] = s.colorValue.r;
+      colorArr[i * 3 + 1] = s.colorValue.g;
+      colorArr[i * 3 + 2] = s.colorValue.b;
+      intensityArr[i] = s.intensity.value;
+      paramsArr[i * 3] = s.baseRadius;
+      paramsArr[i * 3 + 1] = s.maxRadius;
+      paramsArr[i * 3 + 2] = s.maxDist;
+    }
+
+    const colorAttr = new THREE.InstancedBufferAttribute(colorArr, 3);
+    const intensityAttr = new THREE.InstancedBufferAttribute(intensityArr, 1);
+    strobeGeo.setAttribute('aCenter', new THREE.InstancedBufferAttribute(centerArr, 3));
+    strobeGeo.setAttribute('aGlowColor', colorAttr);
+    strobeGeo.setAttribute('aIntensity', intensityAttr);
+    strobeGeo.setAttribute('aParams', new THREE.InstancedBufferAttribute(paramsArr, 3));
+
+    const strobeMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      vertexShader: /* glsl */ `
+        attribute vec3 aCenter;
+        attribute vec3 aGlowColor;
+        attribute float aIntensity;
+        attribute vec3 aParams;
+        varying vec2 vUv;
+        varying float vDist;
+        varying vec3 vGlowColor;
+        varying float vIntensity;
+        void main() {
+          vUv = uv * 2.0 - 1.0;
+          vGlowColor = aGlowColor;
+          vIntensity = aIntensity;
+          float dist = length(cameraPosition - aCenter);
+          vDist = dist;
+          if (dist > aParams.z) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+          float radius = clamp(aParams.x + dist * 0.0115, aParams.x, aParams.y);
+          vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+          vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+          vec3 wp = aCenter + (right * position.x + up * position.y) * radius * 2.0;
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec2 vUv;
+        varying float vDist;
+        varying vec3 vGlowColor;
+        varying float vIntensity;
+        void main() {
+          float r = length(vUv);
+          if (r > 1.0) discard;
+          float core = exp(-r * r * 26.0);
+          float halo = exp(-r * 3.8) * 0.56;
+          float crossH = exp(-abs(vUv.y) * 28.0) * exp(-abs(vUv.x) * 2.8) * 0.44;
+          float crossV = exp(-abs(vUv.x) * 28.0) * exp(-abs(vUv.y) * 2.8) * 0.34;
+          float farFade = 1.0 - smoothstep(4600.0, 6800.0, vDist);
+          float nearCalm = mix(0.65, 1.0, smoothstep(80.0, 480.0, vDist));
+          float lum = (core * 1.45 + halo + crossH + crossV) * vIntensity * farFade * nearCalm;
+          if (lum < 0.004) discard;
+          vec3 col = mix(vGlowColor, vec3(1.0, 0.96, 0.92), core * 0.62);
+          gl_FragColor = vec4(col * lum, clamp(lum, 0.0, 1.0));
+        }
+      `,
+    });
+
+    const strobeInst = new THREE.InstancedMesh(strobeGeo, strobeMat, strobeCount);
+    strobeInst.frustumCulled = false;
+    strobeInst.renderOrder = 6;
+    const ident = new THREE.Matrix4();
+    for (let i = 0; i < strobeCount; i++) {
+      strobeInst.setMatrixAt(i, ident);
+      const orig = strobes[i].mesh;
+      removedGeos.add(orig.geometry);
+      removedMats.add(orig.material as THREE.Material);
+      orig.parent?.remove(orig);
+    }
+    strobeInst.instanceMatrix.needsUpdate = true;
+    protectedObjects.add(strobeInst);
+    group.add(strobeInst);
+    disposables.push(strobeGeo, strobeMat, strobeInst);
+
+    updaters.push(() => {
+      let dirty = false;
+      for (let i = 0; i < strobeCount; i++) {
+        const s = strobes[i];
+        const ni = s.intensity.value;
+        if (intensityArr[i] !== ni) {
+          intensityArr[i] = ni;
+          dirty = true;
+        }
+        const b3 = i * 3;
+        if (
+          colorArr[b3] !== s.colorValue.r ||
+          colorArr[b3 + 1] !== s.colorValue.g ||
+          colorArr[b3 + 2] !== s.colorValue.b
+        ) {
+          colorArr[b3] = s.colorValue.r;
+          colorArr[b3 + 1] = s.colorValue.g;
+          colorArr[b3 + 2] = s.colorValue.b;
+          colorAttr.needsUpdate = true;
+        }
+      }
+      if (dirty) intensityAttr.needsUpdate = true;
+    });
+  }
+
   // 3. Batch remaining standard static architectural meshes via shared batchStaticSubtree.
   const preBatchGeos = new Set<THREE.BufferGeometry>();
   group.traverse((obj) => {
@@ -7461,7 +7789,161 @@ export function buildScenicLandmarksAndLife(
     disposableGeometries: disposables,
   });
 
-  // Dispose custom-merged originals and prune all replaced geometries from disposables (zero double-dispose).
+  // 3B. Collapse static FrontSide architectural PBR meshes across materials into <= 3 attribute-packed draw calls
+  //     (preserving exact color, roughness, metalness, emissive, weatherMode, shadows, planar clipping, and Layer-2 reflection).
+  const archMatSet = new Set<THREE.ShaderMaterial>(caches.archMats.values());
+  const isInsideProtected = (obj: THREE.Object3D): boolean => {
+    let cur: THREE.Object3D | null = obj;
+    while (cur && cur !== group) {
+      if (protectedObjects.has(cur)) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+  const archBuckets: Array<{ castShadow: boolean; refl: boolean; meshes: THREE.Mesh[] }> = [
+    { castShadow: true, refl: true, meshes: [] },
+    { castShadow: true, refl: false, meshes: [] },
+    { castShadow: false, refl: false, meshes: [] },
+  ];
+  group.updateMatrixWorld(true);
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || (mesh as THREE.InstancedMesh).isInstancedMesh) return;
+    if (isInsideProtected(mesh)) return;
+    const mat = mesh.material as THREE.ShaderMaterial;
+    if (!archMatSet.has(mat) || mat.side !== THREE.FrontSide) return;
+    if (mesh.castShadow) {
+      archBuckets[caches.reflectionMacroMats.has(mat) ? 0 : 1].meshes.push(mesh);
+    } else {
+      archBuckets[2].meshes.push(mesh);
+    }
+  });
+  let batchedArchMat: THREE.ShaderMaterial | null = null;
+  for (let b = 0; b < archBuckets.length; b++) {
+    const bucket = archBuckets[b];
+    if (bucket.meshes.length < 2) continue;
+    if (!batchedArchMat) {
+      const sampleMat = bucket.meshes[0].material as THREE.ShaderMaterial;
+      const srcU = sampleMat.uniforms;
+      const clonedUniforms: Record<string, THREE.IUniform> = {};
+      for (const key of Object.keys(srcU)) {
+        if (
+          key === 'uBaseColor' ||
+          key === 'uRoughness' ||
+          key === 'uMetalness' ||
+          key === 'uEmissive' ||
+          key === 'uWeatherMode'
+        ) {
+          continue;
+        }
+        const val = srcU[key].value;
+        clonedUniforms[key] = {
+          value: val && typeof val.clone === 'function' ? val.clone() : val,
+        };
+      }
+      const vert = sampleMat.vertexShader
+        .replace(
+          'varying vec3 vWorldNormal;',
+          `attribute vec3 aArchColor;
+      attribute vec3 aArchPbr;
+      attribute vec3 aArchEmissive;
+      varying vec3 vWorldNormal;
+      varying vec3 vArchColor;
+      varying vec3 vArchPbr;
+      varying vec3 vArchEmissive;`
+        )
+        .replace(
+          'vWorldNormal = normalize(worldNormMat * localNorm);',
+          `vWorldNormal = normalize(worldNormMat * localNorm);
+        vArchColor = aArchColor;
+        vArchPbr = aArchPbr;
+        vArchEmissive = aArchEmissive;`
+        );
+      const frag = sampleMat.fragmentShader
+        .replace(/\buniform vec3 uBaseColor;\s*/, '')
+        .replace(/\buniform float uRoughness;\s*/, '')
+        .replace(/\buniform float uMetalness;\s*/, '')
+        .replace(/\buniform vec3 uEmissive;\s*/, '')
+        .replace(/\buniform float uWeatherMode;\s*/, '')
+        .replace(
+          'varying vec3 vWorldNormal;',
+          `varying vec3 vWorldNormal;
+      varying vec3 vArchColor;
+      varying vec3 vArchPbr;
+      varying vec3 vArchEmissive;`
+        )
+        .replace(/\buBaseColor\b/g, 'vArchColor')
+        .replace(/\buRoughness\b/g, 'vArchPbr.x')
+        .replace(/\buMetalness\b/g, 'vArchPbr.y')
+        .replace(/\buWeatherMode\b/g, 'vArchPbr.z')
+        .replace(/\buEmissive\b/g, 'vArchEmissive');
+      batchedArchMat = new THREE.ShaderMaterial({
+        fog: false,
+        side: THREE.FrontSide,
+        uniforms: clonedUniforms,
+        vertexShader: vert,
+        fragmentShader: frag,
+      });
+      disposables.push(batchedArchMat);
+      timeUniforms.push(clonedUniforms);
+      shadowUniforms.push(clonedUniforms);
+      caches.planarClipUniforms.push(clonedUniforms);
+    }
+    const clones: THREE.BufferGeometry[] = new Array(bucket.meshes.length);
+    for (let i = 0; i < bucket.meshes.length; i++) {
+      const m = bucket.meshes[i];
+      const u = (m.material as THREE.ShaderMaterial).uniforms;
+      const baseC = u.uBaseColor.value as THREE.Color;
+      const rough = Number(u.uRoughness.value);
+      const metal = Number(u.uMetalness.value);
+      const weather = Number(u.uWeatherMode.value);
+      const emisC = u.uEmissive.value as THREE.Color;
+      const cloned = m.geometry.clone();
+      cloned.applyMatrix4(m.matrixWorld);
+      const pCount = cloned.getAttribute('position').count;
+      const colArr = new Float32Array(pCount * 3);
+      const pbrArr = new Float32Array(pCount * 3);
+      const emArr = new Float32Array(pCount * 3);
+      for (let v = 0; v < pCount; v++) {
+        const v3 = v * 3;
+        colArr[v3] = baseC.r;
+        colArr[v3 + 1] = baseC.g;
+        colArr[v3 + 2] = baseC.b;
+        pbrArr[v3] = rough;
+        pbrArr[v3 + 1] = metal;
+        pbrArr[v3 + 2] = weather;
+        emArr[v3] = emisC.r;
+        emArr[v3 + 1] = emisC.g;
+        emArr[v3 + 2] = emisC.b;
+      }
+      cloned.setAttribute('aArchColor', new THREE.BufferAttribute(colArr, 3));
+      cloned.setAttribute('aArchPbr', new THREE.BufferAttribute(pbrArr, 3));
+      cloned.setAttribute('aArchEmissive', new THREE.BufferAttribute(emArr, 3));
+      clones[i] = cloned;
+    }
+    const mergedArchGeo = mergeGeometriesWithCustomAttrs(clones, [
+      'aArchColor',
+      'aArchPbr',
+      'aArchEmissive',
+    ]);
+    for (let i = 0; i < clones.length; i++) clones[i].dispose();
+    for (let i = 0; i < bucket.meshes.length; i++) {
+      const orig = bucket.meshes[i];
+      removedGeos.add(orig.geometry);
+      orig.parent?.remove(orig);
+    }
+    const mergedArchMesh = new THREE.Mesh(mergedArchGeo, batchedArchMat);
+    mergedArchMesh.castShadow = bucket.castShadow;
+    mergedArchMesh.receiveShadow = true;
+    if (bucket.refl) {
+      enableReflectionLayer(mergedArchMesh, false);
+    }
+    protectedObjects.add(mergedArchMesh);
+    group.add(mergedArchMesh);
+    disposables.push(mergedArchGeo);
+  }
+
+  // Dispose custom-merged originals and prune all replaced geometries/materials/instanced meshes from disposables (zero double-dispose).
   const stillReferenced = new Set<THREE.BufferGeometry>();
   group.traverse((obj) => {
     const geo = (obj as { geometry?: THREE.BufferGeometry }).geometry;
@@ -7472,6 +7954,12 @@ export function buildScenicLandmarksAndLife(
       geo.dispose();
     }
   }
+  for (const mat of removedMats) {
+    mat.dispose();
+  }
+  for (const im of removedInstanced) {
+    im.dispose();
+  }
   let writeIdx = 0;
   for (let i = 0; i < disposables.length; i++) {
     const item = disposables[i];
@@ -7479,7 +7967,9 @@ export function buildScenicLandmarksAndLife(
       item instanceof THREE.BufferGeometry &&
       (removedGeos.has(item) || preBatchGeos.has(item)) &&
       !stillReferenced.has(item);
-    if (!isReplacedGeo) {
+    const isReplacedMat = item instanceof THREE.Material && removedMats.has(item);
+    const isReplacedInst = item instanceof THREE.InstancedMesh && removedInstanced.has(item);
+    if (!isReplacedGeo && !isReplacedMat && !isReplacedInst) {
       disposables[writeIdx++] = item;
     }
   }

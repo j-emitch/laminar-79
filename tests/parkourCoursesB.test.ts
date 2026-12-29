@@ -7,8 +7,12 @@ import {
   buildVelvetShearCourse,
   buildVulcanCalderaCourse,
   getParkourCourseB,
+  getSecretApproachPieces,
+  getSecretApproachPiecesB,
   type ParkourCourse,
 } from '../src/sim/surface/parkourCoursesB';
+import { SECRET_SITES } from '../src/sim/discoveryAtlas';
+import { FOUNDATION_EMBED_DEPTH_M } from '../src/sim/surface/parkourTypes';
 import { SURFACE_PHYSICS_TABLE } from '../src/sim/surface/surfacePhysicsData';
 import { TerrainField, getTerrainPreset } from '../src/sim/terrain';
 import {
@@ -438,5 +442,85 @@ describe('parkourCoursesB (worlds 5–8)', () => {
     expect(tagCounts.get('aurelia_mesa')).toBeGreaterThanOrEqual(3);
     expect(tagCounts.get('calypso_canyon')).toBeGreaterThanOrEqual(5);
     expect(tagCounts.get('saturnia_spires')).toBeGreaterThanOrEqual(4);
+  });
+
+  it('provides >= 2 grounded mini-parkour pieces within <= 35m of all 4 parkour secrets via getSecretApproachPieces', () => {
+    expect(getSecretApproachPiecesB('vulcan_caldera')).toEqual([]);
+    expect(getSecretApproachPiecesB('free_flight')).toEqual([]);
+    expect(getSecretApproachPieces('twin_mirrors')).toEqual([]);
+    expect(getSecretApproachPieces('grand_harmonic')).toEqual([]);
+    expect(getSecretApproachPieces('vulcan_caldera')).toEqual([]);
+    expect(getSecretApproachPieces('free_flight')).toEqual([]);
+
+    const parkourSecrets = SECRET_SITES.filter((s) => s.claimMode === 'parkour');
+    expect(parkourSecrets.map((s) => s.id).sort()).toEqual([
+      'aurelia_glacier_chime',
+      'borealis_frost_orrery',
+      'calypso_cenote_harp',
+      'orion_perigee_prism',
+    ]);
+
+    const biomeByWorld: Partial<Record<ParkourCourse['world'], ParkourCourse['biome']>> = {
+      calibration: 'aurelia_mesa',
+      roche_slingshot: 'orion_ridge',
+      velvet_shear: 'calypso_canyon',
+      borealis_fjord: 'aurora_fjord',
+    };
+
+    for (const secret of parkourSecrets) {
+      const biome = biomeByWorld[secret.worldId]!;
+      const terrain = new TerrainField(getTerrainPreset(biome));
+      const pieces = getSecretApproachPieces(secret.worldId, terrain);
+      expect(pieces.length, `${secret.id} piece count`).toBeGreaterThanOrEqual(2);
+
+      const within35 = pieces.filter(
+        (p) => Math.hypot(p.x - secret.pos.x, p.z - secret.pos.z) <= 35,
+      );
+      expect(within35.length, `${secret.id} within 35m`).toBeGreaterThanOrEqual(2);
+
+      const courseB = getParkourCourseB(secret.worldId);
+      const mainIds = new Set(courseB ? courseB.pieces.map((p) => p.id) : []);
+
+      for (const p of pieces) {
+        expect(mainIds.has(p.id), `${p.id} collides with main course`).toBe(false);
+        expect(Math.abs(p.x)).toBeLessThan(1200);
+        expect(Math.abs(p.z + 250)).toBeLessThan(1200);
+
+        const rx = Math.cos(p.yaw);
+        const rz = -Math.sin(p.yaw);
+        const fx = Math.sin(p.yaw);
+        const fz = Math.cos(p.yaw);
+        const hw = p.width * 0.5;
+        const hd = p.depth * 0.5;
+        const corners = [
+          [p.x - rx * hw - fx * hd, p.z - rz * hw - fz * hd],
+          [p.x + rx * hw - fx * hd, p.z + rz * hw - fz * hd],
+          [p.x + rx * hw + fx * hd, p.z + rz * hw + fz * hd],
+          [p.x - rx * hw + fx * hd, p.z - rz * hw + fz * hd],
+        ];
+        const ch = corners.map(([cx, cz]) => terrain.heightAt(cx, cz));
+        const cw = corners.map(([cx, cz]) => terrain.waterHeightAt(cx, cz));
+        const hc = terrain.heightAt(p.x, p.z);
+        const wc = terrain.waterHeightAt(p.x, p.z);
+        const minTerrain = Math.min(...ch, hc);
+        const maxTerrain = Math.max(...ch, hc);
+        const maxWater = Math.max(...cw, wc);
+        const minDatum = maxWater > -500 ? Math.max(maxTerrain, maxWater) : maxTerrain;
+
+        expect(Number.isFinite(p.deckY) && Number.isFinite(p.foundationBottomY)).toBe(true);
+        expect(maxWater <= -500 || minTerrain > maxWater, `${p.id} not drowned`).toBe(true);
+        expect(p.foundationBottomY, `${p.id} not floating`).toBeLessThanOrEqual(
+          minTerrain - FOUNDATION_EMBED_DEPTH_M + 1e-4,
+        );
+        expect(p.deckY, `${p.id} not buried`).toBeGreaterThanOrEqual(minDatum - 1e-4);
+
+        if (secret.worldId === 'velvet_shear') {
+          const [r, g, b] = hexToRgb(p.cueColorHex);
+          expect(Math.max(g, b), `${p.id} bioluminescent hue`).toBeGreaterThan(r);
+        } else {
+          hexToRgb(p.cueColorHex);
+        }
+      }
+    }
   });
 });

@@ -111,21 +111,21 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
   aurelia_mesa: {
     seed: 1041,
     birdKind: 'raptor',
-    birdPrimaryHex: 0x4b4642,
-    birdSecondaryHex: 0x8e7c68,
-    birdScale: 1.55,
+    birdPrimaryHex: 0x221e1b,
+    birdSecondaryHex: 0x5d4d3e,
+    birdScale: 1.92,
     birdSpeed: 0.42,
-    flockBaseAglM: 120,
-    flockHeightSpanM: 68,
+    flockBaseAglM: 106,
+    flockHeightSpanM: 58,
     marineEnabled: false,
     marineCount: 0,
     marineTintHex: 0x1a3f50,
     marineOpacity: 0.0,
-    floraCount: 160,
-    floraBaseHex: 0x4f5d42,
-    floraTipHex: 0x9fa387,
-    floraHeightM: 0.72,
-    floraWidthM: 0.24,
+    floraCount: 168,
+    floraBaseHex: 0x4b5633,
+    floraTipHex: 0x9b9b66,
+    floraHeightM: 0.80,
+    floraWidthM: 0.30,
     driftKind: 'snow',
     driftCount: 96,
     driftHex: 0xd9e8f5,
@@ -174,9 +174,9 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     flockBaseAglM: 76,
     flockHeightSpanM: 52,
     marineEnabled: true,
-    marineCount: 10,
-    marineTintHex: 0x0d3a55,
-    marineOpacity: 0.48,
+    marineCount: 12,
+    marineTintHex: 0x091f42,
+    marineOpacity: 0.56,
     floraCount: 120,
     floraBaseHex: 0x5d6c4d,
     floraTipHex: 0xaeb38a,
@@ -833,25 +833,39 @@ function buildBirdGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** 3-blade crossed wind-swayed flora tuft anchored at y = 0 with tip in [0..1] (height scaled via aFlora.w). */
+/** Dense multi-blade natural clump (4 offset sub-tufts x 3 blades = 12 tapered arching blades, anchored at y = 0). */
 function buildFloraTuftGeometry(widthM: number, heightM: number): THREE.BufferGeometry {
   const safeH = Math.max(heightM, 0.01);
   const hw = (widthM * 0.5) / safeH;
   const pos: number[] = [];
-  const angles = [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3];
-  for (let i = 0; i < angles.length; i++) {
-    const a = angles[i];
-    const ca = Math.cos(a);
-    const sa = Math.sin(a);
-    const leanX = Math.cos(a + Math.PI * 0.5) * hw * 0.9;
-    const leanZ = Math.sin(a + Math.PI * 0.5) * hw * 0.9;
-    const bladeH = 0.78 + 0.11 * i;
-    // Single crisp tapered blade triangle (zero alpha overdraw)
-    pos.push(
-      -ca * hw, 0.0, -sa * hw,
-      ca * hw, 0.0, sa * hw,
-      leanX, bladeH, leanZ
-    );
+  // 4 organic sub-tuft offsets inside a single natural grass clump patch
+  const subTufts: ReadonlyArray<readonly [number, number, number, number]> = [
+    [0.0, 0.0, 1.0, 0.0],
+    [0.42, 0.24, 0.86, 0.72],
+    [-0.38, 0.30, 0.78, 1.65],
+    [0.14, -0.42, 0.72, 2.48],
+  ];
+  const spread = hw * 2.9;
+  for (let t = 0; t < subTufts.length; t++) {
+    const [oxN, ozN, hMul, yawOff] = subTufts[t];
+    const ox = oxN * spread;
+    const oz = ozN * spread;
+    for (let i = 0; i < 3; i++) {
+      const a = yawOff + (i * Math.PI * 2) / 3;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const bow = 0.26 + 0.16 * ((t + i) % 3);
+      const leanX = ox + Math.cos(a + Math.PI * 0.5) * (hw * 1.45 + bow * 0.35);
+      const leanZ = oz + Math.sin(a + Math.PI * 0.5) * (hw * 1.45 + bow * 0.35);
+      const bladeW = hw * (0.95 + 0.15 * (i % 2));
+      const bladeH = (0.64 + 0.18 * i + 0.06 * (t % 2)) * hMul;
+      // Tapered arching blade anchored solidly into soil root mound
+      pos.push(
+        ox - ca * bladeW, 0.0, oz - sa * bladeW,
+        ox + ca * bladeW, 0.0, oz + sa * bladeW,
+        leanX, bladeH, leanZ
+      );
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -884,25 +898,25 @@ function buildFlockMesh(
   const birdsPerFlock = 12;
   const totalBirds = flockCount * birdsPerFlock;
 
-  // Well-separated thermal anchors keeping flock 0 visible across the hero valley sightline
-  const baseAngles = [-1.18, -2.02, 0.72];
+  // Well-separated thermal anchors keeping Flock 0 framed squarely along the central valley sightline
+  const baseAngles = [-Math.PI * 0.5, -2.02, 0.72];
   for (let f = 0; f < flockCount; f++) {
-    const angle = baseAngles[f] + (rng() - 0.5) * 0.36;
-    const dist = 190 + f * 145 + rng() * 95;
+    const angle = f === 0 ? baseAngles[0] + (rng() - 0.5) * 0.14 : baseAngles[f] + (rng() - 0.5) * 0.36;
+    const dist = f === 0 ? 92 + rng() * 34 : 190 + f * 145 + rng() * 95;
     const cx = Math.cos(angle) * dist;
-    const cz = Math.sin(angle) * dist - 140;
+    const cz = Math.sin(angle) * dist - (f === 0 ? 115 : 140);
     const gY = finiteOr(terrain.heightAt(cx, cz), 0);
     const wY = finiteOr(terrain.waterHeightAt(cx, cz), -999);
     const floorY = Math.max(gY, wY > -900 ? wY : climate.waterLevel > -900 ? climate.waterLevel : gY);
-    const baseY = floorY + profile.flockBaseAglM * 0.88 + f * 22;
-    const radiusM = 34 + f * 11 + rng() * 16;
+    const baseY = floorY + profile.flockBaseAglM * (f === 0 ? 0.62 : 0.88) + f * 22;
+    const radiusM = f === 0 ? 28 + rng() * 10 : 34 + f * 11 + rng() * 16;
     cues.push({
       id: `eco_thermal_${f}`,
       x: cx,
       y: baseY,
       z: cz,
       radiusM,
-      heightM: profile.flockHeightSpanM,
+      heightM: profile.flockHeightSpanM * (f === 0 ? 0.72 : 1.0),
       birdCount: birdsPerFlock,
       birdKind: profile.birdKind,
     });
@@ -947,7 +961,7 @@ function buildFlockMesh(
       kinArr[o] = dir * profile.birdSpeed * (0.82 + rng() * 0.36);
       kinArr[o + 1] = (b / cue.birdCount) * Math.PI * 2 + rng() * 0.7;
       kinArr[o + 2] = 4.2 + rng() * 2.4;
-      kinArr[o + 3] = profile.birdScale * 1.48 * (0.86 + rng() * 0.34);
+      kinArr[o + 3] = profile.birdScale * (f === 0 ? 1.62 : 1.48) * (0.86 + rng() * 0.34);
 
       scratchCol.copy(primary).lerp(secondary, rng());
       mesh.setMatrixAt(idx, ident);
@@ -979,28 +993,46 @@ function buildMarineMesh(
   }
 
   const anchors: Array<{ x: number; y: number; z: number; r: number; scale: number; species: number }> = [];
+  const tryAddMarine = (x: number, z: number, species: number, rMin: number, rSpan: number): boolean => {
+    const gY = finiteOr(terrain.heightAt(x, z), 0);
+    const wRaw = finiteOr(terrain.waterHeightAt(x, z), -999);
+    const wY = wRaw > -900 ? wRaw : climate.waterLevel > -900 ? climate.waterLevel : -999;
+    if (wY <= -900) return false;
+    const depth = wY - gY;
+    if (depth < 2.6) return false;
+
+    const subDepth = Math.min(1.4, Math.max(0.6, 0.6 + rng() * 0.72));
+    anchors.push({
+      x,
+      y: wY - subDepth,
+      z,
+      r: rMin + rng() * rSpan,
+      scale: species > 0.5 ? 17.5 + rng() * 5.0 : 8.4 + rng() * 2.8,
+      species,
+    });
+    return true;
+  };
+
+  // Seed at least 1 hero marine pod (mantas + baleen whales) right inside the shallow/mid lagoon entry corridor
+  const heroPod: ReadonlyArray<readonly [number, number, number]> = [
+    [14, -148, 1],
+    [-18, -162, 0],
+    [32, -172, 0],
+    [-8, -196, 1],
+    [22, -214, 0],
+  ];
+  for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
+    const [px, pz, sp] = heroPod[i];
+    tryAddMarine(px, pz, sp, sp > 0.5 ? 24 : 16, sp > 0.5 ? 12 : 10);
+  }
+
   for (let attempt = 0; attempt < 280 && anchors.length < profile.marineCount; attempt++) {
     const angle = attempt * 2.39996 + rng() * 0.5;
     const dist = 55 + (attempt / 280) * 760;
     const x = Math.cos(angle) * dist;
     const z = Math.sin(angle) * dist - 180;
-    const gY = finiteOr(terrain.heightAt(x, z), 0);
-    const wRaw = finiteOr(terrain.waterHeightAt(x, z), -999);
-    const wY = wRaw > -900 ? wRaw : climate.waterLevel > -900 ? climate.waterLevel : -999;
-    if (wY <= -900) continue;
-    const depth = wY - gY;
-    if (depth < 2.6) continue;
-
-    const subDepth = Math.min(2.6, Math.max(0.95, depth * 0.42));
     const species = attempt % 3 === 0 ? 1 : 0; // Manta rays + gentle baleen whale silhouettes
-    anchors.push({
-      x,
-      y: wY - subDepth,
-      z,
-      r: species > 0.5 ? 52 + rng() * 34 : 26 + rng() * 22,
-      scale: species > 0.5 ? 16.5 + rng() * 5.5 : 7.8 + rng() * 2.8,
-      species,
-    });
+    tryAddMarine(x, z, species, species > 0.5 ? 46 : 24, species > 0.5 ? 28 : 20);
   }
 
   if (anchors.length === 0) {
@@ -1032,7 +1064,7 @@ function buildMarineMesh(
     uniforms: {
       uEcoTime: { value: 0 },
       uMarineTint: { value: new THREE.Color(profile.marineTintHex) },
-      uMarineOpacity: { value: Math.min(0.64, profile.marineOpacity + 0.14) },
+      uMarineOpacity: { value: Math.min(0.74, profile.marineOpacity + 0.16) },
       ...makeEcoAtmoUniforms(atmo),
     },
     vertexShader: ECO_MARINE_VERT,
@@ -1070,13 +1102,14 @@ function buildFloraMesh(
   }
 
   const placements: Array<{ x: number; y: number; z: number; yaw: number; scale: number }> = [];
-  const tryPlaceFlora = (x: number, z: number, maxGrad: number): boolean => {
+  const tryPlaceFlora = (x: number, z: number, maxGrad: number, shorelineOnly = false): boolean => {
     const gY = finiteOr(terrain.heightAt(x, z), NaN);
     if (!Number.isFinite(gY)) return false;
 
     const wRaw = finiteOr(terrain.waterHeightAt(x, z), -999);
     const wY = wRaw > -900 ? wRaw : climate.waterLevel > -900 ? climate.waterLevel : -999;
     if (wY > -900 && gY < wY + 0.45) return false;
+    if (shorelineOnly && (wY <= -900 || gY > wY + 6.5)) return false;
 
     // Gentle slope filter so blades don't float on cliff faces
     const hx = finiteOr(terrain.heightAt(x + 1.5, z), gY);
@@ -1094,7 +1127,19 @@ function buildFloraMesh(
     return true;
   };
 
-  // Pass 1: Seed flora directly around actual biome parkour courses (start, pieces, finish)
+  // Helper to stamp a natural clump of 3–5 tufts around a verified anchor point
+  const tryPlaceClump = (cx: number, cz: number, maxGrad: number, limit: number, shorelineOnly = false): void => {
+    if (placements.length >= limit) return;
+    if (!tryPlaceFlora(cx, cz, maxGrad, shorelineOnly)) return;
+    const extraTufts = 2 + Math.floor(rng() * 3); // 3–5 tufts total per clump patch
+    for (let k = 0; k < extraTufts && placements.length < limit; k++) {
+      const a = rng() * Math.PI * 2;
+      const r = 0.65 + rng() * 2.25;
+      tryPlaceFlora(cx + Math.cos(a) * r, cz + Math.sin(a) * r, maxGrad, false);
+    }
+  };
+
+  // Pass 1: Seed dense multi-tuft clumps along actual biome parkour courses / trails
   const courseAnchors = getBiomeParkourAnchors(biome);
   if (courseAnchors.length > 0) {
     const courseTarget = Math.floor(profile.floraCount * 0.6);
@@ -1102,20 +1147,29 @@ function buildFloraMesh(
     for (let i = 0; i < courseAttempts && placements.length < courseTarget; i++) {
       const anchor = courseAnchors[i % courseAnchors.length];
       const angle = i * 2.39996 + rng() * 0.65;
-      const dist = 5 + rng() * 82;
-      tryPlaceFlora(anchor.x + Math.cos(angle) * dist, anchor.z + Math.sin(angle) * dist, 0.78);
+      const dist = 4 + rng() * 68;
+      tryPlaceClump(anchor.x + Math.cos(angle) * dist, anchor.z + Math.sin(angle) * dist, 0.78, courseTarget);
     }
   }
 
-  // Pass 2: Populate landing-zone basin & outer dry islands so aquatic worlds (saturnia_spires) hit >=90% target
+  // Pass 2: Shoreline-anchored natural clumps along river/lake/lagoon margins
+  const shoreTarget = Math.min(profile.floraCount, placements.length + Math.floor(profile.floraCount * 0.25));
+  const shoreAttempts = profile.floraCount * 10;
+  for (let i = 0; i < shoreAttempts && placements.length < shoreTarget; i++) {
+    const angle = i * 2.39996 + rng() * 0.4;
+    const dist = 16 + Math.sqrt((i + 1) / shoreAttempts) * 720;
+    tryPlaceClump(Math.cos(angle) * dist, Math.sin(angle) * dist - 160, 0.78, shoreTarget, true);
+  }
+
+  // Pass 3: Populate landing-zone basin & outer dry islands so aquatic worlds hit >=90% target
   const landingAttempts = profile.floraCount * 10;
   for (let i = 0; i < landingAttempts && placements.length < profile.floraCount; i++) {
     const angle = i * 2.39996 + rng() * 0.4;
     const dist = 16 + Math.sqrt((i + 1) / landingAttempts) * 980;
-    tryPlaceFlora(Math.cos(angle) * dist, Math.sin(angle) * dist - 140, 0.78);
+    tryPlaceClump(Math.cos(angle) * dist, Math.sin(angle) * dist - 140, 0.78, profile.floraCount);
   }
 
-  // Pass 3: Wide relaxed-slope dry-land search around parkour anchors + landing for steep sea-stack archipelagos
+  // Pass 4: Wide relaxed-slope dry-land search around parkour anchors + landing for steep sea-stack archipelagos
   if (placements.length < profile.floraCount) {
     const fallbackAttempts = profile.floraCount * 18;
     const anchors = courseAnchors.length > 0 ? courseAnchors : [{ x: 0, z: -140 }];

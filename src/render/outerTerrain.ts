@@ -35,6 +35,34 @@ export function setOuterTerrainPlanarClipPass(
   }
 }
 
+/** Toggle visibility across an array of outer terrain meshes (e.g. during Layer-2 planar reflection pass). */
+export function setOuterTerrainVisible(
+  meshes: readonly THREE.Object3D[],
+  visible: boolean
+): void {
+  const show = Boolean(visible);
+  for (let i = 0; i < meshes.length; i++) {
+    const m = meshes[i];
+    if (m) m.visible = show;
+  }
+}
+
+/** Toggle REFLECTION_LAYER (layer 2) participation on outer terrain meshes. */
+export function setOuterTerrainReflectionLayer(
+  meshes: readonly THREE.Object3D[],
+  enabled: boolean
+): void {
+  for (let i = 0; i < meshes.length; i++) {
+    const m = meshes[i];
+    if (!m) continue;
+    if (enabled) {
+      enableReflectionLayer(m, false);
+    } else {
+      m.layers.disable(2);
+    }
+  }
+}
+
 function computeTerrainNormalsAndSlope(
   posArr: Float32Array,
   normArr: Float32Array,
@@ -110,7 +138,7 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   const side = cols - 1;
   const stride = 4 * side;
   const innerBandRows = 92;
-  const outerBandRows = 12;
+  const outerBandRows = 8;
   // Water rims must match swell.ts OUTER_ROWS linear spacing for exact CPU/GPU wave triangle intersection;
   // land rims keep the dense two-band sampling across the expanded expedition perimeter.
   const rows = water ? OUTER_ROWS : innerBandRows + outerBandRows;
@@ -282,6 +310,9 @@ export function outerTerrain(
     }
   }
   const mesh = new THREE.Mesh(geo, inner.material);
+  mesh.name = water ? 'outer_terrain_water' : 'outer_terrain_land';
+  mesh.userData.isOuterTerrain = true;
+  mesh.userData.isOuterWater = water;
   mesh.renderOrder = inner.renderOrder;
   if (!water) {
     enableReflectionLayer(mesh, false);

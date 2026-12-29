@@ -6,6 +6,7 @@ import {
   type ParkourPieceDef,
   type ResolvedParkourPiece,
 } from './parkourTypes';
+import { getSecretApproachPiecesA } from './parkourCoursesA';
 
 export interface ParkourVec3 {
   x: number;
@@ -1298,4 +1299,154 @@ export function getParkourCourseB(world: FlightWorld): ParkourCourse | undefined
     if (PARKOUR_COURSES_B[i].world === world) return PARKOUR_COURSES_B[i];
   }
   return undefined;
+}
+
+/**
+ * Authored mini-parkour secret approaches for worlds 5–8 Tier-3 `'parkour'` secrets.
+ * Kept strictly separate from `PARKOUR_COURSES_B` so main timed courses, waypoints,
+ * and Runnerbot benchmarks remain untouched.
+ */
+export const SECRET_APPROACH_DEFS_B: Readonly<Partial<Record<FlightWorld, readonly ParkourPieceDef[]>>> = {
+  // Calypso-4 (`velvet_shear`) — flat karst plateau leading north-to-south onto `calypso_cenote_harp` (-560, 197, 680)
+  velvet_shear: [
+    {
+      id: 'sec_calypso_harp_rail',
+      kind: 'vault_rail',
+      biomeTag: 'calypso_canyon',
+      materialTag: 'metal',
+      x: -560,
+      z: 658,
+      yaw: Math.PI,
+      width: 5.0,
+      depth: 0.35,
+      height: 0.16,
+      elevationOffset: 1.05,
+      cueColorHex: '#72efdd',
+      label: 'Cenote Root Approach Rail',
+    },
+    {
+      id: 'sec_calypso_harp_vine',
+      kind: 'vine_anchor',
+      biomeTag: 'calypso_canyon',
+      materialTag: 'organic',
+      x: -560,
+      z: 666,
+      yaw: Math.PI,
+      width: 1.2,
+      depth: 1.2,
+      height: 0.45,
+      elevationOffset: 7.4,
+      ropeLength: 5.2,
+      cueColorHex: '#3ddc84',
+      label: 'Cenote Hanging Root Vine',
+    },
+    {
+      id: 'sec_calypso_harp_ledge',
+      kind: 'ledge',
+      biomeTag: 'calypso_canyon',
+      materialTag: 'stone',
+      x: -560,
+      z: 674,
+      yaw: Math.PI,
+      width: 5.6,
+      depth: 6.0,
+      height: 0.65,
+      elevationOffset: 1.15,
+      cueColorHex: '#64dfdf',
+      label: 'Cenote Harp Bench Ledge',
+    },
+  ],
+  // Borealis-9 (`borealis_fjord`) — east ice cliff approach leading onto `borealis_frost_orrery` (720, 228, -610)
+  borealis_fjord: [
+    {
+      id: 'sec_borealis_orrery_rail',
+      kind: 'vault_rail',
+      biomeTag: 'aurora_fjord',
+      materialTag: 'metal',
+      x: 744,
+      z: -610,
+      yaw: Math.PI / 2,
+      width: 4.8,
+      depth: 0.35,
+      height: 0.16,
+      elevationOffset: 1.08,
+      cueColorHex: '#38f8b0',
+      label: 'Orrery Cove Approach Rail',
+    },
+    {
+      id: 'sec_borealis_orrery_ice_wall',
+      kind: 'ice_wall',
+      biomeTag: 'aurora_fjord',
+      materialTag: 'ice',
+      x: 736,
+      z: -606.8,
+      yaw: Math.PI / 2,
+      width: 1.2,
+      depth: 10.0,
+      height: 4.8,
+      cueColorHex: '#7ae7ff',
+      label: 'Orrery Frost Crampon Wall',
+    },
+    {
+      id: 'sec_borealis_orrery_ledge',
+      kind: 'ledge',
+      biomeTag: 'aurora_fjord',
+      materialTag: 'ice',
+      x: 727,
+      z: -610,
+      yaw: Math.PI / 2,
+      width: 5.4,
+      depth: 6.0,
+      height: 0.7,
+      elevationOffset: 1.1,
+      cueColorHex: '#b8f2ff',
+      label: 'Frost Orrery Landing Slab',
+    },
+  ],
+};
+
+/**
+ * Resolve mini-parkour secret-approach pieces for worlds 5–8 (`velvet_shear`, `borealis_fjord`).
+ */
+export function getSecretApproachPiecesB(
+  worldId: FlightWorld,
+  terrain?: TerrainField,
+): ResolvedParkourPiece[] {
+  const defs = SECRET_APPROACH_DEFS_B[worldId];
+  if (!defs || defs.length === 0) return [];
+  const courseDef =
+    worldId === 'velvet_shear' ||
+    worldId === 'vulcan_caldera' ||
+    worldId === 'borealis_fjord' ||
+    worldId === 'free_flight'
+      ? PARKOUR_COURSE_DEFS_B[worldId]
+      : undefined;
+  const tf = terrain ?? new TerrainField(getTerrainPreset(courseDef?.biome ?? defs[0].biomeTag));
+  const heightAt = (x: number, z: number): number => {
+    const h = tf.heightAt(x, z);
+    return Number.isFinite(h) ? h : 0;
+  };
+  const waterHeightAt = (x: number, z: number): number => {
+    const w = tf.waterHeightAt(x, z);
+    return Number.isFinite(w) && w > -500 ? w : -999;
+  };
+  return defs.map((p) => resolveCoursePiece(p, heightAt, waterHeightAt));
+}
+
+/**
+ * Unified 8-world lookup returning grounded mini-parkour approach pieces for any
+ * world hosting a Tier-3 `'parkour'` secret (`calibration`, `roche_slingshot`,
+ * `velvet_shear`, `borealis_fjord`), or `[]` otherwise.
+ *
+ * Kept separate from `PARKOUR_COURSES_A` / `PARKOUR_COURSES_B` so main timed courses
+ * and Runnerbot benchmarks stay untouched; wire these into `engine.ts` physics pieces
+ * and `parkourMeshes.ts` rendering.
+ */
+export function getSecretApproachPieces(
+  worldId: FlightWorld,
+  terrain?: TerrainField,
+): ResolvedParkourPiece[] {
+  const fromA = getSecretApproachPiecesA(worldId, terrain);
+  if (fromA.length > 0) return fromA;
+  return getSecretApproachPiecesB(worldId, terrain);
 }

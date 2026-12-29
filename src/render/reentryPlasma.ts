@@ -132,34 +132,44 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
     if (heatNorm <= 0.03) discard;
 
     float machScale = clamp((uMach - 1.0) * 0.14, 0.0, 1.0);
-    float speed = 10.0 + machScale * 14.0;
-    vec2 flowUv = vec2(vUv.x * 9.0, vUv.y * 4.2 - uTime * speed * 0.42);
+    float speed = 11.0 + machScale * 15.0;
+    // High-frequency azimuthal striations streaming rapidly aft along vUv.y.
+    vec2 flowUv = vec2(vUv.x * 16.0 + sin(vUv.y * 8.0 - uTime * 7.0) * 0.35, vUv.y * 2.6 - uTime * speed * 0.38);
     float nA = plasmaNoise(flowUv);
-    float nB = plasmaNoise(flowUv * 2.15 + vec2(4.7, -uTime * 3.1));
-    float filament = mix(nA, nB, 0.44);
+    float nB = plasmaNoise(vec2(vUv.x * 29.0 - 2.3, vUv.y * 4.4 - uTime * speed * 0.54));
+    float ridgeA = 1.0 - abs(nA * 2.0 - 1.0);
+    float ridgeB = 1.0 - abs(nB * 2.0 - 1.0);
+    // Crisp striated plasma tongues dropping strictly to 0.0 in the valleys between ribbons.
+    float ribbonA = smoothstep(0.56, 0.90, ridgeA);
+    float ribbonB = smoothstep(0.62, 0.94, ridgeB);
+    float bandWave = 0.5 + 0.5 * sin(vUv.x * 50.26548 + nA * 3.8 + uTime * 9.0);
+    float ribbon = clamp(ribbonA * (0.45 + 0.55 * bandWave) + ribbonB * 0.65, 0.0, 1.0);
+    float hotCore = smoothstep(0.68, 0.96, ribbon);
 
-    // Rounded stagnation nose glow tapering sharply past the forward canopy edge.
-    float tipFade = smoothstep(0.0, 0.07, vUv.y);
-    float tailFade = 1.0 - smoothstep(0.36, 1.0, vUv.y);
-    float noseHot = pow(max(1.0 - vUv.y, 1e-4), 1.65);
+    // Taper smoothly past the forward canopy bow with zero milky stagnation floor.
+    float tipFade = smoothstep(0.02, 0.14, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.50, 1.0, vUv.y);
+    float noseHot = pow(max(1.0 - vUv.y, 1e-4), 1.45);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
-    float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.55);
-    float rimGate = mix(0.32 + 0.68 * fresnel, 0.85 + 0.15 * fresnel, noseHot);
+    float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.85);
+    // Strong peripheral canopy-frame wrap; cleaner center sightline framed by grazing bow tongues.
+    float rimWrap = smoothstep(0.08, 0.65, fresnel);
+    float rimGate = mix(0.06 + 0.94 * rimWrap, 0.14 + 0.86 * fresnel, noseHot * 0.55);
 
-    float rfPulse = 1.0 + uBlackout * (0.18 * sin(vUv.y * 44.0 - uTime * 52.0));
-    float energy = (0.58 + 0.42 * filament) * (0.78 + 0.34 * uFlicker) * rfPulse;
+    float rfPulse = 1.0 + uBlackout * (0.28 * sin(vUv.y * 44.0 - uTime * 52.0));
+    float energy = (0.95 + 0.85 * hotCore) * (0.82 + 0.36 * uFlicker) * rfPulse;
 
-    float coreMix = clamp(noseHot * (0.68 + 0.32 * heatNorm) + fresnel * 0.18 * machScale, 0.0, 1.0);
+    float coreMix = clamp(hotCore * 0.72 + noseHot * 0.36 * heatNorm + fresnel * 0.18 * machScale, 0.0, 1.0);
     vec3 col = mix(uMidColor, uCoreColor, coreMix);
-    col *= (0.85 + 0.42 * heatNorm + 0.16 * machScale) * energy;
+    col *= (1.15 + 0.75 * heatNorm + 0.25 * machScale) * energy;
 
-    float heatGate = smoothstep(0.03, 0.35, heatNorm);
-    float alpha = tipFade * tailFade * rimGate * (0.45 + 0.55 * filament) * heatGate * (0.28 + 0.44 * heatNorm);
-    alpha = clamp(alpha, 0.0, 0.72);
-    if (alpha < 0.006) discard;
+    float heatGate = smoothstep(0.03, 0.32, heatNorm);
+    float alpha = tipFade * tailFade * rimGate * ribbon * heatGate * (0.48 + 0.44 * heatNorm);
+    alpha = clamp(alpha, 0.0, 0.92);
+    if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
   }
@@ -227,32 +237,35 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
     if (heatNorm <= 0.03) discard;
 
     float machFactor = clamp((uMach - 0.8) * 0.12, 0.0, 1.0);
-    float flowSpeed = 7.5 + machFactor * 11.0;
-    vec2 streakUv = vec2(vUv.x * 11.0, vUv.y * 5.0 - uTime * flowSpeed * 0.36);
+    float flowSpeed = 9.0 + machFactor * 13.0;
+    vec2 streakUv = vec2(vUv.x * 18.0 + sin(vUv.y * 6.0 + uTime * 5.0) * 0.4, vUv.y * 3.0 - uTime * flowSpeed * 0.36);
     float n1 = sheathNoise(streakUv);
-    float n2 = sheathNoise(streakUv * 2.0 + vec2(-3.1, -uTime * 2.4));
-    float wisp = smoothstep(0.14, 0.86, mix(n1, n2, 0.48));
+    float n2 = sheathNoise(vec2(vUv.x * 31.0 + 3.7, vUv.y * 5.2 - uTime * flowSpeed * 0.52));
+    float ridge1 = 1.0 - abs(n1 * 2.0 - 1.0);
+    float ridge2 = 1.0 - abs(n2 * 2.0 - 1.0);
+    // Sharp striated slipstream tongues dropping cleanly to 0.0 between wisps.
+    float wisp = clamp(smoothstep(0.58, 0.91, ridge1) + smoothstep(0.66, 0.95, ridge2) * 0.58, 0.0, 1.0);
 
-    // Leading orange-crimson bow lip transitions into violet ionization slipstream wake.
-    float tipFade = smoothstep(0.0, 0.11, vUv.y);
-    float tailFade = 1.0 - smoothstep(0.42, 1.0, vUv.y);
-    float wakeMix = smoothstep(0.08, 0.78, vUv.y + uBlackout * 0.16);
+    // Leading vermilion-amber bow lip transitions swiftly into electric violet ionization wake.
+    float tipFade = smoothstep(0.02, 0.12, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.52, 1.0, vUv.y);
+    float wakeMix = smoothstep(0.10, 0.62, vUv.y + uBlackout * 0.22);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
-    float limb = pow(max(1.0 - ndotv, 1e-4), 1.35);
-    float limbMask = 0.16 + 0.84 * limb;
+    float limb = pow(max(1.0 - ndotv, 1e-4), 1.65);
+    float limbMask = smoothstep(0.06, 0.58, limb);
 
     vec3 col = mix(uLeadingColor, uWakeColor, wakeMix);
-    float ionArc = uBlackout * pow(max(sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 12.0) * 0.5 + 0.5, 1e-4), 4.0);
-    col += vec3(0.28, 0.12, 0.52) * ionArc;
-    col *= (0.72 + 0.32 * heatNorm + 0.18 * uFlicker + 0.14 * machFactor);
+    float ionArc = uBlackout * smoothstep(0.55, 0.95, sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0) * 0.5 + 0.5);
+    col += vec3(0.42, 0.10, 0.95) * ionArc;
+    col *= (1.05 + 0.65 * heatNorm + 0.22 * uFlicker + 0.18 * machFactor);
 
-    float heatGate = smoothstep(0.03, 0.38, heatNorm);
-    float alpha = tipFade * tailFade * limbMask * (0.28 + 0.72 * wisp) * heatGate * (0.22 + 0.36 * heatNorm + 0.12 * uBlackout);
-    alpha = clamp(alpha, 0.0, 0.58);
-    if (alpha < 0.005) discard;
+    float heatGate = smoothstep(0.03, 0.34, heatNorm);
+    float alpha = tipFade * tailFade * limbMask * wisp * heatGate * (0.42 + 0.44 * heatNorm + 0.16 * uBlackout);
+    alpha = clamp(alpha, 0.0, 0.85);
+    if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
   }
@@ -292,12 +305,12 @@ export const REENTRY_EMBER_FRAG = /* glsl */ `
     if (heatNorm <= 0.03 || vAlpha <= 0.005) discard;
 
     // uv.y = 0 at hot forward head, 1 at trailing aft tail (cylinder rotated along +Z).
-    float taper = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.32, 1.0, vUv.y));
-    float headBias = pow(max(1.0 - vUv.y, 1e-4), 1.5);
+    float taper = smoothstep(0.0, 0.10, vUv.y) * (1.0 - smoothstep(0.28, 1.0, vUv.y));
+    float headBias = pow(max(1.0 - vUv.y, 1e-4), 1.35);
     vec3 baseCol = mix(uEmberTail, uEmberCore, headBias) * vInstanceTint;
-    vec3 finalCol = baseCol * (0.85 + 0.65 * heatNorm);
+    vec3 finalCol = baseCol * (1.45 + 1.15 * heatNorm);
 
-    float alpha = clamp(taper * vAlpha * smoothstep(0.03, 0.25, heatNorm), 0.0, 0.92);
+    float alpha = clamp(taper * vAlpha * smoothstep(0.03, 0.22, heatNorm), 0.0, 1.0);
     if (alpha < 0.005) discard;
 
     gl_FragColor = vec4(finalCol, alpha);
@@ -325,56 +338,56 @@ interface CorridorPalette {
 }
 
 const PALETTE_OPTIMAL: CorridorPalette = {
-  coreLow: new THREE.Color(0xffbe6b),
-  coreHigh: new THREE.Color(0xfff5e0),
-  midLow: new THREE.Color(0xff621a),
-  midHigh: new THREE.Color(0xffab4d),
-  leadLow: new THREE.Color(0xff4a12),
-  leadHigh: new THREE.Color(0xff8028),
-  wakeLow: new THREE.Color(0x6c2bd9),
-  wakeHigh: new THREE.Color(0xa855f7),
-  emberCore: new THREE.Color(0xfff0c2),
-  emberTail: new THREE.Color(0xff5b1a),
-  lightLow: new THREE.Color(0xff7b29),
-  lightHigh: new THREE.Color(0xffd28a),
-  lightScale: 1.0,
+  coreLow: new THREE.Color(0xff7a00),
+  coreHigh: new THREE.Color(0xffb424),
+  midLow: new THREE.Color(0xe03c00),
+  midHigh: new THREE.Color(0xff6814),
+  leadLow: new THREE.Color(0xd92c00),
+  leadHigh: new THREE.Color(0xff5a0a),
+  wakeLow: new THREE.Color(0x4c14c8),
+  wakeHigh: new THREE.Color(0x8c2eff),
+  emberCore: new THREE.Color(0xffcf40),
+  emberTail: new THREE.Color(0xff3a00),
+  lightLow: new THREE.Color(0xff580a),
+  lightHigh: new THREE.Color(0xff9b28),
+  lightScale: 1.05,
 };
 
 const PALETTE_STEEP: CorridorPalette = {
-  coreLow: new THREE.Color(0xff4b3a),
-  coreHigh: new THREE.Color(0xfff2f0),
-  midLow: new THREE.Color(0xd9142c),
-  midHigh: new THREE.Color(0xff5a45),
-  leadLow: new THREE.Color(0xe01628),
-  leadHigh: new THREE.Color(0xff4832),
-  wakeLow: new THREE.Color(0x941b8a),
-  wakeHigh: new THREE.Color(0xe048f0),
-  emberCore: new THREE.Color(0xfff4f2),
-  emberTail: new THREE.Color(0xff1e36),
-  lightLow: new THREE.Color(0xff3b29),
-  lightHigh: new THREE.Color(0xffdcd4),
-  lightScale: 1.38,
+  coreLow: new THREE.Color(0xff2800),
+  coreHigh: new THREE.Color(0xff7e18),
+  midLow: new THREE.Color(0xb80814),
+  midHigh: new THREE.Color(0xf01c10),
+  leadLow: new THREE.Color(0xc20618),
+  leadHigh: new THREE.Color(0xff3008),
+  wakeLow: new THREE.Color(0x5a0cd6),
+  wakeHigh: new THREE.Color(0xa826ff),
+  emberCore: new THREE.Color(0xffb830),
+  emberTail: new THREE.Color(0xff1408),
+  lightLow: new THREE.Color(0xff2408),
+  lightHigh: new THREE.Color(0xff6e1c),
+  lightScale: 1.45,
 };
 
 const PALETTE_SHALLOW: CorridorPalette = {
-  coreLow: new THREE.Color(0xffa42e),
-  coreHigh: new THREE.Color(0xfff1ba),
-  midLow: new THREE.Color(0xde780c),
-  midHigh: new THREE.Color(0xffc94f),
-  leadLow: new THREE.Color(0xff8c1a),
-  leadHigh: new THREE.Color(0xffc240),
-  wakeLow: new THREE.Color(0x803c7e),
-  wakeHigh: new THREE.Color(0xc46d5e),
-  emberCore: new THREE.Color(0xfff4c8),
-  emberTail: new THREE.Color(0xff9914),
-  lightLow: new THREE.Color(0xff9e24),
-  lightHigh: new THREE.Color(0xffe699),
-  lightScale: 0.82,
+  coreLow: new THREE.Color(0xff8f08),
+  coreHigh: new THREE.Color(0xffd23a),
+  midLow: new THREE.Color(0xd95f00),
+  midHigh: new THREE.Color(0xffa81c),
+  leadLow: new THREE.Color(0xe86400),
+  leadHigh: new THREE.Color(0xff9e1a),
+  wakeLow: new THREE.Color(0x681c8c),
+  wakeHigh: new THREE.Color(0xa43ec4),
+  emberCore: new THREE.Color(0xffe066),
+  emberTail: new THREE.Color(0xff6e00),
+  lightLow: new THREE.Color(0xff840a),
+  lightHigh: new THREE.Color(0xffc240),
+  lightScale: 0.85,
 };
 
-const BLACKOUT_CORE_TINT = new THREE.Color(0xf6eeff);
-const BLACKOUT_WAKE_TINT = new THREE.Color(0xb066ff);
-const BLACKOUT_LIGHT_TINT = new THREE.Color(0xe899ff);
+const BLACKOUT_CORE_TINT = new THREE.Color(0xc44dff);
+const BLACKOUT_WAKE_TINT = new THREE.Color(0x9a2bff);
+const BLACKOUT_LIGHT_TINT = new THREE.Color(0xc444ff);
 const FORWARD_Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 function sanitizeFinite(value: number | undefined, fallback: number): number {
@@ -561,7 +574,8 @@ export class ReentryPlasmaVisual {
     this.innerShellMesh = new THREE.Mesh(this.innerGeo, this.innerMaterial);
     this.innerShellMesh.name = 'ReentryInnerBowShock';
     this.innerShellMesh.position.set(0, -0.06, INNER_NOSE_Z);
-    this.innerShellMesh.renderOrder = 8;
+    // Above expeditionSky mesosphere veil (20), helmetVisor (10), and canopyGlass (4).
+    this.innerShellMesh.renderOrder = 24;
     this.innerShellMesh.frustumCulled = false;
     this.innerShellMesh.visible = false;
 
@@ -587,12 +601,12 @@ export class ReentryPlasmaVisual {
     this.outerShellMesh = new THREE.Mesh(this.outerGeo, this.outerMaterial);
     this.outerShellMesh.name = 'ReentryOuterIonSheath';
     this.outerShellMesh.position.set(0, -0.06, OUTER_NOSE_Z);
-    this.outerShellMesh.renderOrder = 7;
+    this.outerShellMesh.renderOrder = 25;
     this.outerShellMesh.frustumCulled = false;
     this.outerShellMesh.visible = false;
 
     // 3. Trailing incandescent ember streaks (single InstancedMesh draw call)
-    const emberGeo = new THREE.CylinderGeometry(0.012, 0.044, 1.0, 5, 1, false);
+    const emberGeo = new THREE.CylinderGeometry(0.028, 0.075, 1.0, 6, 1, false);
     // Cylinder top (+Y, uv.y=1) maps to +Z (aft tail); bottom (-Y, uv.y=0) maps to -Z (hot nose head).
     emberGeo.rotateX(Math.PI * 0.5);
     this.emberGeo = emberGeo;
@@ -617,7 +631,7 @@ export class ReentryPlasmaVisual {
 
     this.emberMesh = new THREE.InstancedMesh(this.emberGeo, this.emberMaterial, safeCount);
     this.emberMesh.name = 'ReentryEmberStreaks';
-    this.emberMesh.renderOrder = 9;
+    this.emberMesh.renderOrder = 26;
     this.emberMesh.frustumCulled = false;
     this.emberMesh.visible = false;
 
@@ -637,11 +651,11 @@ export class ReentryPlasmaVisual {
 
     for (let i = 0; i < safeCount; i++) {
       this.emberAngles[i] = (i / safeCount) * TAU + (nextRand() - 0.5) * 0.24;
-      this.emberRadialOffsets[i] = 0.86 + nextRand() * 0.58;
+      this.emberRadialOffsets[i] = 0.38 + nextRand() * 0.54;
       this.emberPhases[i] = nextRand();
       this.emberSpeeds[i] = 0.72 + nextRand() * 0.86;
-      this.emberLengths[i] = 0.72 + nextRand() * 0.96;
-      this.emberWidths[i] = 0.75 + nextRand() * 0.9;
+      this.emberLengths[i] = 0.82 + nextRand() * 1.05;
+      this.emberWidths[i] = 0.58 + nextRand() * 0.42;
       this.emberHotWeights[i] = nextRand();
 
       this.scratchEmberTint.setRGB(1, 0.85, 0.7);
@@ -781,9 +795,9 @@ export class ReentryPlasmaVisual {
     this.scratchLightColor.lerpColors(palette.lightLow, palette.lightHigh, heatTemp);
 
     if (isBlackout) {
-      this.scratchCoreColor.lerp(BLACKOUT_CORE_TINT, 0.28);
-      this.scratchWakeColor.lerp(BLACKOUT_WAKE_TINT, 0.55);
-      this.scratchLightColor.lerp(BLACKOUT_LIGHT_TINT, 0.18);
+      this.scratchCoreColor.lerp(BLACKOUT_CORE_TINT, 0.20);
+      this.scratchWakeColor.lerp(BLACKOUT_WAKE_TINT, 0.62);
+      this.scratchLightColor.lerp(BLACKOUT_LIGHT_TINT, 0.22);
     }
 
     // Shock cone opening angle -> physical shell radius & axial elongation.
@@ -820,12 +834,12 @@ export class ReentryPlasmaVisual {
     (emberUniforms.uEmberCore.value as THREE.Color).copy(this.scratchEmberCoreColor);
     (emberUniforms.uEmberTail.value as THREE.Color).copy(this.scratchEmberTailColor);
 
-    // Update trailing incandescent ember streaks in place.
-    const emberTravelSpeed = (1.1 + heat * 1.45 + machBoost * 1.25) * (1.0 + blackoutFactor * 0.22);
-    const emberTrailSpan = outerLength * 1.18;
-    const streakLenBase = 0.72 + heat * 0.95 + machBoost * 1.15;
-    const radialSlope = (outerRadius * 0.92) / Math.max(outerLength, 1.0);
-    const activeEmberWeight = smoothstep(REENTRY_PLASMA_HEAT_THRESHOLD, 0.45, heat);
+    // Update trailing incandescent ember streaks inside cockpit forward cone (0.38..0.92 * innerRadius).
+    const emberTravelSpeed = (1.15 + heat * 1.45 + machBoost * 1.3) * (1.0 + blackoutFactor * 0.24);
+    const emberTrailSpan = innerLength * 1.15;
+    const streakLenBase = 0.85 + heat * 1.05 + machBoost * 1.25;
+    const radialSlope = (innerRadius * 0.72) / Math.max(innerLength, 1.0);
+    const activeEmberWeight = smoothstep(REENTRY_PLASMA_HEAT_THRESHOLD, 0.40, heat);
 
     for (let i = 0; i < this.emberCount; i++) {
       let phase = this.emberPhases[i] + safeDt * emberTravelSpeed * this.emberSpeeds[i];
@@ -836,30 +850,30 @@ export class ReentryPlasmaVisual {
       const axialDist = phase * emberTrailSpan;
       const shellNorm = Math.pow(Math.max(phase, 0.02), 0.62);
       const radialBase =
-        (0.45 + shellNorm * outerRadius * 0.94) * this.emberRadialOffsets[i];
-      const wobble = Math.sin(phase * 12.0 - t * 9.0 + i * 1.9) * (0.08 + 0.16 * phase);
+        innerRadius * (0.28 + 0.72 * shellNorm) * this.emberRadialOffsets[i];
+      const wobble = Math.sin(phase * 12.0 - t * 9.0 + i * 1.9) * (0.04 + 0.09 * phase);
       const r = radialBase + wobble;
 
       const cosA = Math.cos(angle);
       const sinA = Math.sin(angle);
-      this.scratchPos.set(cosA * r, sinA * r * 0.88 - 0.06, OUTER_NOSE_Z + 0.45 + axialDist);
+      this.scratchPos.set(cosA * r, sinA * r * 0.86 - 0.06, INNER_NOSE_Z + 0.25 + axialDist);
 
       // Align streak tangent outward along the shock cone slope and aft (+Z).
-      this.scratchDir.set(cosA * radialSlope, sinA * radialSlope * 0.88, 1.0).normalize();
+      this.scratchDir.set(cosA * radialSlope, sinA * radialSlope * 0.86, 1.0).normalize();
       this.scratchQuat.setFromUnitVectors(FORWARD_Z_AXIS, this.scratchDir);
 
-      const width = this.emberWidths[i] * (0.75 + 0.45 * heat);
+      const width = this.emberWidths[i] * (0.72 + 0.30 * heat);
       const length = streakLenBase * this.emberLengths[i];
       this.scratchScale.set(width, width, length);
       this.scratchMatrix.compose(this.scratchPos, this.scratchQuat, this.scratchScale);
       this.emberMesh.setMatrixAt(i, this.scratchMatrix);
 
       const lifeEnvelope = Math.sin(phase * Math.PI);
-      this.emberAlphaArray[i] = clamp(lifeEnvelope * lifeEnvelope * activeEmberWeight * 0.95, 0, 1);
+      this.emberAlphaArray[i] = clamp(lifeEnvelope * lifeEnvelope * activeEmberWeight, 0, 1);
 
       const hotW = this.emberHotWeights[i];
-      if (isBlackout && hotW > 0.78) {
-        this.scratchEmberTint.lerpColors(this.scratchEmberCoreColor, BLACKOUT_WAKE_TINT, 0.42);
+      if (isBlackout && hotW > 0.74) {
+        this.scratchEmberTint.lerpColors(this.scratchEmberCoreColor, BLACKOUT_WAKE_TINT, 0.55);
       } else {
         this.scratchEmberTint.lerpColors(this.scratchEmberTailColor, this.scratchEmberCoreColor, hotW);
       }

@@ -264,8 +264,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'scan',
           label: 'Ice-Core Telemetry Beacon',
           actionVerb: 'SAMPLE',
-          x: 273,
-          z: -218,
+          x: 394,
+          z: -224,
           anchorOffsetY: 1.9,
           interactRadius: 5.5,
           requiredDurationSec: 2.2,
@@ -279,8 +279,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'interact',
           label: 'Alpine Katabatic Windsock',
           actionVerb: 'READ WIND',
-          x: 215,
-          z: 111,
+          x: 406,
+          z: -216,
           anchorOffsetY: 3.6,
           interactRadius: 6.0,
           grappleable: true,
@@ -505,8 +505,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'shelter',
           label: 'Mirage Oasis Well',
           actionVerb: 'COOL VISOR',
-          x: -40,
-          z: -133,
+          x: 52,
+          z: -416,
           anchorOffsetY: 1.4,
           interactRadius: 7.0,
           colorHex: 0x2a9d8f,
@@ -613,8 +613,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'shelter',
           label: 'Basalt Thermal Shelter',
           actionVerb: 'SHELTER',
-          x: -55,
-          z: 252,
+          x: -240,
+          z: 80,
           anchorOffsetY: 2.4,
           interactRadius: 7.5,
           colorHex: 0xffb703,
@@ -739,8 +739,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'interact',
           label: 'Alpine Divide Cairn',
           actionVerb: 'LOG CAIRN',
-          x: -76,
-          z: -320,
+          x: 15,
+          z: -165,
           anchorOffsetY: 1.8,
           interactRadius: 6.0,
           colorHex: 0xcbe8f6,
@@ -898,8 +898,16 @@ export function findNearestInteractable(
     if (item.completed && !includeCompleted && !repeatable) continue;
 
     const dx = item.pos.x - px;
-    const dy = item.pos.y - py;
     const dz = item.pos.z - pz;
+    const dyRaw = item.pos.y - py;
+    // Allow horizontal surface-swimming interaction with submerged tethered props
+    // (e.g. Pelagia recorder buoys) while keeping item.submerged/pos.y seabed-anchored.
+    const surfaceSwimReachable =
+      item.submerged &&
+      item.waterHeight > DRY_WATER_SENTINEL &&
+      py >= item.pos.y - 2.0 &&
+      py <= item.waterHeight + 2.5;
+    const dy = surfaceSwimReachable ? 0 : dyRaw;
     const distSq = dx * dx + dy * dy + dz * dz;
     if (distSq > maxRangeM * maxRangeM) continue;
 

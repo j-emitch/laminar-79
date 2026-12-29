@@ -22,6 +22,36 @@ import {
   buildParkourMeshes,
   resolveDiegeticCue,
 } from '../src/render/surface/parkourMeshes';
+import {
+  BEACON_HALO_FRAG,
+  BEACON_HALO_VERT,
+  GRAPPLE_CUE_FRAG,
+  GRAPPLE_CUE_VERT,
+  INTERACTABLE_EMISSIVE_FRAG,
+  INTERACTABLE_EMISSIVE_VERT,
+  THIN_ICE_FRAG,
+  THIN_ICE_VERT,
+  WORLD_INTERACTIONS_KINETIC_CACHE_KEY,
+  WORLD_INTERACTIONS_MAX_DRAWABLES,
+  WORLD_INTERACTIONS_SOLID_CACHE_KEY,
+  buildWorldInteractionsVisual,
+} from '../src/render/worldInteractionsVisual';
+import { FLIGHT_WORLDS, type FlightWorld } from '../src/sim/flightMastery';
+import { RegionTerrain } from '../src/sim/regionTerrain';
+import { getTerrainPreset } from '../src/sim/terrain';
+import { buildWorldInteractables } from '../src/sim/worldInteractions';
+import { countSceneDrawables } from '../src/perf/geometryOptimizer';
+
+const WORLD_TO_BIOME: Record<FlightWorld, TerrainBiomeId> = {
+  calibration: 'aurelia_mesa',
+  twin_mirrors: 'saturnia_spires',
+  roche_slingshot: 'orion_ridge',
+  grand_harmonic: 'hyperion_trench',
+  velvet_shear: 'calypso_canyon',
+  vulcan_caldera: 'obsidian_caldera',
+  borealis_fjord: 'aurora_fjord',
+  free_flight: 'orrery_lab',
+};
 
 const GLSL_RESERVED_WORDS = [
   'active',
@@ -534,5 +564,191 @@ describe('parkourMeshes', () => {
     handle.setPureFlow(true);
     handle.update(0.5);
     expect(handle.uniforms.uParkourTime.value).toBe(tBefore);
+  });
+
+  it('replaces stretched localPos grain with world-space triplanar detail and neutral slate-concrete ledges', () => {
+    expect(PARKOUR_CUE_VERTEX_PARS).toContain('vPkWorldPos');
+    expect(PARKOUR_CUE_VERTEX_PARS).toContain('vPkWorldNormal');
+    expect(PARKOUR_CUE_VERTEX_BODY).toContain('modelMatrix * instanceMatrix');
+    expect(PARKOUR_CUE_FRAGMENT_PARS).not.toContain('localPos.xz');
+    expect(PARKOUR_CUE_FRAGMENT_PARS).toContain('pkFbm3');
+    expect(PARKOUR_CUE_FRAGMENT_PARS).toContain('pkJointMask1D');
+    expect(PARKOUR_CUE_FRAGMENT_PARS).toContain('edgeWear');
+
+    const pieces = makeAllKindsPieces();
+    const handle = buildParkourMeshes(pieces);
+    const ledgeMat = handle.getMeshForKind('ledge')!.material as THREE.MeshStandardMaterial;
+    expect(ledgeMat.color.getHex()).not.toBe(0x948d83);
+    // Neutral weathered slate-concrete stays close in RGB channels without warm pink-brown cast.
+    expect(Math.abs(ledgeMat.color.r - ledgeMat.color.b)).toBeLessThan(0.08);
+    expect(ledgeMat.color.b).toBeGreaterThanOrEqual(ledgeMat.color.r);
+
+    // Check GLSL preprocessor hygiene on parkour shader blocks.
+    for (const src of [
+      PARKOUR_CUE_VERTEX_PARS,
+      PARKOUR_CUE_VERTEX_BODY,
+      PARKOUR_CUE_FRAGMENT_PARS,
+      PARKOUR_THERMAL_PLUME_VERT,
+      PARKOUR_THERMAL_PLUME_FRAG,
+    ]) {
+      const clean = stripGlslComments(src);
+      expect(clean).not.toMatch(/defined\s*\(\s*NUM_[A-Z_]*LIGHTS\s*\)/);
+      const ifs = (clean.match(/^\s*#\s*(?:if|ifdef|ifndef)\b/gm) ?? []).length;
+      const endifs = (clean.match(/^\s*#\s*endif\b/gm) ?? []).length;
+      expect(ifs).toBe(endifs);
+    }
+
+    handle.dispose();
+  });
+
+  it('softens thermal_vent fumarole plume with Fresnel edge roll-off, inner fin fade, and segs=14 rings=6', () => {
+    expect(PARKOUR_THERMAL_PLUME_VERT).toContain('aPlumePart');
+    expect(PARKOUR_THERMAL_PLUME_VERT).toContain('vPlumeViewNormal');
+    expect(PARKOUR_THERMAL_PLUME_VERT).toContain('vPlumeViewDir');
+    expect(PARKOUR_THERMAL_PLUME_FRAG).toContain('pow(ndotv, 1.6)');
+    expect(PARKOUR_THERMAL_PLUME_FRAG).toContain('finEdgeX');
+    expect(PARKOUR_THERMAL_PLUME_FRAG).toContain('emberWisp');
+    expect(PARKOUR_THERMAL_PLUME_FRAG).toContain('baseGlow');
+
+    const vent = resolveCoursePiece(
+      { id: 'plume_vent', kind: 'thermal_vent', biomeTag: 'obsidian_caldera', x: 0, z: 0, yaw: 0, width: 4.5, depth: 4.5 },
+      () => 2,
+    );
+    const handle = buildParkourMeshes([vent]);
+    const geo = handle.thermalPlumeMesh!.geometry;
+    expect(geo.getAttribute('normal')?.itemSize).toBe(3);
+    const partAttr = geo.getAttribute('aPlumePart') as THREE.BufferAttribute;
+    expect(partAttr?.itemSize).toBe(1);
+    // 14 segs * 6 rings outer shell + 2 crossed inner fins * 6 rings => (168 + 24) * 3 = 576 verts
+    expect(geo.getAttribute('position').count).toBe(576);
+    let sawShell = false;
+    let sawFin = false;
+    for (let i = 0; i < partAttr.count; i++) {
+      if (partAttr.getX(i) < 0.5) sawShell = true;
+      else sawFin = true;
+    }
+    expect(sawShell).toBe(true);
+    expect(sawFin).toBe(true);
+    handle.dispose();
+  });
+
+  it('verifies worldInteractionsVisual <= 6 drawables, AERIAL_FOG_GLSL, uWaterClipY, multi-role kinetics, PBR separation, low strobes, and GLSL #if balance', () => {
+    const checkPreprocessor = (label: string, src: string) => {
+      const clean = stripGlslComments(src);
+      expect(clean, `${label} defined(NUM_*_LIGHTS)`).not.toMatch(/defined\s*\(\s*NUM_[A-Z_]*LIGHTS\s*\)/);
+      const ifs = (clean.match(/^\s*#\s*(?:if|ifdef|ifndef)\b/gm) ?? []).length;
+      const endifs = (clean.match(/^\s*#\s*endif\b/gm) ?? []).length;
+      expect(ifs, `${label} balanced #if/#endif`).toBe(endifs);
+    };
+
+    const exportedShaders: Array<[string, string]> = [
+      ['INTERACTABLE_EMISSIVE_VERT', INTERACTABLE_EMISSIVE_VERT],
+      ['INTERACTABLE_EMISSIVE_FRAG', INTERACTABLE_EMISSIVE_FRAG],
+      ['GRAPPLE_CUE_VERT', GRAPPLE_CUE_VERT],
+      ['GRAPPLE_CUE_FRAG', GRAPPLE_CUE_FRAG],
+      ['BEACON_HALO_VERT', BEACON_HALO_VERT],
+      ['BEACON_HALO_FRAG', BEACON_HALO_FRAG],
+      ['THIN_ICE_VERT', THIN_ICE_VERT],
+      ['THIN_ICE_FRAG', THIN_ICE_FRAG],
+    ];
+    for (const [label, src] of exportedShaders) {
+      checkPreprocessor(label, src);
+    }
+
+    for (const frag of [INTERACTABLE_EMISSIVE_FRAG, THIN_ICE_FRAG]) {
+      expect(frag).toContain('evalAerialVolumetricFog');
+      expect(frag).toContain('uIsPlanarPass');
+      expect(frag).toContain('uWaterClipY');
+    }
+    for (const frag of [GRAPPLE_CUE_FRAG, BEACON_HALO_FRAG]) {
+      expect(frag).toContain('evalAerialOpticalDepth');
+      expect(frag).toContain('uIsPlanarPass');
+      expect(frag).toContain('uWaterClipY');
+    }
+
+    for (const worldId of FLIGHT_WORLDS) {
+      const terrain = new RegionTerrain(getTerrainPreset(WORLD_TO_BIOME[worldId]));
+      terrain.extended = true;
+      const reg = buildWorldInteractables(
+        worldId,
+        (x, z) => terrain.heightAt(x, z),
+        (x, z) => terrain.waterHeightAt(x, z),
+      );
+      const handle = buildWorldInteractionsVisual(reg);
+
+      const counts = countSceneDrawables(handle.group);
+      const total = counts.meshes + counts.instancedMeshes;
+      expect(total, `${worldId} drawables`).toBeLessThanOrEqual(WORLD_INTERACTIONS_MAX_DRAWABLES);
+      expect(handle.getDrawableCount()).toBe(total);
+
+      // Verify solid mesh differentiates matte stone/wood vs brushed metal and injects aerial fog + planar clip.
+      const solidMat = handle.solidMesh!.material as THREE.MeshStandardMaterial;
+      expect(solidMat.customProgramCacheKey()).toBe(WORLD_INTERACTIONS_SOLID_CACHE_KEY);
+      const solidCue = handle.solidMesh!.geometry.getAttribute('aCueState') as THREE.BufferAttribute;
+      let sawMatte = false;
+      let sawMetal = false;
+      for (let i = 0; i < solidCue.count; i++) {
+        const r = solidCue.getX(i);
+        const m = solidCue.getY(i);
+        if (r >= 0.85 && m <= 0.1) sawMatte = true;
+        if (r <= 0.35 && m >= 0.8) sawMetal = true;
+      }
+      expect(sawMatte, `${worldId} matte stone/wood`).toBe(true);
+      expect(sawMetal, `${worldId} brushed metal`).toBe(true);
+
+      const fakeSolid = {
+        uniforms: {} as Record<string, THREE.IUniform>,
+        vertexShader: '#include <common>\n#include <begin_vertex>\n#include <project_vertex>\nvoid main(){}',
+        fragmentShader:
+          '#include <common>\n#include <clipping_planes_fragment>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <metalnessmap_fragment>\n#include <opaque_fragment>\n#include <fog_fragment>\nvoid main(){}',
+      };
+      solidMat.onBeforeCompile(fakeSolid as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+      expect(fakeSolid.fragmentShader).toContain('evalAerialVolumetricFog');
+      expect(fakeSolid.fragmentShader).toContain('uIsPlanarPass');
+      expect(fakeSolid.fragmentShader).toContain('uWaterClipY');
+      checkPreprocessor(`${worldId} solidVert`, fakeSolid.vertexShader);
+      checkPreprocessor(`${worldId} solidFrag`, fakeSolid.fragmentShader);
+
+      // Verify low-profile hardware strobe spindle (<= 1.5m tall, not 8.5m cylinders) + proximity gating.
+      const beaconMesh = handle.group.getObjectByName('world_interactables_beacons') as THREE.InstancedMesh | null;
+      if (beaconMesh) {
+        beaconMesh.geometry.computeBoundingBox();
+        const bb = beaconMesh.geometry.boundingBox!;
+        expect(bb.max.y - bb.min.y).toBeLessThanOrEqual(1.5);
+        handle.update(1.0, { x: 99999, y: 0, z: 99999 });
+        const beaconItems = reg.items.filter((it) => it.kind !== 'recorder_buoy' && it.kind !== 'thin_ice_patch');
+        const bAttr = beaconMesh.geometry.getAttribute('aInstanceBeacon') as THREE.InstancedBufferAttribute;
+        for (let i = 0; i < beaconItems.length; i++) {
+          if (beaconItems[i].kind === 'crampon_anchor' || beaconItems[i].kind === 'biome_cairn') {
+            expect(bAttr.getW(i), `${beaconItems[i].id} far strobe muted`).toBe(0);
+          }
+        }
+      }
+
+      // Verify kinetic mesh packs all 5 distinct role silhouettes in 1 InstancedMesh.
+      if (handle.kineticMesh) {
+        const kMat = handle.kineticMesh.material as THREE.MeshStandardMaterial;
+        expect(kMat.customProgramCacheKey()).toBe(WORLD_INTERACTIONS_KINETIC_CACHE_KEY);
+        const kCue = handle.kineticMesh.geometry.getAttribute('aCueState') as THREE.BufferAttribute;
+        const roleSet = new Set<number>();
+        for (let i = 0; i < kCue.count; i++) roleSet.add(Math.round(kCue.getZ(i)));
+        expect([...roleSet].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+        expect(handle.kineticMesh.geometry.getAttribute('aKineticRole')?.itemSize).toBe(1);
+
+        const fakeKinetic = {
+          uniforms: {} as Record<string, THREE.IUniform>,
+          vertexShader: '#include <common>\n#include <begin_vertex>\n#include <project_vertex>\nvoid main(){}',
+          fragmentShader:
+            '#include <common>\n#include <clipping_planes_fragment>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <metalnessmap_fragment>\n#include <opaque_fragment>\n#include <fog_fragment>\nvoid main(){}',
+        };
+        kMat.onBeforeCompile(fakeKinetic as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+        expect(fakeKinetic.fragmentShader).toContain('evalAerialVolumetricFog');
+        expect(fakeKinetic.fragmentShader).toContain('uWaterClipY');
+        checkPreprocessor(`${worldId} kineticVert`, fakeKinetic.vertexShader);
+        checkPreprocessor(`${worldId} kineticFrag`, fakeKinetic.fragmentShader);
+      }
+
+      handle.dispose();
+    }
   });
 });

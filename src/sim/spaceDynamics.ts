@@ -17,7 +17,9 @@ export const STD_GRAVITY_MS2 = 9.80665;
 export const DEFAULT_MAX_Q_REF_PA = 14500;
 export const DEFAULT_PLANET_RADIUS_M = 6_371_000;
 export const DEFAULT_SCALE_HEIGHT_M = 8_500;
-export const VISUAL_REF_RADIUS_M = 9_600;
+// Sized so at 1.0–1.25x Kármán the curved planetary limb crests at ~13.1°–15.7° below horizontal
+// (clearly above the cockpit dash cutout instead of buried at ~30°).
+export const VISUAL_REF_RADIUS_M = 45_000;
 export const REF_KARMAN_ALT_M = 1_200;
 
 export const MACH_BOOM_CROSS_THRESHOLD = 1.0;

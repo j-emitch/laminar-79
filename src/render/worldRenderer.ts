@@ -87,7 +87,11 @@ import { cloudVisibility } from './cloudVisibility';
 import { AeroVisualsSystem } from './aeroVisuals';
 import { DUST_COLUMN } from '../sim/worldSurvey';
 import { expeditionSky } from './expeditionSky';
-import { outerTerrain } from './outerTerrain';
+import {
+  outerTerrain,
+  setOuterTerrainReflectionLayer,
+  setOuterTerrainVisible,
+} from './outerTerrain';
 import { ArrivalViews } from './arrivalViews';
 import { ridgeSites } from './ridgeSites';
 import { finishSampling } from './sampling';
@@ -194,6 +198,11 @@ export interface ActiveSceneStats {
   secretSitesDrawables: number;
   worldInteractionsDrawables?: number;
   microDetailVisible: boolean;
+}
+
+export interface WorldPerfMetricsSnapshot extends PerfMetricsSnapshot {
+  renderPaused: boolean;
+  activeDrawCalls: number;
 }
 
 type SimWithPlanetaryFields = FluidSimEngine & {
@@ -427,6 +436,19 @@ export class WorldRenderer {
     geometries: 0,
     textures: 0,
   };
+  private renderPaused = false;
+  private readonly perfMetricsOut: WorldPerfMetricsSnapshot = {
+    fps: 60,
+    frameMs: 16.67,
+    drawCalls: 0,
+    triangles: 0,
+    pixelRatio: 1,
+    qualityTier: 'ULTRA',
+    geometries: 0,
+    textures: 0,
+    renderPaused: false,
+    activeDrawCalls: 0,
+  };
   private viewportWidth = 1;
   private viewportHeight = 1;
   private shadowFrameCounter = 0;
@@ -499,6 +521,7 @@ export class WorldRenderer {
   private fallbackFootprintDecals: FootprintDecalSystem | null = null;
   private pureFlowMode = false;
   private microDetailVisible = true;
+  private readonly expeditionHorizonScratch: ExpeditionHorizonParams = {};
   private expeditionHorizonOverride: ExpeditionHorizonParams | null = null;
 
   private onFootPilot: Pilot3DModel | null = null;
@@ -571,6 +594,8 @@ export class WorldRenderer {
   private readonly cockpitShadowLayerCam = new THREE.PerspectiveCamera();
   private readonly mirrorPropVisScratch: boolean[] = [];
   private readonly mirrorOuterVisScratch: boolean[] = [];
+  private readonly planarPrevOuterVisScratch: boolean[] = [];
+  private activeCanopyUniforms: Record<string, THREE.IUniform> | null = null;
   private outerTerrainMeshes: THREE.Mesh[] = [];
   private passageSky?: ReturnType<typeof expeditionSky>;
   private surveyVisual?: ReturnType<typeof surveyScenery>;
@@ -1671,6 +1696,7 @@ export class WorldRenderer {
     if (this.cockpitSunLightMode === 'near_cascade' && this.cockpitSunLight) {
       this.cockpitSunLight.color.copy(this.sunLight.color);
       this.cockpitSunLight.intensity = 0;
+      this.cockpitSunLight.castShadow = false;
     }
 
     this.scratchColorA.set(climate.skyHorizonHex);
@@ -2272,9 +2298,11 @@ export class WorldRenderer {
           // View-dependent Fresnel rim mask: whisper-transparent (~15% of edge alpha) across moon face
           // so alien clouds, crescent terminator & Cassini rings shine through clearly, while the
           // outer limb glows crisply in Cyan -> shimmering Gold as you dive into the gravity well!
-          float fresnelRim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 1.65);
-          float outerLimbHalo = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.0);
-          float faceMask = mix(0.15, 1.0, fresnelRim);
+          // Feather the exact silhouette edge so orbiting planetoids never stamp a hard ring over ridges
+          float rimEdgeFade = smoothstep(0.0, 0.22, ndotv);
+          float fresnelRim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 2.15) * rimEdgeFade;
+          float outerLimbHalo = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.6) * rimEdgeFade;
+          float faceMask = mix(0.10, 0.85, fresnelRim);
 
           // Geodesic latitude rings + delicate rotating longitude meridians
           float lat = asin(clamp(vLocalDir.y, -1.0, 1.0)) / 1.5707963; // -1..1
@@ -2302,11 +2330,11 @@ export class WorldRenderer {
           );
           vec3 baseCol = mix(cyanCol, goldShimmerCol, activeMix);
 
-          // Fresnel-weighted geodesic lines + crisp outer slingshot limb halo (disciplined < 0.74 bloom)
-          float limbHalo = fresnelRim * 0.34 + outerLimbHalo * 0.54;
-          float shellMask = clamp(weightedGrid * 0.76 + limbHalo, 0.0, 1.0);
-          float peakOpacity = mix(0.22, 0.52, activeMix);
-          float alpha = clamp(shellMask * peakOpacity * pulse, 0.0, 0.52);
+          // Soft Fresnel-weighted geodesic lines + feathered outer slingshot limb halo (disciplined < 0.74 bloom)
+          float limbHalo = fresnelRim * 0.26 + outerLimbHalo * 0.38;
+          float shellMask = clamp(weightedGrid * 0.72 + limbHalo, 0.0, 1.0);
+          float peakOpacity = mix(0.12, 0.34, activeMix);
+          float alpha = clamp(shellMask * peakOpacity * pulse, 0.0, 0.34);
           if (alpha < 0.005) discard;
 
           gl_FragColor = vec4(min(baseCol * (0.64 + activeMix * 0.34), vec3(0.72)), alpha);
@@ -2544,6 +2572,7 @@ export class WorldRenderer {
 
   private configureCockpitShadowLayer(cockpit: ActiveCockpit): void {
     let sunBounce: THREE.DirectionalLight | null = null;
+    let canopyUniforms: Record<string, THREE.IUniform> | null = null;
     cockpit.root.traverse((obj) => {
       if (obj instanceof THREE.Light || obj.castShadow === true) {
         obj.layers.enable(1);
@@ -2554,7 +2583,19 @@ export class WorldRenderer {
           sunBounce = obj;
         }
       }
+      const mat = (obj as { material?: unknown }).material;
+      if (
+        canopyUniforms === null &&
+        mat instanceof THREE.ShaderMaterial &&
+        mat.uniforms &&
+        mat.uniforms.uRain &&
+        mat.uniforms.uMist &&
+        mat.uniforms.uTierStyle
+      ) {
+        canopyUniforms = mat.uniforms;
+      }
     });
+    this.activeCanopyUniforms = canopyUniforms;
     this.cockpitSunLight = sunBounce;
     this.cockpitSunLightMode = 'cockpit';
     if (sunBounce !== null) {
@@ -2591,26 +2632,14 @@ export class WorldRenderer {
     }
 
     if (mode === 'near_cascade') {
-      // Reparent existing 1024² cockpitSunLight into world scene and retarget to ±18m texel-snapped Near Cascade (3.5 cm texels)
-      this.scene.add(light);
-      if (light.target) {
-        this.scene.add(light.target);
-      }
-      light.layers.set(0);
-      light.shadow.camera.left = -18;
-      light.shadow.camera.right = 18;
-      light.shadow.camera.top = 18;
-      light.shadow.camera.bottom = -18;
-      light.shadow.camera.near = 0.5;
-      light.shadow.camera.far = 110;
-      light.shadow.bias = -0.0004;
-      light.shadow.normalBias = 0.02;
-      light.shadow.camera.updateProjectionMatrix();
-
+      // Three.js evaluates each DirectionalLight independently across the whole scene, so a second ±18m
+      // directional light cannot blend cleanly without leaking flat sunlight onto distant cliffs or double-lighting.
+      // Disable cockpitSunLight cleanly in exterior views so sunLight (2048²) is the single solar shadow caster
+      // and avoid allocating/rendering a wasted 1024² shadow map RT.
       light.color.copy(this.sunLight.color);
-      // Keep full base solar intensity on sunLight (2048² far shadow) so cliffs/arches outside ±18m get zero unshadowed light leak.
       light.intensity = 0;
-      light.castShadow = true;
+      light.castShadow = false;
+      light.shadow.needsUpdate = false;
       if (this.sunLight) {
         this.sunLight.intensity = this.sunLightBaseIntensity;
       }
@@ -2626,6 +2655,7 @@ export class WorldRenderer {
       }
       light.color.copy(this.cockpitSunLightOrigColor);
       light.intensity = this.cockpitSunLightOrigIntensity;
+      light.castShadow = true;
       light.layers.set(1);
       light.shadow.camera.left = this.cockpitSunLightOrigLeft;
       light.shadow.camera.right = this.cockpitSunLightOrigRight;
@@ -2642,7 +2672,7 @@ export class WorldRenderer {
     }
 
     this.cockpitSunLightMode = mode;
-    this.cockpitShadowForceRefresh = true;
+    this.cockpitShadowForceRefresh = mode === 'cockpit';
   }
 
   private disposeCockpit(cockpit: ActiveCockpit): void {
@@ -2675,10 +2705,10 @@ export class WorldRenderer {
       }
     });
     for (const light of lights) {
-      const shadowOwner = light as THREE.Light & { shadow?: { dispose?: () => void } };
-      shadowOwner.shadow?.dispose?.();
+      // Three.js 0.174.0 DirectionalLight.dispose() already disposes this.shadow once.
       light.dispose();
     }
+    this.activeCanopyUniforms = null;
     this.cockpitSunLight = null;
     this.cockpitSunLightOrigParent = null;
     this.cockpitSunLightTargetOrigParent = null;
@@ -2889,6 +2919,20 @@ export class WorldRenderer {
     return this.helmetVisor;
   }
 
+  /**
+   * Immediately zero visor environment/condensation smoothers (e.g. `visor_wipe_station`).
+   */
+  public resetVisorEnvSmoothers(): void {
+    this.helmetVisor?.resetEnvSmoothers?.();
+  }
+
+  /**
+   * Show or hide procedural landing scenery props/motes (`surveyScenery`).
+   */
+  public setLandingSceneryVisible(visible: boolean): void {
+    this.surveyVisual?.setVisible?.(Boolean(visible));
+  }
+
   public updateVisorFromLocomotion(
     telemetry: LocomotionVisorTelemetry,
     cameraWorldQuat: THREE.Quaternion,
@@ -2987,6 +3031,15 @@ export class WorldRenderer {
     }
     pilot.update(pose, params, dt, simTime);
     this.externalOnFootPilotUpdated = true;
+  }
+
+  /**
+   * Zero-GC world-space first-person eye position derived directly from the
+   * on-foot `Pilot3DModel` rig (`null` if no pilot rig has been created yet).
+   */
+  public getOnFoot1PEyeWorldPos(out: THREE.Vector3, pitchRad: number): THREE.Vector3 | null {
+    if (!this.onFootPilot) return null;
+    return this.onFootPilot.getFirstPersonEyeWorldPos(out, pitchRad);
   }
 
   public stampFootprint(input: FootprintStampInput): number {
@@ -3099,10 +3152,24 @@ export class WorldRenderer {
       if (this.weatherParticlesHandle) {
         this.weatherParticlesHandle.mesh.visible = false;
       }
+      const outerMeshes = this.outerTerrainMeshes;
+      if (outerMeshes.length > 0) {
+        this.planarPrevOuterVisScratch.length = outerMeshes.length;
+        for (let i = 0; i < outerMeshes.length; i++) {
+          this.planarPrevOuterVisScratch[i] = outerMeshes[i].visible;
+        }
+        setOuterTerrainVisible(outerMeshes, false);
+      }
       this.applyPlanarClipTargets(true, this.planarReflection.uniforms.uWaterClipY.value);
     };
     this.planarOnAfterRenderFn = () => {
       this.applyPlanarClipTargets(false, this.planarReflection.uniforms.uWaterClipY.value);
+      const outerMeshes = this.outerTerrainMeshes;
+      if (outerMeshes.length > 0) {
+        for (let i = 0; i < outerMeshes.length; i++) {
+          outerMeshes[i].visible = this.planarPrevOuterVisScratch[i] ?? true;
+        }
+      }
       if (this.weatherParticlesHandle) {
         this.weatherParticlesHandle.mesh.visible = this.planarPrevWeatherVis;
       }
@@ -3135,7 +3202,21 @@ export class WorldRenderer {
   }
 
   public setExpeditionHorizonParams(params: ExpeditionHorizonParams | null): void {
-    this.expeditionHorizonOverride = params ? { ...params } : null;
+    if (!params) {
+      this.expeditionHorizonOverride = null;
+      this.applyExpeditionHorizonOverride();
+      return;
+    }
+    const dst = this.expeditionHorizonScratch;
+    dst.sinTheta = params.sinTheta;
+    dst.horizonDipRad = params.horizonDipRad;
+    dst.rayleighBlend = params.rayleighBlend;
+    dst.starfieldBlend = params.starfieldBlend;
+    dst.limbGlow = params.limbGlow;
+    dst.karmanFactor = params.karmanFactor;
+    dst.planetRadiusM = params.planetRadiusM;
+    dst.scaleHeightM = params.scaleHeightM;
+    this.expeditionHorizonOverride = dst;
     this.applyExpeditionHorizonOverride();
   }
 
@@ -3317,7 +3398,7 @@ export class WorldRenderer {
     out.cockpitVisible = this.cockpitVisible;
     out.visorVisible = this.visorVisible;
     out.kineticStreaksVisible = this.kineticStreaksVisible;
-    out.nearCascadeActive = this.cockpitSunLightMode === 'near_cascade';
+    out.nearCascadeActive = false;
     out.livingEcosystemDrawables =
       this.livingEcosystems?.getDrawableCount() ??
       this.speederScene?.getLivingEcosystems()?.getDrawableCount() ??
@@ -3329,10 +3410,30 @@ export class WorldRenderer {
   }
 
   /**
+   * Mark rendering as paused/resumed (e.g. while an opaque modal skips `render()`),
+   * so `getPerfMetrics()` reports `renderPaused` and `activeDrawCalls: 0` honestly.
+   */
+  public setRenderPausedFlag(paused: boolean): void {
+    this.renderPaused = Boolean(paused);
+  }
+
+  /**
    * Return the latest zero-GC performance snapshot populated by `FrameGovernor`.
    */
-  public getPerfMetrics(): PerfMetricsSnapshot {
-    return this.perfSnapshot;
+  public getPerfMetrics(): WorldPerfMetricsSnapshot {
+    const src = this.perfSnapshot;
+    const out = this.perfMetricsOut;
+    out.fps = src.fps;
+    out.frameMs = src.frameMs;
+    out.drawCalls = src.drawCalls;
+    out.triangles = src.triangles;
+    out.pixelRatio = src.pixelRatio;
+    out.qualityTier = src.qualityTier;
+    out.geometries = src.geometries;
+    out.textures = src.textures;
+    out.renderPaused = this.renderPaused;
+    out.activeDrawCalls = this.renderPaused ? 0 : src.drawCalls;
+    return out;
   }
 
   public setRadioRxActive(active: boolean): void {
@@ -3552,6 +3653,7 @@ export class WorldRenderer {
         this.depths?.includeRim(rim, water);
         this.encounterDisposables.push(rim.geometry);
       }
+      setOuterTerrainReflectionLayer(this.outerTerrainMeshes, false);
     }
     const prevailingWind = sim.flowField.sampleAmbientWind({ x: 0, y: 240, z: 0 }, sim.simTime);
     const lenticularAnchors = buildLenticularCloudAnchors(
@@ -5665,13 +5767,14 @@ export class WorldRenderer {
       this.scratchFocusPos.set(pPos.x, pPos.y, pPos.z);
     }
 
+    const spaceTel =
+      typeof sim.getSpaceDynamicsTelemetry === 'function'
+        ? sim.getSpaceDynamicsTelemetry()
+        : null;
+
     // D8 multi-layer ionized re-entry plasma bow shock, ember streaks & pulsing cockpit glow light.
     if (this.reentryPlasma) {
       if (!this.externalReentryPlasmaUpdated) {
-        const spaceTel =
-          typeof sim.getSpaceDynamicsTelemetry === 'function'
-            ? sim.getSpaceDynamicsTelemetry()
-            : null;
         const rp = this.reentryPlasmaScratch;
         rp.heatFactor = reentryHeat;
         rp.machNumber = player.aero.machNumber ?? 0;
@@ -5686,6 +5789,7 @@ export class WorldRenderer {
     }
 
     // Disciplined bloom pulse tuned above threshold 1.02 so metallic cockpit hardware never blows out
+    const whiteoutBloom = clamp(spaceTel?.cloudPunch?.whiteoutBloom ?? 0, 0, 1);
     const targetBloom =
       0.24 +
       Math.max(
@@ -5694,9 +5798,11 @@ export class WorldRenderer {
         boostLevel * 0.85,
         whipPulse,
         reentryHeat * 0.9,
+        whiteoutBloom,
         this.perfectTimingFovPunch * 0.65
       ) *
-        0.08;
+        0.08 +
+      whiteoutBloom * 0.14;
     if (this.bloomPass) {
       this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, safeDt * 8);
     }
@@ -5706,6 +5812,13 @@ export class WorldRenderer {
     // Update embodied cockpit controls, canopy glass weather, CRT scope, 2-bone IK hands & 3D helmet visor only when visible
     if (this.cockpitVisible) {
       this.activeCockpit.update(player, signals, dt, this.activeClimate);
+      const moistureBurst = clamp(spaceTel?.cloudPunch?.canopyMoistureBurst ?? 0, 0, 1);
+      if (this.activeCanopyUniforms && moistureBurst > 0.001) {
+        const uRain = this.activeCanopyUniforms.uRain;
+        const uMist = this.activeCanopyUniforms.uMist;
+        if (uRain) uRain.value = Math.max(uRain.value as number, moistureBurst * 0.72);
+        if (uMist) uMist.value = Math.max(uMist.value as number, moistureBurst);
+      }
       this.helmetEnvHints.worldAuroraFactor = player.aero.worldAuroraFactor;
       this.helmetEnvHints.worldVolcanicFactor = player.aero.worldVolcanicFactor;
       this.helmetEnvHints.reentryHeatFactor = reentryHeat;
@@ -6680,7 +6793,8 @@ export class WorldRenderer {
       this.sunDir,
       this.sunLight.color,
       dt,
-      this.aeroVisualHints
+      this.aeroVisualHints,
+      spaceTel?.maxQ?.condensationCollar ?? 0
     );
 
     // 9. Update Biot-Savart Twisted Neon Wake Vortices & Crow Rings
@@ -6714,15 +6828,12 @@ export class WorldRenderer {
 
     // 12. 3-Slot Staggered Offscreen RT Scheduler (`sunShadow` / `mirrorRT` / `planarReflRT`):
     // NEVER stacks planarReflRT with sunShadow or mirrorRT on the same frame!
-    // Dual-mode `cockpitSunLight` (1024²): Layer-1 ±0.92m in cockpit, Layer-0 ±18m texel-snapped Near Cascade (3.5 cm texels) exterior.
-    const isNearCascade =
-      !this.cockpitVisible &&
-      this.cockpitSunLight !== null &&
-      this.cockpitSunLightMode === 'near_cascade' &&
-      !aboveKarmanVacuum;
+    // Exterior ±18m near-cascade is disabled until dual-shadow shader blending is supported, so
+    // `cockpitSunLight` (1024²) runs strictly for Layer-1 ±0.92m cockpit shadows (zero wasted RT).
+    const isNearCascade = false;
     const needsInitialShadow =
       (!aboveKarmanVacuum && this.sunLight.shadow.map === null) ||
-      ((this.cockpitVisible || isNearCascade) &&
+      (this.cockpitVisible &&
         this.cockpitSunLight !== null &&
         this.cockpitSunLight.shadow.map === null);
 
@@ -7371,6 +7482,7 @@ export class WorldRenderer {
     disposeCockpitPbrMaps();
     disposeIkHandStaticCaches();
     disposeEnvironmentStaticCaches();
+    this.activeCanopyUniforms = null;
     this.cockpitSunLight = null;
     if (this.helmetVisor) {
       this.camera.remove(this.helmetVisor.root);
@@ -7503,7 +7615,7 @@ export class WorldRenderer {
     for (const geo of geosToDispose) geo.dispose();
     for (const mat of matsToDispose) mat.dispose();
 
-    this.sunLight?.shadow?.dispose?.();
+    // Three.js 0.174.0 DirectionalLight.dispose() already disposes this.shadow once.
     this.sunLight?.dispose?.();
     this.skyPhenomena.dispose();
     this.planarReflection?.dispose();

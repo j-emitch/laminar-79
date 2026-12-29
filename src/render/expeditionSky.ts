@@ -178,7 +178,7 @@ export function expeditionSky(
     uArrivalRingColor: { value: new THREE.Color() },
   };
   const material = new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, transparent: true, uniforms,
+    side: THREE.BackSide, depthTest: true, depthWrite: false, transparent: true, uniforms,
     vertexShader: `
       varying vec3 ray;
       void main() {
@@ -458,40 +458,43 @@ export function expeditionSky(
         vec3 air = mix(vec3(0.09, 0.34, 0.72), uAir, 0.32);
         vec3 galNormal = normalize(vec3(0.28, 0.90, -0.34));
         float galLat = dot(d, galNormal);
-        float mwCore = exp(-galLat * galLat * 18.0);
-        float mwSpine = exp(-galLat * galLat * 68.0);
+        float mwCore = exp(-galLat * galLat * 28.0);
+        float mwSpine = exp(-galLat * galLat * 82.0);
         float mwCloud = fbm3Fast(d * 6.5 + vec3(1.4, -0.8, 2.6));
         float mwDust = smoothstep(0.40, 0.74, fbm3Fast(d * 9.8 + vec3(2.2, 4.1, -1.8)));
-        float mwRift = 1.0 - mwDust * 0.68 * mwSpine;
-        float coreBulge = exp(-acos(clamp(dot(d, normalize(vec3(-0.70, 0.36, -0.61))), -1.0, 1.0)) * 2.1);
+        float mwRift = 1.0 - mwDust * 0.72 * mwSpine;
+        float coreBulge = exp(-acos(clamp(dot(d, normalize(vec3(-0.70, 0.36, -0.61))), -1.0, 1.0)) * 2.4);
         float starVis = clamp(0.18 + 0.82 * uStarfieldBlend, 0.0, 1.0);
-        float mwGain = (0.35 + 1.35 * uKarmanFactor) * starVis;
+        float mwGain = (0.26 + 1.02 * uKarmanFactor) * starVis;
 
-        vec3 sky = vec3(0.002, 0.004, 0.016);
-        vec3 atmoZenith = mix(vec3(0.015, 0.045, 0.16), air * 0.38, 0.52);
-        sky += atmoZenith * uRayleighBlend * (0.28 + 0.36 * rayleighPhase) * (1.0 - smoothstep(0.15, 0.92, max(0.0, d.y)));
+        vec3 sky = vec3(0.001, 0.002, 0.008);
+        vec3 atmoZenith = mix(vec3(0.010, 0.036, 0.14), air * 0.30, 0.45);
+        sky += atmoZenith * uRayleighBlend * (0.24 + 0.34 * rayleighPhase) * (1.0 - smoothstep(0.15, 0.90, max(0.0, d.y)));
 
-        vec3 mwArmCol = mix(vec3(0.10, 0.14, 0.32), vec3(0.26, 0.16, 0.38), smoothstep(0.38, 0.76, mwCloud));
-        vec3 mwCoreCol = mix(vec3(0.42, 0.34, 0.56), vec3(0.76, 0.56, 0.34), coreBulge * 0.62);
-        sky += (mwArmCol * mwCore * (0.42 + 0.85 * mwCloud) + mwCoreCol * mwSpine * (0.32 + 0.68 * coreBulge)) * mwRift * mwGain;
+        vec3 mwArmCol = mix(vec3(0.055, 0.085, 0.22), vec3(0.17, 0.10, 0.27), smoothstep(0.38, 0.76, mwCloud));
+        vec3 mwCoreCol = mix(vec3(0.34, 0.28, 0.48), vec3(0.68, 0.50, 0.30), coreBulge * 0.65);
+        sky += (mwArmCol * mwCore * (0.38 + 0.82 * mwCloud) + mwCoreCol * mwSpine * (0.32 + 0.68 * coreBulge)) * mwRift * mwGain;
 
-        float abovePlanetMask = smoothstep(-0.008, 0.025, angAboveLimb);
+        float abovePlanetMask = smoothstep(-0.004, 0.014, angAboveLimb);
         float coarseStars = stars(d * 80.0);
         float midStars = stars(d * 153.0);
         float fineDustStars = stars(d * 240.0) * (0.22 + 1.35 * mwCore * mwRift) * uKarmanFactor;
         vec3 starTint = mix(vec3(0.80, 0.90, 1.0), vec3(1.0, 0.90, 0.74), coreBulge * 0.45);
-        sky += starTint * (coarseStars * 2.1 + midStars * 0.86 + fineDustStars * 0.92) * starVis * abovePlanetMask;
+        sky += starTint * (coarseStars * 2.2 + midStars * 0.92 + fineDustStars * 0.96) * starVis * abovePlanetMask;
 
         // Analytic Rayleigh/Mie curved planetary horizon hemisphere below y = 0
         float hLen = length(d.xz);
         vec2 hDir = hLen > 0.0001 ? d.xz / hLen : vec2(0.0, -1.0);
+        vec3 hSunXZ = normalize(vec3(sunD.x, 0.0, sunD.z) + vec3(0.0001, 0.0, 0.0));
+        float azSun = dot(vec3(hDir.x, 0.0, hDir.y), hSunXZ);
         vec3 limbNorm = normalize(vec3(hDir.x * cosLimb, sinT, hDir.y * cosLimb));
         float limbNdl = dot(limbNorm, sunD);
-        float limbDay = smoothstep(-0.24, 0.24, limbNdl);
-        float limbTwilight = exp(-abs(limbNdl + 0.02) * 8.0) * smoothstep(-0.34, 0.06, limbNdl);
+        float limbTerm = mix(limbNdl, azSun * 0.65 - 0.06, 0.72);
+        float limbDay = smoothstep(-0.14, 0.28, limbTerm);
+        float limbTwilight = exp(-abs(limbTerm - 0.04) * 14.0) * smoothstep(-0.30, 0.14, limbTerm);
 
         float limbFade = 1.0 - smoothstep(0.0, 0.10, max(0.0, d.y));
-        float planetDiscMask = smoothstep(-0.006, 0.015, -angAboveLimb) * smoothstep(-0.004, 0.016, -d.y);
+        float planetDiscMask = smoothstep(-0.003, 0.006, -angAboveLimb) * smoothstep(-0.002, 0.008, -d.y);
         if (planetDiscMask > 0.001) {
           float bDown = max(0.0, -d.y);
           float disc = bDown * bDown - (1.0 - sinT * sinT);
@@ -503,20 +506,23 @@ export function expeditionSky(
           float cs = cos(pSpin);
           float sn = sin(pSpin);
           vec3 pRot = vec3(pNorm.x * cs - pNorm.z * sn, pNorm.y, pNorm.x * sn + pNorm.z * cs);
-          vec3 tp = pRot * 5.2 + vec3(1.8, -0.7, 2.9);
+          // Scaled for rVis = 45 km so continents, ridges, and clouds read sharply across the visible limb cap.
+          vec3 tp = pRot * 13.5 + vec3(1.8, -0.7, 2.9);
           float continent = fbm3Fast(tp);
-          float ridge = ridgedNoise2(tp.xz * 1.85 + vec2(tp.y * 0.7, continent * 1.2));
-          float elev = continent * 0.62 + ridge * 0.38;
+          float ridge = ridgedNoise2(tp.xz * 2.15 + vec2(tp.y * 0.9, continent * 1.3));
+          float elev = continent * 0.60 + ridge * 0.40;
 
-          vec3 surfCol = mix(uHorizonBase, uHorizonAccent, smoothstep(0.36, 0.64, elev));
-          surfCol = mix(surfCol, mix(uHorizonAccent, vec3(0.92, 0.96, 1.0), 0.45), smoothstep(0.62, 0.88, elev + abs(pNorm.y) * 0.14) * 0.42);
+          vec3 surfDeep = uHorizonBase * 0.46;
+          vec3 surfMid = mix(uHorizonBase * 0.94, uHorizonAccent * 0.80, smoothstep(0.34, 0.62, elev));
+          vec3 surfCol = mix(surfDeep, surfMid, smoothstep(0.28, 0.56, elev));
+          surfCol = mix(surfCol, mix(uHorizonAccent, vec3(0.92, 0.97, 1.0), 0.55), smoothstep(0.60, 0.86, elev + abs(pNorm.y) * 0.08) * 0.52);
 
           float cSpin = uTime * 0.0125;
           float ccs = cos(cSpin);
           float csn = sin(cSpin);
-          vec2 cloudUv = vec2(pNorm.x * ccs - pNorm.z * csn, pNorm.x * csn + pNorm.z * ccs) * 6.4 + vec2(pNorm.y * 2.2, -continent * 1.1);
-          float cirrus = smoothstep(0.50, 0.78, fbm2(cloudUv));
-          surfCol = mix(surfCol, mix(vec3(0.90, 0.96, 1.0), uHorizonAccent, 0.25), cirrus * 0.38);
+          vec2 cloudUv = vec2(pNorm.x * ccs - pNorm.z * csn, pNorm.x * csn + pNorm.z * ccs) * 16.5 + vec2(pNorm.y * 4.2, -continent * 1.6);
+          float cirrus = smoothstep(0.46, 0.76, fbm2(cloudUv));
+          surfCol = mix(surfCol, mix(vec3(0.94, 0.98, 1.0), uHorizonAccent, 0.18), cirrus * 0.52);
 
           // Subtle biome night/surface accent keyed to uHorizonType
           vec3 surfNightGlow = vec3(0.0);
@@ -535,42 +541,43 @@ export function expeditionSky(
             surfNightGlow += vec3(0.38, 0.86, 1.0) * glint * 0.45;
           }
 
-          // Crisp solar terminator with narrow golden-coral twilight scatter band
-          float dayMask = smoothstep(-0.06, 0.14, ndl);
-          float twilightBand = exp(-abs(ndl + 0.015) * 18.0) * smoothstep(-0.22, 0.02, ndl);
-          float viewFres = pow(max(0.0, 1.0 - max(0.0, dot(pNorm, -d))), 2.8);
-          vec3 dayCol = surfCol * (0.14 + 1.18 * max(0.0, ndl));
-          vec3 nightCol = surfCol * 0.026 + vec3(0.004, 0.010, 0.026);
-          vec3 twilightCol = mix(vec3(0.98, 0.42, 0.18), air, 0.28) * twilightBand * (0.58 + 0.42 * viewFres);
+          // Crisp solar terminator sweeping across the curved horizon with golden-coral twilight band
+          float discTerm = mix(ndl, azSun * 0.65 - 0.06, 0.68);
+          float dayMask = smoothstep(-0.10, 0.26, discTerm);
+          float twilightBand = exp(-abs(discTerm - 0.03) * 15.0) * smoothstep(-0.28, 0.12, discTerm);
+          float viewFres = pow(max(0.0, 1.0 - max(0.0, dot(pNorm, -d))), 3.4);
+          vec3 dayCol = surfCol * (0.18 + 1.24 * max(0.0, ndl));
+          vec3 nightCol = surfCol * 0.035 + vec3(0.004, 0.010, 0.028);
+          vec3 twilightCol = mix(vec3(1.0, 0.44, 0.16), air, 0.22) * twilightBand * (0.62 + 0.38 * viewFres);
           vec3 planetCol = mix(nightCol, dayCol, dayMask) + twilightCol + surfNightGlow;
 
-          // Aerial Rayleigh haze thickening smoothly toward the limb edge
-          vec3 hazeCol = mix(vec3(0.10, 0.42, 0.92), air, 0.42);
-          float limbHaze = viewFres * (0.34 + 0.46 * max(uRayleighBlend, uLimbGlow)) * (0.28 + 0.72 * dayMask);
-          planetCol = mix(planetCol, hazeCol * (0.55 + 0.55 * rayleighPhase), clamp(limbHaze, 0.0, 0.82));
+          // Aerial Rayleigh haze hugging the curved limb edge while keeping surface detail legible below
+          vec3 hazeCol = mix(vec3(0.06, 0.34, 0.92), air, 0.22);
+          float limbHaze = viewFres * (0.42 + 0.44 * max(uRayleighBlend, uLimbGlow)) * (0.26 + 0.74 * dayMask);
+          planetCol = mix(planetCol, hazeCol * (0.62 + 0.52 * rayleighPhase), clamp(limbHaze, 0.0, 0.76));
           sky = mix(sky, planetCol, planetDiscMask);
         }
 
-        // Luminous Rayleigh-to-indigo-to-black atmospheric limb halo + Mie forward scatter
-        float atmoWeight = clamp(0.18 + 0.82 * max(uLimbGlow, uRayleighBlend * 0.72), 0.0, 1.0) * limbFade;
+        // Sharp electric cyan-cobalt Fresnel atmospheric limb arc against ink-black starfield
+        float atmoWeight = clamp(0.24 + 0.76 * max(uLimbGlow, uRayleighBlend * 0.52), 0.0, 1.0) * limbFade;
         if (atmoWeight > 0.001) {
-          float innerCrisp = exp(-abs(angAboveLimb) * 76.0);
-          float midRayleigh = exp(-max(0.0, angAboveLimb) * 18.0) * smoothstep(-0.035, 0.006, angAboveLimb);
-          float outerIndigo = exp(-max(0.0, angAboveLimb) * 6.8) * smoothstep(-0.025, 0.02, angAboveLimb);
-          vec3 nearLimbCol = mix(vec3(0.46, 0.88, 1.0), air, 0.28);
-          vec3 midBlueCol = mix(vec3(0.09, 0.36, 0.92), air, 0.18);
-          vec3 deepIndigoCol = vec3(0.04, 0.05, 0.26);
-          vec3 twilightEdgeCol = mix(vec3(1.0, 0.46, 0.16), vec3(0.42, 0.24, 0.86), 0.32);
+          float innerCrisp = exp(-abs(angAboveLimb) * 115.0);
+          float midRayleigh = exp(-max(0.0, angAboveLimb) * 28.0) * smoothstep(-0.022, 0.004, angAboveLimb);
+          float outerIndigo = exp(-max(0.0, angAboveLimb) * 10.5) * smoothstep(-0.018, 0.012, angAboveLimb);
+          vec3 nearLimbCol = mix(vec3(0.32, 0.90, 1.0), air, 0.16);
+          vec3 midBlueCol = mix(vec3(0.04, 0.34, 0.96), air, 0.12);
+          vec3 deepIndigoCol = vec3(0.02, 0.05, 0.28);
+          vec3 twilightEdgeCol = mix(vec3(1.0, 0.44, 0.14), vec3(0.38, 0.22, 0.88), 0.28);
 
-          float limbIllum = 0.20 + 0.80 * limbDay;
+          float limbIllum = 0.26 + 0.74 * limbDay;
           vec3 limbSpectrum =
-            nearLimbCol * innerCrisp * (0.58 + 0.42 * rayleighPhase) +
-            midBlueCol * midRayleigh * (0.44 + 0.34 * rayleighPhase) +
-            deepIndigoCol * outerIndigo * 0.56;
+            nearLimbCol * innerCrisp * (0.86 + 0.38 * rayleighPhase) +
+            midBlueCol * midRayleigh * (0.50 + 0.32 * rayleighPhase) +
+            deepIndigoCol * outerIndigo * 0.52;
           limbSpectrum *= limbIllum;
-          limbSpectrum += twilightEdgeCol * limbTwilight * (innerCrisp * 0.72 + midRayleigh * 0.48);
-          limbSpectrum += mix(vec3(1.0, 0.86, 0.62), nearLimbCol, 0.38) * miePhase * (innerCrisp * 0.18 + midRayleigh * 0.26) * (0.25 + 0.75 * limbDay);
-          sky += limbSpectrum * atmoWeight * (0.72 + 0.28 * smoothstep(0.45, 0.90, uRayleighBlend));
+          limbSpectrum += twilightEdgeCol * limbTwilight * (innerCrisp * 0.82 + midRayleigh * 0.52);
+          limbSpectrum += mix(vec3(1.0, 0.86, 0.62), nearLimbCol, 0.38) * miePhase * (innerCrisp * 0.20 + midRayleigh * 0.24) * (0.28 + 0.72 * limbDay);
+          sky += limbSpectrum * atmoWeight;
         }
 
         // Broken orbit traces converge on North/South circuit bearings. Their lit beads
@@ -905,8 +912,9 @@ export function expeditionSky(
       // At 18 m the transit veil can occlude close traffic and reentry plasma.
       // Once the sky is opaque in vacuum (uBlend >= 0.99) for any flight (solo
       // or chorus), push the sphere outward and render it behind transparent
-      // reentry plasma (7/8/9), jet plumes, and canopy glass (4). In air,
-      // keep the veil over distant water/clouds while clearing Chorus space.
+      // reentry plasma (24/25/26), jet plumes, and canopy glass (4). In air,
+      // keep the veil at order 20 (still behind reentry plasma 24/25/26) while
+      // clearing Chorus space.
       const vacuum = uniforms.uBlend.value >= 0.99;
       mesh.scale.setScalar(vacuum ? 180 : f.chorus ? 12 : 1);
       mesh.renderOrder = vacuum ? -1 : 20;

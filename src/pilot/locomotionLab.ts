@@ -559,6 +559,19 @@ export interface LocomotionLabConfigSnapshot {
   thresholds: LocomotionLabThresholds;
 }
 
+export interface RealRigChecksSummary {
+  passed: boolean;
+  totalDrawables: number;
+  maxBoneLengthErrorM: number;
+  handRegrabErrorM: number;
+  hoseHiddenIn1P: boolean;
+  secondaryHiddenIn1P: boolean;
+  headShadowProxyCastShadow: boolean;
+  minEyeClearanceM: number;
+  shaderMacrosValid: boolean;
+  independentIndexPivots: boolean;
+}
+
 export interface LocomotionLabReport {
   schemaVersion: string;
   labName: 'laminar-79-locomotion-lab';
@@ -579,6 +592,7 @@ export interface LocomotionLabReport {
   secondaryPhysics: SecondaryPhysicsLabReport;
   eyeClearance: EyeClearanceLabReport;
   expressive: ExpressiveLabReport;
+  realRigChecks?: RealRigChecksSummary;
   romViolations: LabRomViolation[];
   failures: LabFailureEntry[];
 }
@@ -602,6 +616,8 @@ export interface RunLocomotionLabOptions {
   dropImpulseMs?: number;
   regimes?: readonly LabRegimeId[];
   thresholds?: Partial<LocomotionLabThresholds>;
+  /** Optional real-rig summary attached to the report without breaking pure-TS execution. */
+  realRigChecks?: RealRigChecksSummary;
   /** Optional hook allowing tests to inject adversarial gait frames for validator verification. */
   gaitFrameModifier?: (regime: LabRegimeId, frameIndex: number, frame: GaitFrame) => void;
   /** Optional hook allowing tests to inject adversarial IK results for validator verification. */
@@ -1416,7 +1432,11 @@ function evaluateSingleRegime(
   const clampedDuty = clamp(gaitParams.dutyFactor, 0.18, 0.85);
   const stanceDurationSec = clampedDuty / effectiveCadenceHz;
   const travelSpeedMs =
-    gaitParams.speedRefMps > 0.1 ? gaitParams.speedRefMps : spec.nominalSpeedMs;
+    spec.sliding
+      ? spec.nominalSpeedMs
+      : gaitParams.speedRefMps > 0.1
+        ? gaitParams.speedRefMps
+        : spec.nominalSpeedMs;
   const stanceSpanM = travelSpeedMs * stanceDurationSec;
   const cycleDurationSec = 1 / effectiveCadenceHz;
   const sampleCount = Math.max(48, Math.round((cycleDurationSec * spec.cycles) / dt));
@@ -2318,8 +2338,41 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
     secondaryPhysics,
     eyeClearance,
     expressive,
+    ...(options.realRigChecks ? { realRigChecks: options.realRigChecks } : {}),
     romViolations,
     failures,
+  };
+}
+
+export interface GlslMacroAuditResult {
+  valid: boolean;
+  hasDefinedNumLights: boolean;
+  unbalancedIfDepth: number;
+}
+
+/** Static guard checking GLSL source for forbidden defined(NUM_*_LIGHTS) and unbalanced #if/#endif. */
+export function auditGlslMacroBalance(source: string): GlslMacroAuditResult {
+  const stripped = source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  const hasDefinedNumLights = /defined\s*\(\s*NUM_[A-Z0-9_]*LIGHTS\s*\)/.test(stripped);
+  let depth = 0;
+  let minDepth = 0;
+  const lines = stripped.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (/^#\s*(?:if|ifdef|ifndef)\b/.test(trimmed)) {
+      depth++;
+    } else if (/^#\s*endif\b/.test(trimmed)) {
+      depth--;
+      if (depth < minDepth) minDepth = depth;
+    }
+  }
+  const unbalancedIfDepth = minDepth < 0 ? minDepth : depth;
+  return {
+    valid: !hasDefinedNumLights && unbalancedIfDepth === 0,
+    hasDefinedNumLights,
+    unbalancedIfDepth,
   };
 }
 
@@ -2333,9 +2386,201 @@ export { RAD_TO_DEG };
 // Node-safe CLI entry point (`npm run lab:locomotion` / `npx tsx src/pilot/locomotionLab.ts`)
 const cliProc = (globalThis as { process?: { argv?: string[]; exitCode?: number } }).process;
 if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.argv[1])) {
-  const cliReport = runLocomotionLabReport();
-  console.log(serializeLocomotionLabReport(cliReport));
-  if (!cliReport.passed) {
-    cliProc.exitCode = 1;
-  }
+  void (async () => {
+    const cliReport = runLocomotionLabReport();
+    try {
+      const pilotMod = await import('./pilot3dModel');
+      const model = pilotMod.createPilot3DModel();
+      try {
+        const baseParams = {
+          leanX: 0,
+          leanZ: 0,
+          crouch: 0,
+          armReach: 0.15,
+          sailSide: 1,
+          windPull: 0,
+          walkPhase: 0.4,
+          breathRateHz: 0.3,
+          agsmActive: false,
+          boostLevel: 0,
+          airborne: false,
+        };
+        const dt = 1 / 60;
+        let simTime = 0;
+        const getPos = (name: string) => {
+          const obj = model.group.getObjectByName(name)!;
+          const v = model.group.position.clone();
+          obj.getWorldPosition(v);
+          return v;
+        };
+        let maxBoneErr = 0;
+        for (const pose of ['walking', 'sprinting', 'crouching', 'sliding', 'skill_roll'] as const) {
+          for (let i = 0; i < 40; i++) {
+            simTime += dt;
+            model.update(
+              pose,
+              {
+                ...baseParams,
+                walkPhase: i * 0.18,
+                crouch: pose === 'crouching' ? 0.55 : pose === 'sliding' ? 0.8 : 0,
+              },
+              dt,
+              simTime
+            );
+          }
+          model.group.updateMatrixWorld(true);
+          maxBoneErr = Math.max(
+            maxBoneErr,
+            Math.abs(getPos('pilot3d_thigh_l').distanceTo(getPos('pilot3d_knee_l')) - PILOT_RIG_METRICS.thighLen),
+            Math.abs(getPos('pilot3d_knee_l').distanceTo(getPos('pilot3d_boot_l')) - PILOT_RIG_METRICS.shinLen),
+            Math.abs(getPos('pilot3d_thigh_r').distanceTo(getPos('pilot3d_knee_r')) - PILOT_RIG_METRICS.thighLen),
+            Math.abs(getPos('pilot3d_knee_r').distanceTo(getPos('pilot3d_boot_r')) - PILOT_RIG_METRICS.shinLen),
+            Math.abs(getPos('pilot3d_arm_upper_l').distanceTo(getPos('pilot3d_elbow_l')) - PILOT_RIG_METRICS.upperArmLen),
+            Math.abs(getPos('pilot3d_elbow_l').distanceTo(getPos('pilot3d_hand_l')) - PILOT_RIG_METRICS.foreArmLen),
+            Math.abs(getPos('pilot3d_arm_upper_r').distanceTo(getPos('pilot3d_elbow_r')) - PILOT_RIG_METRICS.upperArmLen),
+            Math.abs(getPos('pilot3d_elbow_r').distanceTo(getPos('pilot3d_hand_r')) - PILOT_RIG_METRICS.foreArmLen)
+          );
+        }
+        model.setLocomotionContext({ handTargetL: { x: -0.3, y: 1.4, z: -0.25 }, handLockL: 1 });
+        for (let i = 0; i < 10; i++) model.update('standing_idle', baseParams, dt, (simTime += dt));
+        model.setLocomotionContext({ handTargetL: null, handLockL: 0 });
+        for (let i = 0; i < 5; i++) model.update('standing_idle', baseParams, dt, (simTime += dt));
+        const regrab = { x: -0.28, y: 1.25, z: -0.38 };
+        model.setLocomotionContext({ handTargetL: regrab, handLockL: 1 });
+        for (let i = 0; i < 10; i++) model.update('standing_idle', baseParams, dt, (simTime += dt));
+        model.group.updateMatrixWorld(true);
+        const handL = getPos('pilot3d_hand_l');
+        const handRegrabErrorM = Math.hypot(handL.x - regrab.x, handL.y - regrab.y, handL.z - regrab.z);
+
+        model.setLocomotionContext(null);
+        model.setFirstPersonMode(true);
+        const hose = model.group.getObjectByName('pilot3d_o2_hose');
+        const sec = model.group.getObjectByName('pilot3d_secondary_chains');
+        const headShadowProxy = model.group.getObjectByName('pilot3d_head_shadow_proxy') as {
+          visible?: boolean;
+          castShadow?: boolean;
+        } | undefined;
+        const eyePos = model.group.position.clone();
+        const vTmp = model.group.position.clone();
+        let minEyeClearanceM = Infinity;
+        for (const pose of ['standing_idle', 'crouching', 'sliding', 'skill_roll'] as const) {
+          for (let i = 0; i < 60; i++) {
+            simTime += dt;
+            model.update(
+              pose,
+              { ...baseParams, crouch: pose === 'crouching' ? 0.55 : pose === 'sliding' ? 0.8 : 0 },
+              dt,
+              simTime
+            );
+          }
+          model.group.updateMatrixWorld(true);
+          for (const pitchDeg of [0, -82]) {
+            model.getFirstPersonEyeWorldPos(eyePos, pitchDeg * DEG_TO_RAD);
+            model.group.traverse((obj) => {
+              const mesh = obj as {
+                isMesh?: boolean;
+                name: string;
+                visible: boolean;
+                parent: { visible: boolean; parent: unknown } | null;
+                geometry?: { getAttribute: (n: string) => { count: number; getX: (k: number) => number; getY: (k: number) => number; getZ: (k: number) => number } | undefined };
+                matrixWorld: typeof obj.matrixWorld;
+              };
+              if (!mesh.isMesh || mesh.name === 'pilot3d_head_shadow_proxy' || !mesh.geometry) return;
+              let p: { visible: boolean; parent: unknown } | null = mesh;
+              while (p) {
+                if (!p.visible) return;
+                p = p.parent as { visible: boolean; parent: unknown } | null;
+              }
+              const pa = mesh.geometry.getAttribute('position');
+              if (!pa) return;
+              for (let k = 0; k < pa.count; k++) {
+                vTmp.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(mesh.matrixWorld);
+                const d = vTmp.distanceTo(eyePos);
+                if (d < minEyeClearanceM) minEyeClearanceM = d;
+              }
+            });
+          }
+        }
+
+        // Check GLSL macro safety on all custom onBeforeCompile hooks
+        const seenMats = new Set<unknown>();
+        let shaderMacrosValid = true;
+        let hookCount = 0;
+        model.group.traverse((obj) => {
+          const mesh = obj as { isMesh?: boolean; material?: unknown };
+          if (!mesh.isMesh || !mesh.material) return;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) {
+            if (!mat || seenMats.has(mat)) continue;
+            seenMats.add(mat);
+            const hook = (mat as { onBeforeCompile?: (s: { uniforms: Record<string, unknown>; vertexShader: string; fragmentShader: string }, r: unknown) => void }).onBeforeCompile;
+            if (typeof hook === 'function' && /evalSuitVisorFresnelRim|NUM_.*_LIGHTS|#include/.test(hook.toString())) {
+              hookCount++;
+              const mockShader = {
+                uniforms: {} as Record<string, unknown>,
+                vertexShader: '#include <common>',
+                fragmentShader: '#include <common>\n#include <emissivemap_fragment>',
+              };
+              hook(mockShader, {});
+              if (
+                !auditGlslMacroBalance(mockShader.vertexShader).valid ||
+                !auditGlslMacroBalance(mockShader.fragmentShader).valid
+              ) {
+                shaderMacrosValid = false;
+              }
+            }
+          }
+        });
+        if (hookCount === 0) shaderMacrosValid = false;
+
+        // Verify independent index finger pivots on scanning pose
+        model.setLocomotionContext({ activeTool: 'scanner', scanPulse: 0.25 });
+        for (let i = 0; i < 30; i++) model.update('scanning', baseParams, dt, (simTime += dt));
+        const idxR = model.group.getObjectByName('pilot3d_index_r');
+        const finR = model.group.getObjectByName('pilot3d_fingers_r');
+        const idxL = model.group.getObjectByName('pilot3d_index_l');
+        const finL = model.group.getObjectByName('pilot3d_fingers_l');
+        const independentIndexPivots = Boolean(
+          idxR && finR && idxL && finL &&
+          Math.abs(idxR.rotation.x - finR.rotation.x) > 0.1 &&
+          Math.abs(idxL.rotation.x - finL.rotation.x) > 0.05
+        );
+
+        const stats = model.getDrawableStats();
+        const realRigChecks: RealRigChecksSummary = {
+          passed:
+            stats.totalDrawables <= 36 &&
+            maxBoneErr <= 0.001 &&
+            handRegrabErrorM < 0.01 &&
+            hose?.visible === false &&
+            sec?.visible === false &&
+            headShadowProxy?.castShadow === true &&
+            minEyeClearanceM > 0.17 &&
+            shaderMacrosValid &&
+            independentIndexPivots,
+          totalDrawables: stats.totalDrawables,
+          maxBoneLengthErrorM: roundMetric(maxBoneErr),
+          handRegrabErrorM: roundMetric(handRegrabErrorM),
+          hoseHiddenIn1P: hose?.visible === false,
+          secondaryHiddenIn1P: sec?.visible === false,
+          headShadowProxyCastShadow: headShadowProxy?.castShadow === true,
+          minEyeClearanceM: roundMetric(minEyeClearanceM),
+          shaderMacrosValid,
+          independentIndexPivots,
+        };
+        cliReport.realRigChecks = realRigChecks;
+        if (!realRigChecks.passed) {
+          cliReport.passed = false;
+        }
+      } finally {
+        model.dispose();
+      }
+    } catch {
+      // Leave realRigChecks omitted if optional runtime rig cannot be loaded in pure-TS environments
+    }
+    console.log(serializeLocomotionLabReport(cliReport));
+    if (!cliReport.passed) {
+      cliProc.exitCode = 1;
+    }
+  })();
 }

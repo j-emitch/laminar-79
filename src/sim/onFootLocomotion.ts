@@ -963,28 +963,17 @@ export function stepOnFootLocomotion(
       // Advance stride gait phase & footstep / wet-boot tracking.
       const groundSpeed = Math.hypot(state.vel.x, state.vel.z);
       if (state.grounded && !aux.sliding && !lockedInLandingVerb && groundSpeed > 0.35) {
-        const strideLen = BASE_STRIDE_LENGTH_M * prof.strideLengthScale * (aux.crouching ? 0.68 : 1.0);
-        const speedRatio = groundSpeed / (strideLen * 1.0);
-        const dPhase = speedRatio * prof.strideCadenceScale * Math.PI * h;
-        const prevStepIdx = Math.floor(state.walkPhase / Math.PI);
-        const nextPhase = state.walkPhase + dPhase;
-        const nextStepIdx = Math.floor(nextPhase / Math.PI);
-        if (nextStepIdx > prevStepIdx) {
-          const steps = nextStepIdx - prevStepIdx;
-          aux.lastFootSide = aux.lastFootSide === 1 ? -1 : 1;
-          if (events) {
-            events.footstepThisTick = true;
-            events.footstepSide = aux.lastFootSide;
-          }
-          if (inWadeBand) {
-            state.wetBootSteps = WET_BOOT_MAX_STEPS;
-            splashIntensity = Math.max(splashIntensity, clamp(0.28 + wadeDepthFrac * 0.55, 0.25, 0.9));
-          } else if (state.wetBootSteps > 0) {
-            state.wetBootSteps = Math.max(0, state.wetBootSteps - steps);
-            if (events) events.wetBootPrintThisTick = true;
-          }
-        }
-        state.walkPhase = nextPhase % TWO_PI;
+        const strideSplash = stepOnFootStridePhase(
+          state,
+          aux,
+          groundSpeed,
+          g,
+          h,
+          inWadeBand,
+          wadeDepthFrac,
+          events
+        );
+        if (strideSplash > splashIntensity) splashIntensity = strideSplash;
       }
     } else {
       // === AIRBORNE ===
@@ -1194,4 +1183,178 @@ export function stepOnFootLocomotion(
     pose = 'walking';
   }
   aux.poseKind = pose;
+  updateOnFootContactTargets(state, aux);
+}
+
+/**
+ * Advance stride gait phase & footstep / wet-boot tracking (zero-GC).
+ * Shared by terrain locomotion and elevated parkour decks / wall-runs.
+ * Returns any wading splash intensity emitted this tick.
+ */
+export function stepOnFootStridePhase(
+  state: OnFootState,
+  aux: OnFootLocomotionAux,
+  horizSpeed: number,
+  surfaceGravity: number,
+  dt: number,
+  inWadeBand: boolean,
+  wadeDepthFrac: number,
+  events?: OnFootStepEvents | null
+): number {
+  const h = Number.isFinite(dt) && dt > 0 ? Math.min(dt, MAX_DT_SEC) : 0;
+  if (h <= 0 || !Number.isFinite(horizSpeed) || horizSpeed <= 0.35) return 0;
+
+  const prof = computeGravityLocomotionProfile(surfaceGravity, _scratchProfile);
+  const strideLen = BASE_STRIDE_LENGTH_M * prof.strideLengthScale * (aux.crouching ? 0.68 : 1.0);
+  const speedRatio = horizSpeed / Math.max(0.25, strideLen);
+  const dPhase = speedRatio * prof.strideCadenceScale * Math.PI * h;
+  const prevStepIdx = Math.floor(state.walkPhase / Math.PI);
+  const nextPhase = state.walkPhase + dPhase;
+  const nextStepIdx = Math.floor(nextPhase / Math.PI);
+  let splash = 0;
+  if (nextStepIdx > prevStepIdx) {
+    const steps = nextStepIdx - prevStepIdx;
+    aux.lastFootSide = aux.lastFootSide === 1 ? -1 : 1;
+    if (events) {
+      events.footstepThisTick = true;
+      events.footstepSide = aux.lastFootSide;
+    }
+    if (inWadeBand) {
+      state.wetBootSteps = WET_BOOT_MAX_STEPS;
+      splash = clamp(0.28 + wadeDepthFrac * 0.55, 0.25, 0.9);
+    } else if (state.wetBootSteps > 0) {
+      state.wetBootSteps = Math.max(0, state.wetBootSteps - steps);
+      if (events) events.wetBootPrintThisTick = true;
+    }
+  }
+  state.walkPhase = nextPhase % TWO_PI;
+  return splash;
+}
+
+function wrapUnit01(v: number): number {
+  const r = v % 1;
+  return r < 0 ? r + 1 : r;
+}
+
+function computeStanceLockWeight(u: number, dutyFactor: number): number {
+  if (dutyFactor >= 1) return 1;
+  if (dutyFactor <= 0) return 0;
+  const edge = Math.min(0.06, dutyFactor * 0.25, (1 - dutyFactor) * 0.25);
+  if (u < dutyFactor - edge) return 1;
+  if (u < dutyFactor) {
+    const t = (dutyFactor - u) / Math.max(1e-4, edge);
+    return t * t * (3 - 2 * t);
+  }
+  if (u > 1 - edge) {
+    const t = (u - (1 - edge)) / Math.max(1e-4, edge);
+    return t * t * (3 - 2 * t);
+  }
+  return 0;
+}
+
+function resolveGaitDutyFactor(pose: Pilot3DPoseKind, speed: number): number {
+  switch (pose) {
+    case 'standing_idle':
+      return 1.0;
+    case 'crouching':
+      return 0.68;
+    case 'wading':
+      return 0.64;
+    case 'walking':
+    case 'turn_pivot':
+      return 0.62;
+    case 'jogging':
+      return 0.39;
+    case 'sprinting':
+      return 0.26;
+    default:
+      if (speed < 0.25) return 1.0;
+      if (speed < 3.2) return 0.62;
+      if (speed < 6.2) return 0.39;
+      return 0.26;
+  }
+}
+
+/**
+ * Populate world-space stance foot targets (`footContactL/R`) and lock weights (`footLockL/R`)
+ * from `walkPhase` + `dutyFactor` in place (zero-GC). Uses the local surface tangent plane
+ * from `groundHeight` and `lastSurfaceNormal`; callers with exact deck/terrain height queries
+ * may refine `footContactL.y` and `footContactR.y` immediately afterward.
+ */
+export function updateOnFootContactTargets(
+  state: OnFootState,
+  aux: OnFootLocomotionAux
+): void {
+  const sinY = Math.sin(state.yaw);
+  const cosY = Math.cos(state.yaw);
+  const fwdX = -sinY;
+  const fwdZ = -cosY;
+  const rightX = cosY;
+  const rightZ = -sinY;
+  const halfStance = 0.11;
+
+  const canPinFeet =
+    state.grounded &&
+    !state.swimming &&
+    !state.hydroSkipping &&
+    !aux.sliding &&
+    state.parkourVerb !== 'skill_roll' &&
+    state.parkourVerb !== 'stumble';
+
+  const baseLx = state.pos.x - rightX * halfStance;
+  const baseLz = state.pos.z - rightZ * halfStance;
+  const baseRx = state.pos.x + rightX * halfStance;
+  const baseRz = state.pos.z + rightZ * halfStance;
+
+  if (!canPinFeet) {
+    state.footLockL = 0;
+    state.footLockR = 0;
+    state.footContactL.x = baseLx;
+    state.footContactL.y = state.pos.y;
+    state.footContactL.z = baseLz;
+    state.footContactR.x = baseRx;
+    state.footContactR.y = state.pos.y;
+    state.footContactR.z = baseRz;
+    return;
+  }
+
+  const speed = Math.hypot(state.vel.x, state.vel.z);
+  const duty = resolveGaitDutyFactor(aux.poseKind, speed);
+  const phase = Number.isFinite(state.walkPhase) ? state.walkPhase : 0;
+  const uL = wrapUnit01(phase / TWO_PI);
+  const uR = wrapUnit01((phase + Math.PI) / TWO_PI);
+  const lockL = computeStanceLockWeight(uL, duty);
+  const lockR = computeStanceLockWeight(uR, duty);
+
+  let foreL = 0;
+  let foreR = 0;
+  let dirX = fwdX;
+  let dirZ = fwdZ;
+  if (speed >= 0.25 && duty < 1) {
+    dirX = state.vel.x / speed;
+    dirZ = state.vel.z / speed;
+    const halfSpan = clamp(speed * 0.085, 0.08, 0.34);
+    const invDuty = 1 / Math.max(0.15, duty);
+    foreL = uL <= duty ? lerp(halfSpan, -halfSpan, uL * invDuty) : lerp(-halfSpan, halfSpan, (uL - duty) / Math.max(0.15, 1 - duty));
+    foreR = uR <= duty ? lerp(halfSpan, -halfSpan, uR * invDuty) : lerp(-halfSpan, halfSpan, (uR - duty) / Math.max(0.15, 1 - duty));
+  }
+
+  const lx = baseLx + dirX * foreL;
+  const lz = baseLz + dirZ * foreL;
+  const rx = baseRx + dirX * foreR;
+  const rz = baseRz + dirZ * foreR;
+
+  const nx = Number.isFinite(state.lastSurfaceNormal.x) ? state.lastSurfaceNormal.x : 0;
+  const ny = Number.isFinite(state.lastSurfaceNormal.y) && state.lastSurfaceNormal.y > 0.25 ? state.lastSurfaceNormal.y : 1;
+  const nz = Number.isFinite(state.lastSurfaceNormal.z) ? state.lastSurfaceNormal.z : 0;
+  const baseGroundY = Number.isFinite(state.groundHeight) ? state.groundHeight : state.pos.y;
+
+  state.footContactL.x = lx;
+  state.footContactL.y = baseGroundY - (nx * (lx - state.pos.x) + nz * (lz - state.pos.z)) / ny;
+  state.footContactL.z = lz;
+  state.footContactR.x = rx;
+  state.footContactR.y = baseGroundY - (nx * (rx - state.pos.x) + nz * (rz - state.pos.z)) / ny;
+  state.footContactR.z = rz;
+  state.footLockL = lockL;
+  state.footLockR = lockR;
 }

@@ -10,6 +10,7 @@ import {
   DEFAULT_LAB_THRESHOLDS,
   DEFAULT_NEAR_PLANE_M,
   LAB_REGIME_IDS,
+  auditGlslMacroBalance,
   evaluateFirstPersonEyeClearance,
   runLocomotionLabReport,
   serializeLocomotionLabReport,
@@ -48,6 +49,8 @@ describe('Animation & Locomotion Lab', () => {
       expect(r.maxBoneLengthErrorM).toBeLessThanOrEqual(0.001);
       if (r.id === 'walk') expect(r.travelSpeedMs).toBeGreaterThan(1.3);
       if (r.id === 'sprint') expect(r.travelSpeedMs).toBeGreaterThan(5.5);
+      if (r.id === 'slide') expect(r.travelSpeedMs).toBeGreaterThanOrEqual(7.5);
+      if (r.id === 'skill_roll') expect(r.maxJointAngularVelRadS).toBeLessThanOrEqual(21.5);
       if (r.checks.footSlide.limit > 0 && (r.id === 'walk' || r.id === 'jog' || r.id === 'sprint' || r.id === 'crouch' || r.id === 'wade' || r.id === 'turn_pivot' || r.id === 'wall_run_l' || r.id === 'wall_run_r' || r.id === 'wall_climb')) {
         expect(r.maxFootSlideM).toBeLessThan(0.015);
         expect(r.maxSkateSpeedMs).toBeLessThan(0.35);
@@ -66,7 +69,7 @@ describe('Animation & Locomotion Lab', () => {
     expect(report.aggregates.maxSkateSpeedMs).toBeLessThan(0.35);
     expect(report.aggregates.maxGroundedSoleGapM).toBeLessThanOrEqual(0.04);
     expect(report.aggregates.maxBoneLengthErrorM).toBeLessThanOrEqual(0.001);
-    expect(report.aggregates.maxJointAngularVelRadS).toBeLessThanOrEqual(24.0);
+    expect(report.aggregates.maxJointAngularVelRadS).toBeLessThanOrEqual(22.0);
     expect(report.aggregates.totalRomViolations).toBe(0);
 
     // Secondary physics under 35 m/s gust + 12 m/s drop impulse
@@ -120,16 +123,18 @@ describe('Animation & Locomotion Lab', () => {
     expect(parsed.eyeClearance.poses).toHaveLength(4);
   });
 
-  it('passes across Pelagia (0.57g), Aurelia (1.0g), and Sahara (1.28g) gravity tiers', () => {
+  it('passes across Pelagia (0.57g), Aurelia (1.0g), and Sahara (1.28g) gravity tiers for all 14 regimes', () => {
     for (const g of [5.6, 9.81, 12.6]) {
       const report = runLocomotionLabReport({
         gravityMs2: g,
-        regimes: ['walk', 'jog', 'sprint', 'crouch', 'wade'],
       });
       if (!report.passed) {
         console.error(`Gravity ${g} failures:`, JSON.stringify(report.failures, null, 2));
       }
+      expect(report.regimes).toHaveLength(14);
       expect(report.passed).toBe(true);
+      expect(report.score).toBe(100);
+      expect(report.aggregates.maxJointAngularVelRadS).toBeLessThanOrEqual(22.0);
     }
   });
 
@@ -377,11 +382,14 @@ describe('Animation & Locomotion Lab', () => {
       expect(headShadowProxy.visible).toBe(true);
       expect(headShadowProxy.castShadow).toBe(true);
 
-      // 5. Real 3D visible-mesh clearance > 0.17 m at nearPlane = 0.13 across all 4 poses
+      // 5. Real 3D visible-mesh clearance > 0.17 m at nearPlane = 0.13 across all 4 poses at 0° and -82°
+      //    using the shared zero-GC Pilot3DModel.getFirstPersonEyeWorldPos(out, pitchRad) helper.
       const spine = model.group.getObjectByName('pilot3d_spine')!;
       const headWorld = new THREE.Vector3();
       const spineQuat = new THREE.Quaternion();
+      const eyePos = new THREE.Vector3();
       const vTmp = new THREE.Vector3();
+      const eyeOff = new THREE.Vector3();
       for (const pose of ['standing_idle', 'crouching', 'sliding', 'skill_roll'] as const) {
         for (let i = 0; i < 60; i++) {
           simTime += dt;
@@ -398,29 +406,53 @@ describe('Animation & Locomotion Lab', () => {
         model.group.updateMatrixWorld(true);
         model.headPivot.getWorldPosition(headWorld);
         spine.getWorldQuaternion(spineQuat);
-        const eyeOff = new THREE.Vector3(
-          DEFAULT_EYE_LOCAL_OFFSET.x,
-          DEFAULT_EYE_LOCAL_OFFSET.y,
-          DEFAULT_EYE_LOCAL_OFFSET.z - DEFAULT_EYE_PITCH_FORWARD_SHIFT_M
-        ).applyQuaternion(spineQuat);
-        const eyePos = headWorld.clone().add(eyeOff);
-        let minDist = Infinity;
-        model.group.traverse((obj) => {
-          if (!(obj instanceof THREE.Mesh) || obj.name === 'pilot3d_head_shadow_proxy') return;
-          let p: THREE.Object3D | null = obj;
-          while (p) {
-            if (!p.visible) return;
-            p = p.parent;
-          }
-          const pa = obj.geometry.getAttribute('position') as THREE.BufferAttribute;
-          for (let k = 0; k < pa.count; k++) {
-            vTmp.fromBufferAttribute(pa, k).applyMatrix4(obj.matrixWorld);
-            const d = vTmp.distanceTo(eyePos);
-            if (d < minDist) minDist = d;
-          }
-        });
-        expect(minDist, `1P visible mesh clearance for ${pose}`).toBeGreaterThan(0.17);
+
+        for (const pitchDeg of [0, -82]) {
+          const pitchRad = (pitchDeg * Math.PI) / 180;
+          const down = pitchRad < 0 ? Math.sin(-pitchRad) : 0;
+          const ret = model.getFirstPersonEyeWorldPos(eyePos, pitchRad);
+          expect(ret).toBe(eyePos); // zero-GC: mutates and returns `out`
+          eyeOff
+            .set(
+              DEFAULT_EYE_LOCAL_OFFSET.x,
+              DEFAULT_EYE_LOCAL_OFFSET.y - down * 0.014,
+              DEFAULT_EYE_LOCAL_OFFSET.z - down * DEFAULT_EYE_PITCH_FORWARD_SHIFT_M
+            )
+            .applyQuaternion(spineQuat);
+          const expectedEye = headWorld.clone().add(eyeOff);
+          expect(eyePos.distanceTo(expectedEye)).toBeLessThan(1e-5);
+
+          let minDist = Infinity;
+          model.group.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh) || obj.name === 'pilot3d_head_shadow_proxy') return;
+            let p: THREE.Object3D | null = obj;
+            while (p) {
+              if (!p.visible) return;
+              p = p.parent;
+            }
+            const pa = obj.geometry.getAttribute('position') as THREE.BufferAttribute;
+            for (let k = 0; k < pa.count; k++) {
+              vTmp.fromBufferAttribute(pa, k).applyMatrix4(obj.matrixWorld);
+              const d = vTmp.distanceTo(eyePos);
+              if (d < minDist) minDist = d;
+            }
+          });
+          expect(minDist, `1P visible mesh clearance for ${pose} at ${pitchDeg}°`).toBeGreaterThan(0.17);
+        }
       }
+
+      // 6. Independent index finger pivots curl separately on scanner/trigger poses with drawables <= 36
+      expect(model.getDrawableStats().totalDrawables).toBeLessThanOrEqual(36);
+      model.setLocomotionContext({ activeTool: 'scanner', scanPulse: 0.25 });
+      for (let i = 0; i < 30; i++) model.update('scanning', baseParams, dt, (simTime += dt));
+      const indexR = model.group.getObjectByName('pilot3d_index_r')!;
+      const fingersR = model.group.getObjectByName('pilot3d_fingers_r')!;
+      const indexL = model.group.getObjectByName('pilot3d_index_l')!;
+      const fingersL = model.group.getObjectByName('pilot3d_fingers_l')!;
+      expect(indexR).toBeTruthy();
+      expect(indexL).toBeTruthy();
+      expect(Math.abs(indexR.rotation.x - fingersR.rotation.x)).toBeGreaterThan(0.1);
+      expect(Math.abs(indexL.rotation.x - fingersL.rotation.x)).toBeGreaterThan(0.05);
 
       const labClearance = evaluateFirstPersonEyeClearance(
         DEFAULT_NEAR_PLANE_M,
@@ -434,6 +466,54 @@ describe('Animation & Locomotion Lab', () => {
       );
       expect(labClearance.passed).toBe(true);
       expect(labClearance.minClearanceM).toBeGreaterThan(0.17);
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it('guards every onBeforeCompile hook on createPilot3DModel() against defined(NUM_*_LIGHTS) and unbalanced #if/#endif', () => {
+    // Sanity check detector rejects both failure modes
+    expect(auditGlslMacroBalance('#if defined(NUM_DIR_LIGHTS) && NUM_DIR_LIGHTS > 0\n#endif').valid).toBe(false);
+    expect(auditGlslMacroBalance('#if defined(NUM_HEMI_LIGHTS)\n#endif').valid).toBe(false);
+    expect(auditGlslMacroBalance('#if NUM_DIR_LIGHTS > 0\nvec3 a;').valid).toBe(false);
+    expect(auditGlslMacroBalance('#endif\n#if NUM_DIR_LIGHTS > 0\n#endif').valid).toBe(false);
+    expect(auditGlslMacroBalance('#if NUM_DIR_LIGHTS > 0\n#else\n#endif').valid).toBe(true);
+
+    const model = createPilot3DModel();
+    try {
+      const seenMats = new Set<THREE.Material>();
+      let inspectedHooks = 0;
+      let fresnelInjected = 0;
+      model.group.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (!mat || seenMats.has(mat)) continue;
+          seenMats.add(mat);
+          if (mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) {
+            inspectedHooks++;
+            const srcCheck = auditGlslMacroBalance(mat.onBeforeCompile.toString());
+            expect(srcCheck.hasDefinedNumLights, `${mat.name || mat.type} hook source has defined(NUM_*_LIGHTS)`).toBe(false);
+
+            const mockShader = {
+              uniforms: {},
+              vertexShader: '#include <common>',
+              fragmentShader: '#include <common>\n#include <emissivemap_fragment>',
+            } as unknown as THREE.WebGLProgramParametersWithUniforms;
+            mat.onBeforeCompile(mockShader, {} as THREE.WebGLRenderer);
+
+            const vAudit = auditGlslMacroBalance(mockShader.vertexShader);
+            const fAudit = auditGlslMacroBalance(mockShader.fragmentShader);
+            expect(vAudit.valid, `${mat.name || mat.type} vertexShader GLSL macro audit`).toBe(true);
+            expect(fAudit.valid, `${mat.name || mat.type} fragmentShader GLSL macro audit`).toBe(true);
+            if (mockShader.fragmentShader.includes('evalSuitVisorFresnelRim')) {
+              fresnelInjected++;
+            }
+          }
+        }
+      });
+      expect(inspectedHooks).toBeGreaterThanOrEqual(2);
+      expect(fresnelInjected).toBeGreaterThanOrEqual(2);
     } finally {
       model.dispose();
     }

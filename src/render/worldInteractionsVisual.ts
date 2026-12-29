@@ -29,12 +29,108 @@ import type {
   WorldInteractable,
   WorldInteractableRegistry,
 } from '../sim/worldInteractions';
-import { enableReflectionLayer } from './planarReflection';
+import { AERIAL_FOG_GLSL, DEFAULT_AERIAL_FOG_ONSET_DIST, DEFAULT_AERIAL_FOG_MAX_OPACITY, DEFAULT_AERIAL_FOG_SCALE_HEIGHT } from './atmosphericFog';
+import {
+  createPlanarClipUniforms,
+  enableReflectionLayer,
+  registerPlanarClipTarget,
+  type PlanarClipUniforms,
+} from './planarReflection';
 
 export const WORLD_INTERACTIONS_MAX_DRAWABLES = 6;
 export const WORLD_INTERACTIONS_MAX_EMISSIVE = 0.65;
+export const WORLD_INTERACTIONS_SOLID_CACHE_KEY = 'wi-solid-pbr-fog-v1';
+export const WORLD_INTERACTIONS_KINETIC_CACHE_KEY = 'wi-kinetics-pbr-fog-v1';
 
 const SKIRT_DEPTH_M = 1.4;
+const ORDINARY_STROBE_MAX_DIST_M = 42;
+const MAJOR_STROBE_FADE_START_M = 65;
+const MAJOR_STROBE_MAX_DIST_M = 135;
+
+export interface WorldInteractionsAtmosphere {
+  sunDir: readonly [number, number, number];
+  sunColor: number;
+  hazeColor: number;
+  skyHorizon: number;
+  hazeDensity: number;
+  valleyBaseY: number;
+  dustFactor: number;
+}
+
+const WORLD_ATMOSPHERE_DEFAULTS: Readonly<Record<FlightWorld, WorldInteractionsAtmosphere>> = {
+  calibration: {
+    sunDir: [0.58, 0.56, 0.59],
+    sunColor: 0xffe4bc,
+    hazeColor: 0x9ab8cf,
+    skyHorizon: 0xc2d4e2,
+    hazeDensity: 0.00022,
+    valleyBaseY: 12,
+    dustFactor: 0.08,
+  },
+  twin_mirrors: {
+    sunDir: [0.62, 0.48, 0.62],
+    sunColor: 0xffd39c,
+    hazeColor: 0xcab89d,
+    skyHorizon: 0xe3cfb2,
+    hazeDensity: 0.00028,
+    valleyBaseY: 14,
+    dustFactor: 0.48,
+  },
+  roche_slingshot: {
+    sunDir: [0.48, 0.62, -0.62],
+    sunColor: 0xf4dfbd,
+    hazeColor: 0x8ea6bc,
+    skyHorizon: 0xb6c7d6,
+    hazeDensity: 0.00018,
+    valleyBaseY: 20,
+    dustFactor: 0.14,
+  },
+  grand_harmonic: {
+    sunDir: [0.52, 0.68, 0.52],
+    sunColor: 0xffe7c2,
+    hazeColor: 0x7cb0c4,
+    skyHorizon: 0xaad2df,
+    hazeDensity: 0.00020,
+    valleyBaseY: 42,
+    dustFactor: 0.06,
+  },
+  velvet_shear: {
+    sunDir: [-0.55, 0.44, 0.71],
+    sunColor: 0xffc69e,
+    hazeColor: 0x748ca0,
+    skyHorizon: 0x9eb2c4,
+    hazeDensity: 0.00024,
+    valleyBaseY: 26,
+    dustFactor: 0.22,
+  },
+  vulcan_caldera: {
+    sunDir: [0.46, 0.42, -0.78],
+    sunColor: 0xffb37c,
+    hazeColor: 0x5c473e,
+    skyHorizon: 0x8c634f,
+    hazeDensity: 0.00034,
+    valleyBaseY: 16,
+    dustFactor: 0.42,
+  },
+  borealis_fjord: {
+    sunDir: [0.36, 0.34, 0.87],
+    sunColor: 0xd9ecff,
+    hazeColor: 0x6f8fa8,
+    skyHorizon: 0x93b4cc,
+    hazeDensity: 0.00024,
+    valleyBaseY: 20,
+    dustFactor: 0.05,
+  },
+  free_flight: {
+    sunDir: [0.55, 0.55, 0.63],
+    sunColor: 0xffdfba,
+    hazeColor: 0x93b0c4,
+    skyHorizon: 0xbad0de,
+    hazeDensity: 0.00021,
+    valleyBaseY: 24,
+    dustFactor: 0.12,
+  },
+};
 
 export interface WorldInteractionsVisualOptions {
   /** Whether primary solid structures cast shadows (default true). */
@@ -47,6 +143,10 @@ export interface WorldInteractionsVisualOptions {
   maxEmissive?: number;
   /** Optional root group name (default `world_interactions_${registry.worldId}`). */
   name?: string;
+  /** Optional initial water plane Y for planar reflection clipping. */
+  waterLevel?: number;
+  /** Optional overrides for shared aerial fog uniforms. */
+  atmosphere?: Partial<WorldInteractionsAtmosphere>;
   /** Optional shared disposables array; disposal remains idempotent. */
   disposables?: Array<{ dispose(): void }>;
 }
@@ -87,12 +187,15 @@ export const INTERACTABLE_EMISSIVE_VERT = /* glsl */ `
 
   varying vec3 vTint;
   varying vec4 vCueState;
+  varying vec3 vWorldPos;
   varying float vDistToCam;
 
   void main() {
     vTint = color;
     vCueState = aCueState;
-    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vec4 mvPos = viewMatrix * wp;
     vDistToCam = length(mvPos.xyz);
     gl_Position = projectionMatrix * mvPos;
   }
@@ -101,26 +204,57 @@ export const INTERACTABLE_EMISSIVE_VERT = /* glsl */ `
 export const INTERACTABLE_EMISSIVE_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
+  uniform float uIsPlanarPass;
+  uniform float uWaterClipY;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uHazeColor;
+  uniform vec3 uSkyHorizon;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
+  uniform float uDustFactor;
 
   varying vec3 vTint;
   varying vec4 vCueState;
+  varying vec3 vWorldPos;
   varying float vDistToCam;
 
+  ${AERIAL_FOG_GLSL}
+
   void main() {
+    if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
+
     float progress = clamp(vCueState.x, 0.0, 1.0);
     float doneFlag = clamp(vCueState.y, 0.0, 1.0);
     float focusFlag = clamp(vCueState.z, 0.0, 1.0);
     float phaseOffset = vCueState.w;
 
     float pulse = 0.72 + 0.28 * sin(uTime * 2.6 + phaseOffset * 6.28318);
-    float activeLift = mix(0.55, 0.96, max(progress, focusFlag));
+    float lift = mix(0.55, 0.96, max(progress, focusFlag));
     float doneScale = mix(1.0, 0.42, doneFlag);
     float farFade = 1.0 - smoothstep(260.0, 680.0, vDistToCam);
 
     vec3 doneTint = mix(vTint, vec3(0.45, 0.95, 0.72), doneFlag * 0.65);
-    float gain = min(uMaxEmissive, pulse * activeLift * doneScale * uMaxEmissive);
-    vec3 outCol = doneTint * mix(0.32, 1.0, farFade) * (0.35 + gain);
-    gl_FragColor = vec4(min(outCol, vec3(uMaxEmissive)), 1.0);
+    float gain = min(uMaxEmissive, pulse * lift * doneScale * uMaxEmissive);
+    vec3 outCol = min(doneTint * mix(0.32, 1.0, farFade) * (0.35 + gain), vec3(uMaxEmissive));
+
+    vec3 fogged = evalAerialVolumetricFog(
+      outCol,
+      cameraPosition,
+      vWorldPos,
+      uSunDir,
+      uSunColor,
+      uHazeColor,
+      uSkyHorizon,
+      uHazeDensity,
+      uValleyBaseY,
+      ${DEFAULT_AERIAL_FOG_SCALE_HEIGHT.toFixed(1)},
+      ${DEFAULT_AERIAL_FOG_ONSET_DIST.toFixed(1)},
+      0.85,
+      uDustFactor,
+      ${DEFAULT_AERIAL_FOG_MAX_OPACITY.toFixed(2)}
+    );
+    gl_FragColor = vec4(fogged, 1.0);
   }
 `;
 
@@ -132,6 +266,7 @@ export const GRAPPLE_CUE_VERT = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vCueColor;
   varying vec4 vCueMeta;
+  varying vec3 vWorldPos;
 
   void main() {
     vUv = uv;
@@ -140,6 +275,7 @@ export const GRAPPLE_CUE_VERT = /* glsl */ `
     vCueMeta = vec4(cuePower, 0.0, 0.0, 0.0);
 
     vec4 centerWorld = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+    vWorldPos = centerWorld.xyz;
     vec4 centerView = viewMatrix * centerWorld;
     float dist = max(1.0, length(centerView.xyz));
     float sizeScale = clamp(0.85 + dist * 0.018, 0.85, 2.2) * (1.0 + 0.08 * sin(uTime * 3.8));
@@ -151,12 +287,21 @@ export const GRAPPLE_CUE_VERT = /* glsl */ `
 export const GRAPPLE_CUE_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
+  uniform float uIsPlanarPass;
+  uniform float uWaterClipY;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
 
   varying vec2 vUv;
   varying vec3 vCueColor;
   varying vec4 vCueMeta;
+  varying vec3 vWorldPos;
+
+  ${AERIAL_FOG_GLSL}
 
   void main() {
+    if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
+
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
     float dia = abs(p.x) + abs(p.y);
@@ -172,9 +317,21 @@ export const GRAPPLE_CUE_FRAG = /* glsl */ `
     float shape = clamp(ring * brackets + diamond * (0.45 + focus * 0.55) + dotCore * 0.65, 0.0, 1.0);
     if (shape < 0.04) discard;
 
-    float alpha = shape * mix(0.26, 0.78, focus);
+    float optDepth = evalAerialOpticalDepth(
+      cameraPosition.y,
+      vWorldPos.y,
+      length(vWorldPos - cameraPosition),
+      ${DEFAULT_AERIAL_FOG_ONSET_DIST.toFixed(1)},
+      uHazeDensity,
+      uValleyBaseY,
+      ${DEFAULT_AERIAL_FOG_SCALE_HEIGHT.toFixed(1)}
+    );
+    float fogTrans = clamp(exp(-optDepth), 0.0, 1.0);
+
+    float alpha = shape * mix(0.26, 0.78, focus) * fogTrans;
+    if (alpha < 0.01) discard;
     float emissiveCap = min(uMaxEmissive, mix(0.32, uMaxEmissive, focus));
-    gl_FragColor = vec4(vCueColor * emissiveCap * 1.15, alpha);
+    gl_FragColor = vec4(vCueColor * emissiveCap * 1.15 * fogTrans, alpha);
   }
 `;
 
@@ -184,12 +341,19 @@ export const BEACON_HALO_VERT = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vBeaconCol;
   varying float vBeaconStrength;
+  varying vec3 vWorldPos;
+  varying vec3 vViewNormal;
+  varying vec3 vViewDir;
 
   void main() {
     vUv = uv;
     vBeaconCol = aInstanceBeacon.rgb;
     vBeaconStrength = aInstanceBeacon.a;
-    vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vec4 mvPos = viewMatrix * wp;
+    vViewNormal = normalize(normalMatrix * mat3(instanceMatrix) * normal + vec3(0.0, 1e-6, 0.0));
+    vViewDir = normalize(-mvPos.xyz + vec3(0.0, 0.0, 1e-6));
     gl_Position = projectionMatrix * mvPos;
   }
 `;
@@ -197,18 +361,48 @@ export const BEACON_HALO_VERT = /* glsl */ `
 export const BEACON_HALO_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
+  uniform float uIsPlanarPass;
+  uniform float uWaterClipY;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
 
   varying vec2 vUv;
   varying vec3 vBeaconCol;
   varying float vBeaconStrength;
+  varying vec3 vWorldPos;
+  varying vec3 vViewNormal;
+  varying vec3 vViewDir;
+
+  ${AERIAL_FOG_GLSL}
 
   void main() {
-    float vFade = smoothstep(0.0, 0.18, vUv.y) * (1.0 - smoothstep(0.42, 1.0, vUv.y));
-    float shimmer = 0.78 + 0.22 * sin(vUv.y * 14.0 - uTime * 2.4 + vUv.x * 6.28318);
-    float alpha = vFade * shimmer * clamp(vBeaconStrength, 0.0, 1.0) * 0.28;
+    if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
+
+    float strength = clamp(vBeaconStrength, 0.0, 1.0);
+    if (strength <= 0.01) discard;
+
+    float ndotv = clamp(abs(dot(normalize(vViewNormal + vec3(0.0, 1e-6, 0.0)), normalize(vViewDir + vec3(0.0, 0.0, 1e-6)))), 0.0, 1.0);
+    float edgeRoll = pow(ndotv, 1.45);
+    float vFade = smoothstep(0.0, 0.28, vUv.y) * (1.0 - smoothstep(0.55, 1.0, vUv.y));
+    float phase = vWorldPos.x * 0.13 + vWorldPos.z * 0.17;
+    float pulseWave = 0.5 + 0.5 * sin(uTime * 3.1 + phase);
+    float strobe = 0.28 + 0.72 * pulseWave * pulseWave * pulseWave * pulseWave;
+
+    float optDepth = evalAerialOpticalDepth(
+      cameraPosition.y,
+      vWorldPos.y,
+      length(vWorldPos - cameraPosition),
+      ${DEFAULT_AERIAL_FOG_ONSET_DIST.toFixed(1)},
+      uHazeDensity,
+      uValleyBaseY,
+      ${DEFAULT_AERIAL_FOG_SCALE_HEIGHT.toFixed(1)}
+    );
+    float fogTrans = clamp(exp(-optDepth), 0.0, 1.0);
+
+    float alpha = vFade * edgeRoll * strobe * strength * 0.34 * fogTrans;
     if (alpha < 0.01) discard;
-    float lum = min(uMaxEmissive, 0.58 * clamp(vBeaconStrength, 0.0, 1.0));
-    gl_FragColor = vec4(vBeaconCol * lum, alpha);
+    float lum = min(uMaxEmissive, 0.56 * strength * (0.65 + 0.35 * strobe));
+    gl_FragColor = vec4(vBeaconCol * lum * fogTrans, alpha);
   }
 `;
 
@@ -244,11 +438,22 @@ export const THIN_ICE_VERT = /* glsl */ `
 export const THIN_ICE_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
+  uniform float uIsPlanarPass;
+  uniform float uWaterClipY;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uHazeColor;
+  uniform vec3 uSkyHorizon;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
+  uniform float uDustFactor;
 
   varying vec2 vLocalXZ;
   varying vec3 vTint;
   varying vec4 vIceMeta;
   varying vec3 vWorldPos;
+
+  ${AERIAL_FOG_GLSL}
 
   vec2 hash22(vec2 p) {
     vec2 q = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
@@ -278,6 +483,8 @@ export const THIN_ICE_FRAG = /* glsl */ `
   }
 
   void main() {
+    if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
+
     float rNorm = length(vLocalXZ);
     float loadVal = clamp(vIceMeta.x, 0.0, 1.0);
     float stateCode = vIceMeta.y;
@@ -321,10 +528,42 @@ export const THIN_ICE_FRAG = /* glsl */ `
     float shardRim = ruptMask * smoothstep(0.58, 0.66, cavityR) * (1.0 - smoothstep(0.70, 0.80, cavityR));
     iceCol += vec3(0.72, 0.90, 0.98) * shardRim * min(uMaxEmissive, 0.52);
 
+    vec3 foggedIce = evalAerialVolumetricFog(
+      min(iceCol, vec3(0.95)),
+      cameraPosition,
+      vWorldPos,
+      uSunDir,
+      uSunColor,
+      uHazeColor,
+      uSkyHorizon,
+      uHazeDensity,
+      uValleyBaseY,
+      ${DEFAULT_AERIAL_FOG_SCALE_HEIGHT.toFixed(1)},
+      ${DEFAULT_AERIAL_FOG_ONSET_DIST.toFixed(1)},
+      0.85,
+      uDustFactor,
+      ${DEFAULT_AERIAL_FOG_MAX_OPACITY.toFixed(2)}
+    );
+
     float opacity = discAlpha * mix(0.74, 0.92, clamp(0.3 + crackTotal * 0.5 + ruptMask * 0.4, 0.0, 1.0));
-    gl_FragColor = vec4(min(iceCol, vec3(0.95)), opacity);
+    gl_FragColor = vec4(foggedIce, opacity);
   }
 `;
+
+// ---------------------------------------------------------------------------
+// Per-part PBR material tuples: [roughness, metalness, grainFlag/roleId, 0]
+// ---------------------------------------------------------------------------
+
+type MatTuple = readonly [number, number, number, number];
+const MAT_STONE: MatTuple = [0.92, 0.03, 1.0, 0.0];
+const MAT_WOOD: MatTuple = [0.86, 0.02, 0.85, 0.0];
+const MAT_CANVAS: MatTuple = [0.88, 0.0, 0.45, 0.0];
+const MAT_FLORA: MatTuple = [0.78, 0.0, 0.6, 0.0];
+const MAT_ICE: MatTuple = [0.22, 0.05, 0.2, 0.0];
+const MAT_PAINTED_METAL: MatTuple = [0.46, 0.42, 0.15, 0.0];
+const MAT_BRUSHED_METAL: MatTuple = [0.30, 0.86, 0.0, 0.0];
+const MAT_BRASS_BRONZE: MatTuple = [0.32, 0.88, 0.0, 0.0];
+const MAT_SOLAR_GLASS: MatTuple = [0.16, 0.28, 0.0, 0.0];
 
 // ---------------------------------------------------------------------------
 // Geometry Building Helpers (pure build-time allocations only)
@@ -488,122 +727,122 @@ function buildPropGeometry(
 
   switch (item.kind) {
     case 'crampon_anchor': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.22, anchorRelY + baseDrop, 6), 0x454f58, x, y + (anchorRelY - baseDrop) * 0.5, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.68, 0.92, baseDrop + 0.35, 6), 0x3a434c, x, y - baseDrop * 0.5 + 0.17, z);
-      addPart(solidParts, new THREE.TorusGeometry(0.42, 0.08, 6, 12), 0xb8c2cc, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.22, anchorRelY + baseDrop, 6), 0x4b555f, x, y + (anchorRelY - baseDrop) * 0.5, z, 0, 0, 0, 0.68, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.CylinderGeometry(0.68, 0.92, baseDrop + 0.35, 6), 0x474c52, x, y - baseDrop * 0.5 + 0.17, z, 0, 0, 0, 0.65, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.TorusGeometry(0.42, 0.08, 6, 12), 0xb8c2cc, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0, 0.78, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.TorusGeometry(0.48, 0.05, 5, 12), item.colorHex, x, y + anchorRelY - 0.35, z, Math.PI * 0.5, 0, 0);
       break;
     }
 
     case 'ice_core_beacon': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.55, 0.95, baseDrop + 0.4, 8), 0x495461, x, y - baseDrop * 0.5 + 0.2, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.16, 0.24, 2.35, 8), 0xc9d3dc, x, y + 1.15, z);
-      addPart(solidParts, new THREE.BoxGeometry(0.85, 0.07, 0.42), 0x26466d, x + 0.52, y + 1.45, z, 0.35, 0, -0.25);
-      addPart(solidParts, new THREE.OctahedronGeometry(0.32, 0), 0x2b3640, x, y + anchorRelY + 0.28, z);
+      addPart(solidParts, new THREE.CylinderGeometry(0.55, 0.95, baseDrop + 0.4, 8), 0x4c5259, x, y - baseDrop * 0.5 + 0.2, z, 0, 0, 0, 0.66, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.16, 0.24, 2.35, 8), 0xc9d3dc, x, y + 1.15, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(0.85, 0.07, 0.42), 0x1d3b5f, x + 0.52, y + 1.45, z, 0.35, 0, -0.25, 0.85, 1.0, MAT_SOLAR_GLASS);
+      addPart(solidParts, new THREE.OctahedronGeometry(0.32, 0), 0x2b3640, x, y + anchorRelY + 0.28, z, 0, 0, 0, 0.75, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.TorusGeometry(0.36, 0.055, 5, 14), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
       pushEmissive(new THREE.SphereGeometry(0.16, 8, 6), item.colorHex, x, y + anchorRelY + 0.28, z);
-      kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 1.0, colorHex: item.colorHex });
+      kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 0.92, colorHex: item.colorHex });
       break;
     }
 
     case 'alpine_windsock': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.42, 0.68, baseDrop + 0.3, 8), 0x485058, x, y - baseDrop * 0.5 + 0.15, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.08, 0.13, anchorRelY + 0.25, 8), 0xdbe2e8, x, y + (anchorRelY + 0.25) * 0.5, z);
-      addPart(solidParts, new THREE.TorusGeometry(0.24, 0.045, 5, 10), 0x6c757d, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(0.42, 0.68, baseDrop + 0.3, 8), 0x4f555b, x, y - baseDrop * 0.5 + 0.15, z, 0, 0, 0, 0.65, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.08, 0.13, anchorRelY + 0.25, 8), 0xdbe2e8, x, y + (anchorRelY + 0.25) * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.TorusGeometry(0.24, 0.045, 5, 10), 0x6c757d, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0, 0.78, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.SphereGeometry(0.13, 6, 5), item.colorHex, x, y + anchorRelY + 0.36, z);
-      kinetics.push({ item, role: 'windsock', localOffsetY: anchorRelY - 0.1, scale: 1.0, colorHex: item.colorHex });
+      kinetics.push({ item, role: 'windsock', localOffsetY: anchorRelY - 0.1, scale: 0.95, colorHex: item.colorHex });
       break;
     }
 
     case 'recorder_buoy': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.18, 0.28, 1.85, 6), 0x2d3f4f, x, y - 0.92, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.85, 1.15, 0.85, 8), 0x2d3f4f, x, y - 0.1, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.42, 0.58, 1.45, 8), 0xd4a438, x, y + 0.72, z);
+      addPart(solidParts, new THREE.CylinderGeometry(0.18, 0.28, 1.85, 6), 0x2d3f4f, x, y - 0.92, z, 0, 0, 0, 0.66, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.CylinderGeometry(0.85, 1.15, 0.85, 8), 0x2d3f4f, x, y - 0.1, z, 0, 0, 0, 0.68, 1.0, MAT_PAINTED_METAL);
+      addPart(solidParts, new THREE.CylinderGeometry(0.42, 0.58, 1.45, 8), 0xd4a438, x, y + 0.72, z, 0, 0, 0, 0.72, 1.0, MAT_PAINTED_METAL);
       pushEmissive(new THREE.TorusGeometry(0.54, 0.07, 5, 12), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
-      kinetics.push({ item, role: 'buoy_flash', localOffsetY: anchorRelY + 0.35, scale: 0.7, colorHex: item.colorHex });
+      kinetics.push({ item, role: 'buoy_flash', localOffsetY: anchorRelY + 0.32, scale: 0.85, colorHex: item.colorHex });
       break;
     }
 
     case 'sea_stack_hold': {
-      addPart(solidParts, new THREE.BoxGeometry(0.95, baseDrop + 1.2, 0.95), 0x3b4856, x, y + (1.2 - baseDrop) * 0.5, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.18, anchorRelY - 0.6, 6), 0x7b8a99, x, y + (anchorRelY + 0.6) * 0.5, z);
-      addPart(solidParts, new THREE.TorusGeometry(0.52, 0.09, 6, 12), 0x90a4b2, x, y + anchorRelY, z, 0, 0.4, 0);
+      addPart(solidParts, new THREE.BoxGeometry(0.95, baseDrop + 1.2, 0.95), 0x434d57, x, y + (1.2 - baseDrop) * 0.5, z, 0, 0, 0, 0.62, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.18, anchorRelY - 0.6, 6), 0x8694a3, x, y + (anchorRelY + 0.6) * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.TorusGeometry(0.52, 0.09, 6, 12), 0xa8b5c2, x, y + anchorRelY, z, 0, 0.4, 0, 0.80, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.TorusGeometry(0.58, 0.05, 5, 12), item.colorHex, x, y + anchorRelY, z, 0, 0.4, 0);
       break;
     }
 
     case 'tidal_bell': {
-      addPart(solidParts, new THREE.TorusGeometry(1.75, 0.32, 6, 12), 0x6f4e37, x, y + 0.05, z, Math.PI * 0.5, 0, 0);
-      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.18, 3.2, 6), 0x5c4033, x - 1.15, y + 1.55, z, 0, 0, -0.32);
-      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.18, 3.2, 6), 0x5c4033, x + 1.15, y + 1.55, z, 0, 0, 0.32);
-      addPart(solidParts, new THREE.BoxGeometry(1.7, 0.24, 0.3), 0x4b3326, x, y + 3.0, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.32, 0.72, 1.15, 10), 0xc59a3d, x, y + 2.05, z);
+      addPart(solidParts, new THREE.TorusGeometry(1.75, 0.32, 6, 12), 0x6f4e37, x, y + 0.05, z, Math.PI * 0.5, 0, 0, 0.65, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.18, 3.2, 6), 0x5c4033, x - 1.15, y + 1.55, z, 0, 0, -0.32, 0.66, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.18, 3.2, 6), 0x5c4033, x + 1.15, y + 1.55, z, 0, 0, 0.32, 0.66, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.BoxGeometry(1.7, 0.24, 0.3), 0x4b3326, x, y + 3.0, z, 0, 0, 0, 0.72, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.CylinderGeometry(0.32, 0.72, 1.15, 10), 0xc59a3d, x, y + 2.05, z, 0, 0, 0, 0.78, 1.0, MAT_BRASS_BRONZE);
       pushEmissive(new THREE.TorusGeometry(0.76, 0.06, 5, 14), item.colorHex, x, y + 1.55, z, Math.PI * 0.5, 0, 0);
-      kinetics.push({ item, role: 'bell', localOffsetY: 1.45, scale: 0.9, colorHex: item.colorHex });
+      kinetics.push({ item, role: 'bell', localOffsetY: 1.72, scale: 0.95, colorHex: item.colorHex });
       break;
     }
 
     case 'gravity_monolith': {
-      addPart(solidParts, new THREE.CylinderGeometry(1.25, 1.75, baseDrop + 0.6, 6), 0x2a2638, x, y - baseDrop * 0.5 + 0.3, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.55, 1.15, 5.2, 6), 0x352e4f, x, y + 2.8, z);
-      addPart(solidParts, new THREE.OctahedronGeometry(0.62, 0), 0x27213d, x, y + 5.75, z);
+      addPart(solidParts, new THREE.CylinderGeometry(1.25, 1.75, baseDrop + 0.6, 6), 0x2f2d38, x, y - baseDrop * 0.5 + 0.3, z, 0, 0, 0, 0.62, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.55, 1.15, 5.2, 6), 0x3b364d, x, y + 2.8, z, 0, 0, 0, 0.68, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.OctahedronGeometry(0.62, 0), 0x3e3a4d, x, y + 5.75, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.TorusGeometry(1.08, 0.08, 5, 16), item.colorHex, x, y + 2.4, z, Math.PI * 0.5, 0, 0);
       pushEmissive(new THREE.TorusGeometry(0.78, 0.065, 5, 16), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
-      kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 1.55, colorHex: item.colorHex });
+      kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 1.48, colorHex: item.colorHex });
       break;
     }
 
     case 'tether_pylon': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.72, 1.25, baseDrop + 0.8, 6), 0x3c4354, x, y - baseDrop * 0.5 + 0.4, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.22, 0.48, anchorRelY + 0.4, 6), 0x707b94, x, y + (anchorRelY + 0.4) * 0.5, z);
-      addPart(solidParts, new THREE.TorusGeometry(0.58, 0.08, 6, 12), 0xb8c4dc, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(0.72, 1.25, baseDrop + 0.8, 6), 0x424752, x, y - baseDrop * 0.5 + 0.4, z, 0, 0, 0, 0.64, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.22, 0.48, anchorRelY + 0.4, 6), 0x707b94, x, y + (anchorRelY + 0.4) * 0.5, z, 0, 0, 0, 0.74, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.TorusGeometry(0.58, 0.08, 6, 12), 0xb8c4dc, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0, 0.80, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.TorusGeometry(0.62, 0.055, 5, 12), item.colorHex, x, y + anchorRelY - 0.9, z, Math.PI * 0.5, 0, 0);
       pushEmissive(new THREE.SphereGeometry(0.22, 8, 6), item.colorHex, x, y + anchorRelY + 0.48, z);
-      kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 1.05, colorHex: item.colorHex });
+      kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 1.0, colorHex: item.colorHex });
       break;
     }
 
     case 'solar_relay': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.65, 0.95, baseDrop + 0.45, 6), 0x6f6254, x, y - baseDrop * 0.5 + 0.22, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.22, anchorRelY + 0.2, 6), 0xbab1a4, x, y + (anchorRelY + 0.2) * 0.5, z);
-      addPart(solidParts, new THREE.BoxGeometry(1.9, 0.1, 1.15), 0x264463, x, y + anchorRelY - 0.35, z, 0.48, 0.3, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(0.65, 0.95, baseDrop + 0.45, 6), 0x6f6254, x, y - baseDrop * 0.5 + 0.22, z, 0, 0, 0, 0.66, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.22, anchorRelY + 0.2, 6), 0xbab1a4, x, y + (anchorRelY + 0.2) * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(1.9, 0.1, 1.15), 0x1d3b5a, x, y + anchorRelY - 0.35, z, 0.48, 0.3, 0, 0.85, 1.0, MAT_SOLAR_GLASS);
       pushEmissive(new THREE.BoxGeometry(1.72, 0.04, 0.08), item.colorHex, x, y + anchorRelY - 0.12, z, 0.48, 0.3, 0);
       pushEmissive(new THREE.SphereGeometry(0.17, 8, 6), item.colorHex, x, y + anchorRelY + 0.35, z);
       break;
     }
 
     case 'oasis_well': {
-      addPart(solidParts, new THREE.CylinderGeometry(2.15, 2.4, baseDrop + 0.75, 10), 0xa89275, x, y - baseDrop * 0.5 + 0.37, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.11, 0.13, 2.5, 6), 0x7a5c42, x - 1.5, y + 1.25, z - 1.0);
-      addPart(solidParts, new THREE.CylinderGeometry(0.11, 0.13, 2.5, 6), 0x7a5c42, x + 1.5, y + 1.25, z + 1.0);
-      addPart(solidParts, new THREE.BoxGeometry(3.4, 0.12, 2.8), 0xcab496, x, y + 2.5, z, 0, 0.55, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(2.15, 2.4, baseDrop + 0.75, 10), 0xa89275, x, y - baseDrop * 0.5 + 0.37, z, 0, 0, 0, 0.66, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.11, 0.13, 2.5, 6), 0x7a5c42, x - 1.5, y + 1.25, z - 1.0, 0, 0, 0, 0.68, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.CylinderGeometry(0.11, 0.13, 2.5, 6), 0x7a5c42, x + 1.5, y + 1.25, z + 1.0, 0, 0, 0, 0.68, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.BoxGeometry(3.4, 0.12, 2.8), 0xcab496, x, y + 2.5, z, 0, 0.55, 0, 0.82, 1.0, MAT_CANVAS);
       pushEmissive(new THREE.CylinderGeometry(1.75, 1.75, 0.12, 12), item.colorHex, x, y + 0.76, z);
       break;
     }
 
     case 'karst_vine_anchor': {
       const span = 1.9;
-      addPart(solidParts, new THREE.CylinderGeometry(0.24, 0.36, anchorRelY + baseDrop, 6), 0x4b3b2c, x - span, y + (anchorRelY - baseDrop) * 0.5, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.24, 0.36, anchorRelY + baseDrop, 6), 0x4b3b2c, x + span, y + (anchorRelY - baseDrop) * 0.5, z);
-      addPart(solidParts, new THREE.BoxGeometry(span * 2.2, 0.32, 0.38), 0x5c4632, x, y + anchorRelY + 0.12, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.08, 0.08, Math.max(1.8, anchorRelY * 0.58), 6), 0x497d4d, x, y + anchorRelY * 0.72, z);
+      addPart(solidParts, new THREE.CylinderGeometry(0.24, 0.36, anchorRelY + baseDrop, 6), 0x4b3b2c, x - span, y + (anchorRelY - baseDrop) * 0.5, z, 0, 0, 0, 0.64, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.CylinderGeometry(0.24, 0.36, anchorRelY + baseDrop, 6), 0x4b3b2c, x + span, y + (anchorRelY - baseDrop) * 0.5, z, 0, 0, 0, 0.64, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.BoxGeometry(span * 2.2, 0.32, 0.38), 0x5c4632, x, y + anchorRelY + 0.12, z, 0, 0, 0, 0.72, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.CylinderGeometry(0.08, 0.08, Math.max(1.8, anchorRelY * 0.58), 6), 0x497d4d, x, y + anchorRelY * 0.72, z, 0, 0, 0, 0.72, 1.0, MAT_FLORA);
       pushEmissive(new THREE.TorusGeometry(0.45, 0.06, 5, 12), item.colorHex, x, y + anchorRelY * 0.45, z, Math.PI * 0.5, 0, 0);
       break;
     }
 
     case 'visor_wipe_station': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.85, 1.15, baseDrop + 0.35, 8), 0x455863, x, y - baseDrop * 0.5 + 0.17, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.22, 0.32, 1.5, 8), 0x7b96a3, x, y + 0.75, z);
-      addPart(solidParts, new THREE.TorusGeometry(0.65, 0.08, 6, 12), 0x3b8ea5, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(0.85, 1.15, baseDrop + 0.35, 8), 0x4c545c, x, y - baseDrop * 0.5 + 0.17, z, 0, 0, 0, 0.66, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.22, 0.32, 1.5, 8), 0x8ea4b0, x, y + 0.75, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.TorusGeometry(0.65, 0.08, 6, 12), 0x3b8ea5, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0, 0.80, 1.0, MAT_PAINTED_METAL);
       pushEmissive(new THREE.TorusGeometry(0.55, 0.055, 5, 12), item.colorHex, x, y + anchorRelY + 0.08, z, Math.PI * 0.5, 0, 0);
       break;
     }
 
     case 'biolum_flora': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.75, 1.05, baseDrop + 0.3, 8), 0x2f4739, x, y - baseDrop * 0.5 + 0.15, z);
+      addPart(solidParts, new THREE.CylinderGeometry(0.75, 1.05, baseDrop + 0.3, 8), 0x2f4739, x, y - baseDrop * 0.5 + 0.15, z, 0, 0, 0, 0.64, 1.0, MAT_STONE);
       for (let p = 0; p < 4; p++) {
         const a = (p / 4) * Math.PI * 2 + phase * 3.1;
-        addPart(solidParts, new THREE.ConeGeometry(0.28, 1.05, 5), 0x3c6e5b, x + Math.cos(a) * 0.38, y + 0.58, z + Math.sin(a) * 0.38, Math.sin(a) * 0.42, 0, -Math.cos(a) * 0.42);
+        addPart(solidParts, new THREE.ConeGeometry(0.28, 1.05, 5), 0x3c6e5b, x + Math.cos(a) * 0.38, y + 0.58, z + Math.sin(a) * 0.38, Math.sin(a) * 0.42, 0, -Math.cos(a) * 0.42, 0.68, 1.0, MAT_FLORA);
       }
       pushEmissive(new THREE.SphereGeometry(0.26, 8, 6), item.colorHex, x, y + anchorRelY, z);
       pushEmissive(new THREE.SphereGeometry(0.14, 6, 5), item.colorHex, x + 0.35, y + 0.78, z - 0.18);
@@ -612,73 +851,73 @@ function buildPropGeometry(
     }
 
     case 'geothermal_vent': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.95, 2.05, baseDrop + 1.85, 8), 0x322b2b, x, y + (1.85 - baseDrop) * 0.5, z);
+      addPart(solidParts, new THREE.CylinderGeometry(0.95, 2.05, baseDrop + 1.85, 8), 0x322b2b, x, y + (1.85 - baseDrop) * 0.5, z, 0, 0, 0, 0.58, 1.0, MAT_STONE);
       pushEmissive(new THREE.TorusGeometry(0.72, 0.14, 6, 12), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
       pushEmissive(new THREE.CylinderGeometry(0.62, 0.45, 0.24, 10), 0xff7b29, x, y + anchorRelY - 0.1, z);
       break;
     }
 
     case 'thermal_shelter': {
-      addPart(solidParts, new THREE.BoxGeometry(3.6, baseDrop + 0.45, 3.0), 0x3d3533, x, y - baseDrop * 0.5 + 0.22, z);
-      addPart(solidParts, new THREE.TorusGeometry(1.65, 0.18, 6, 12, Math.PI), 0x5d4b44, x, y + 0.4, z - 1.1);
-      addPart(solidParts, new THREE.TorusGeometry(1.65, 0.18, 6, 12, Math.PI), 0x5d4b44, x, y + 0.4, z + 1.1);
-      addPart(solidParts, new THREE.CylinderGeometry(0.1, 0.14, anchorRelY + 0.6, 6), 0x705d54, x + 1.75, y + (anchorRelY + 0.6) * 0.5, z + 0.9);
+      addPart(solidParts, new THREE.BoxGeometry(3.6, baseDrop + 0.45, 3.0), 0x3d3533, x, y - baseDrop * 0.5 + 0.22, z, 0, 0, 0, 0.64, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.TorusGeometry(1.65, 0.18, 6, 12, Math.PI), 0x5d4b44, x, y + 0.4, z - 1.1, 0, 0, 0, 0.72, 1.0, MAT_PAINTED_METAL);
+      addPart(solidParts, new THREE.TorusGeometry(1.65, 0.18, 6, 12, Math.PI), 0x5d4b44, x, y + 0.4, z + 1.1, 0, 0, 0, 0.72, 1.0, MAT_PAINTED_METAL);
+      addPart(solidParts, new THREE.CylinderGeometry(0.1, 0.14, anchorRelY + 0.6, 6), 0x879099, x + 1.75, y + (anchorRelY + 0.6) * 0.5, z + 0.9, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.SphereGeometry(0.24, 8, 6), item.colorHex, x + 1.75, y + anchorRelY + 0.65, z + 0.9);
       break;
     }
 
     case 'basalt_grapple_post': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.55, 0.72, anchorRelY + baseDrop, 6), 0x343238, x, y + (anchorRelY - baseDrop) * 0.5, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.32, 0.42, anchorRelY * 0.65 + baseDrop, 6), 0x45414a, x + 0.45, y + (anchorRelY * 0.65 - baseDrop) * 0.5, z + 0.18);
-      addPart(solidParts, new THREE.TorusGeometry(0.52, 0.085, 6, 12), 0x9c8f88, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(0.55, 0.72, anchorRelY + baseDrop, 6), 0x343238, x, y + (anchorRelY - baseDrop) * 0.5, z, 0, 0, 0, 0.60, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.32, 0.42, anchorRelY * 0.65 + baseDrop, 6), 0x45414a, x + 0.45, y + (anchorRelY * 0.65 - baseDrop) * 0.5, z + 0.18, 0, 0, 0, 0.62, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.TorusGeometry(0.52, 0.085, 6, 12), 0xa8b0b8, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0, 0.78, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.TorusGeometry(0.56, 0.055, 5, 12), item.colorHex, x, y + anchorRelY - 0.55, z, Math.PI * 0.5, 0, 0);
       break;
     }
 
     case 'aurora_beacon_tuner': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.82, 1.15, baseDrop + 0.45, 8), 0x3e4c59, x, y - baseDrop * 0.5 + 0.22, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.18, anchorRelY + 0.6, 6), 0xa9bcc9, x - 0.36, y + (anchorRelY + 0.6) * 0.5, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.18, anchorRelY + 0.6, 6), 0xa9bcc9, x + 0.36, y + (anchorRelY + 0.6) * 0.5, z);
-      addPart(solidParts, new THREE.BoxGeometry(0.95, 0.18, 0.22), 0x627d98, x, y + 1.45, z);
+      addPart(solidParts, new THREE.CylinderGeometry(0.82, 1.15, baseDrop + 0.45, 8), 0x454f59, x, y - baseDrop * 0.5 + 0.22, z, 0, 0, 0, 0.65, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.18, anchorRelY + 0.6, 6), 0xb8c6d4, x - 0.36, y + (anchorRelY + 0.6) * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.18, anchorRelY + 0.6, 6), 0xb8c6d4, x + 0.36, y + (anchorRelY + 0.6) * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(0.95, 0.18, 0.22), 0x627d98, x, y + 1.45, z, 0, 0, 0, 0.74, 1.0, MAT_PAINTED_METAL);
       pushEmissive(new THREE.SphereGeometry(0.24, 8, 6), item.colorHex, x, y + anchorRelY, z);
-      kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 1.05, colorHex: item.colorHex });
+      kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 0.96, colorHex: item.colorHex });
       break;
     }
 
     case 'ice_cavern_scan': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.95, 1.35, baseDrop + 0.45, 7), 0x455a6e, x, y - baseDrop * 0.5 + 0.22, z);
-      addPart(solidParts, new THREE.ConeGeometry(0.55, 2.8, 5), 0x86adc9, x, y + 1.5, z, 0.12, 0.4, -0.08);
-      addPart(solidParts, new THREE.ConeGeometry(0.36, 1.9, 5), 0x9ec4de, x + 0.52, y + 1.05, z - 0.2, -0.2, 0, 0.32);
+      addPart(solidParts, new THREE.CylinderGeometry(0.95, 1.35, baseDrop + 0.45, 7), 0x4d5b68, x, y - baseDrop * 0.5 + 0.22, z, 0, 0, 0, 0.64, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.ConeGeometry(0.55, 2.8, 5), 0x86adc9, x, y + 1.5, z, 0.12, 0.4, -0.08, 0.74, 1.0, MAT_ICE);
+      addPart(solidParts, new THREE.ConeGeometry(0.36, 1.9, 5), 0x9ec4de, x + 0.52, y + 1.05, z - 0.2, -0.2, 0, 0.32, 0.76, 1.0, MAT_ICE);
       pushEmissive(new THREE.TorusGeometry(0.62, 0.055, 5, 12), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
       break;
     }
 
     case 'biome_cairn': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.85, 1.15, baseDrop + 0.32, 7), 0x5c5b57, x, y - baseDrop * 0.5 + 0.16, z);
-      addPart(solidParts, new THREE.DodecahedronGeometry(0.58, 0), 0x76746e, x, y + 0.52, z);
-      addPart(solidParts, new THREE.DodecahedronGeometry(0.42, 0), 0x8f8c84, x + 0.05, y + 1.08, z - 0.04);
-      addPart(solidParts, new THREE.DodecahedronGeometry(0.28, 0), 0xa8a49c, x - 0.04, y + 1.5, z + 0.03);
+      addPart(solidParts, new THREE.CylinderGeometry(0.85, 1.15, baseDrop + 0.32, 7), 0x5d6266, x, y - baseDrop * 0.5 + 0.16, z, 0, 0, 0, 0.62, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.DodecahedronGeometry(0.58, 0), 0x767a7d, x, y + 0.52, z, 0, 0, 0, 0.66, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.DodecahedronGeometry(0.42, 0), 0x8b8f91, x + 0.05, y + 1.08, z - 0.04, 0, 0, 0, 0.70, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.DodecahedronGeometry(0.28, 0), 0x9fa3a4, x - 0.04, y + 1.5, z + 0.03, 0, 0, 0, 0.74, 1.0, MAT_STONE);
       pushEmissive(new THREE.TorusGeometry(0.26, 0.04, 5, 10), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
       break;
     }
 
     case 'field_repair_beacon': {
-      addPart(solidParts, new THREE.BoxGeometry(2.6, baseDrop + 0.4, 1.6), 0x454a52, x, y - baseDrop * 0.5 + 0.2, z);
-      addPart(solidParts, new THREE.BoxGeometry(0.24, anchorRelY + 0.4, 0.24), 0xd4a438, x - 1.05, y + (anchorRelY + 0.4) * 0.5, z);
-      addPart(solidParts, new THREE.BoxGeometry(0.24, anchorRelY + 0.4, 0.24), 0xd4a438, x + 1.05, y + (anchorRelY + 0.4) * 0.5, z);
-      addPart(solidParts, new THREE.BoxGeometry(2.45, 0.24, 0.38), 0x59626e, x, y + anchorRelY + 0.25, z);
+      addPart(solidParts, new THREE.BoxGeometry(2.6, baseDrop + 0.4, 1.6), 0x4b5056, x, y - baseDrop * 0.5 + 0.2, z, 0, 0, 0, 0.64, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.BoxGeometry(0.24, anchorRelY + 0.4, 0.24), 0xd4a438, x - 1.05, y + (anchorRelY + 0.4) * 0.5, z, 0, 0, 0, 0.74, 1.0, MAT_PAINTED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(0.24, anchorRelY + 0.4, 0.24), 0xd4a438, x + 1.05, y + (anchorRelY + 0.4) * 0.5, z, 0, 0, 0, 0.74, 1.0, MAT_PAINTED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(2.45, 0.24, 0.38), 0x76828e, x, y + anchorRelY + 0.25, z, 0, 0, 0, 0.78, 1.0, MAT_BRUSHED_METAL);
       pushEmissive(new THREE.BoxGeometry(1.75, 0.12, 0.14), item.colorHex, x, y + anchorRelY + 0.08, z);
       pushEmissive(new THREE.SphereGeometry(0.18, 8, 6), item.colorHex, x, y + anchorRelY + 0.55, z);
       break;
     }
 
     case 'weather_relay_mount': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.6, 0.9, baseDrop + 0.35, 6), 0x4d535c, x, y - baseDrop * 0.5 + 0.17, z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.2, anchorRelY + 0.35, 6), 0xb8c1cc, x, y + (anchorRelY + 0.35) * 0.5, z);
-      addPart(solidParts, new THREE.BoxGeometry(1.6, 0.08, 0.08), 0x8d99a6, x, y + anchorRelY, z);
-      addPart(solidParts, new THREE.TorusGeometry(0.32, 0.06, 5, 10), 0x6c757d, x, y + anchorRelY - 0.55, z, Math.PI * 0.5, 0, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(0.6, 0.9, baseDrop + 0.35, 6), 0x50555c, x, y - baseDrop * 0.5 + 0.17, z, 0, 0, 0, 0.64, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.12, 0.2, anchorRelY + 0.35, 6), 0xc2cbd4, x, y + (anchorRelY + 0.35) * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(1.6, 0.08, 0.08), 0x9aa5b0, x, y + anchorRelY, z, 0, 0, 0, 0.78, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.TorusGeometry(0.32, 0.06, 5, 10), 0x6c757d, x, y + anchorRelY - 0.55, z, Math.PI * 0.5, 0, 0, 0.76, 1.0, MAT_PAINTED_METAL);
       pushEmissive(new THREE.SphereGeometry(0.16, 8, 6), item.colorHex, x, y + anchorRelY + 0.48, z);
-      kinetics.push({ item, role: 'anemometer', localOffsetY: anchorRelY + 0.05, scale: 0.9, colorHex: item.colorHex });
+      kinetics.push({ item, role: 'anemometer', localOffsetY: anchorRelY + 0.16, scale: 0.95, colorHex: item.colorHex });
       break;
     }
 
@@ -728,6 +967,373 @@ function buildThinIceGeometry(
 }
 
 // ---------------------------------------------------------------------------
+// Kinetic Multi-Role Geometry, Hardware Strobe Spindle & PBR+Fog+Clip Patch
+// ---------------------------------------------------------------------------
+
+type KineticRole = KineticSpec['role'];
+
+const KINETIC_ROLE_CODE: Readonly<Record<KineticRole, number>> = {
+  windsock: 0,
+  bell: 1,
+  ring: 2,
+  anemometer: 3,
+  buoy_flash: 4,
+};
+
+const MAJOR_STROBE_KINDS = new Set<WorldInteractable['kind']>([
+  'ice_core_beacon',
+  'aurora_beacon_tuner',
+  'field_repair_beacon',
+  'weather_relay_mount',
+  'solar_relay',
+  'gravity_monolith',
+  'tether_pylon',
+]);
+
+function resolveBeaconAnchor(item: WorldInteractable): { x: number; y: number; z: number } {
+  const relY = item.anchorPos.y - item.pos.y;
+  switch (item.kind) {
+    case 'gravity_monolith':
+      return { x: item.pos.x, y: item.pos.y + 5.75, z: item.pos.z };
+    case 'thermal_shelter':
+      return { x: item.pos.x + 1.75, y: item.pos.y + relY + 0.65, z: item.pos.z + 0.9 };
+    case 'field_repair_beacon':
+      return { x: item.pos.x, y: item.pos.y + relY + 0.55, z: item.pos.z };
+    case 'weather_relay_mount':
+      return { x: item.pos.x, y: item.pos.y + relY + 0.48, z: item.pos.z };
+    case 'tether_pylon':
+      return { x: item.pos.x, y: item.pos.y + relY + 0.48, z: item.pos.z };
+    case 'alpine_windsock':
+      return { x: item.pos.x, y: item.pos.y + relY + 0.36, z: item.pos.z };
+    case 'solar_relay':
+      return { x: item.pos.x, y: item.pos.y + relY + 0.35, z: item.pos.z };
+    case 'ice_core_beacon':
+      return { x: item.pos.x, y: item.pos.y + relY + 0.28, z: item.pos.z };
+    default:
+      return { x: item.pos.x, y: item.pos.y + relY + 0.14, z: item.pos.z };
+  }
+}
+
+/**
+ * Low-profile optical hardware strobe halo (1.16m total spindle height) replacing
+ * oversized 8.5m arcade beacon cylinders. Continuous UV.y in [0, 1] and outward normals.
+ */
+function buildBeaconStrobeGeometry(): THREE.BufferGeometry {
+  const profile: THREE.Vector2[] = [
+    new THREE.Vector2(0.02, -0.52),
+    new THREE.Vector2(0.16, -0.14),
+    new THREE.Vector2(0.22, 0.0),
+    new THREE.Vector2(0.14, 0.22),
+    new THREE.Vector2(0.02, 0.64),
+  ];
+  const geo = new THREE.LatheGeometry(profile, 12);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Merge 5 distinct sculpted kinetic hardware silhouettes into ONE BufferGeometry,
+ * encoding `[roughness, metalness, roleCode, 0]` in `aCueState` (preserved by
+ * `mergeStaticGeometries`). Instances mask strictly to their own `aKineticRole`.
+ */
+function buildKineticRolesGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const pushKineticPart = (
+    geo: THREE.BufferGeometry,
+    colorHex: number,
+    px: number,
+    py: number,
+    pz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    roughness: number,
+    metalness: number,
+    role: KineticRole
+  ) => {
+    addPart(parts, geo, colorHex, px, py, pz, rx, ry, rz, 0.78, 1.0, [
+      roughness,
+      metalness,
+      KINETIC_ROLE_CODE[role],
+      0,
+    ]);
+  };
+
+  // Role 0: Windsock — steel mouth collar, swivel wire struts, 4 open tapered orange/cream frustums along +Z
+  pushKineticPart(new THREE.TorusGeometry(0.26, 0.024, 6, 14), 0x8f99a3, 0, 0, 0.18, 0, 0, 0, 0.30, 0.86, 'windsock');
+  pushKineticPart(new THREE.CylinderGeometry(0.012, 0.012, 0.32, 5), 0x7e8894, 0.12, 0.0, 0.08, 1.57, 0, -0.58, 0.30, 0.86, 'windsock');
+  pushKineticPart(new THREE.CylinderGeometry(0.012, 0.012, 0.32, 5), 0x7e8894, -0.12, 0.0, 0.08, 1.57, 0, 0.58, 0.30, 0.86, 'windsock');
+  const sockRadii = [0.255, 0.215, 0.175, 0.14, 0.105];
+  const sockColors = [0xd95328, 0xdedad0, 0xd95328, 0xdedad0];
+  let zCur = 0.18;
+  for (let s = 0; s < 4; s++) {
+    const segLen = 0.36;
+    const frustum = new THREE.CylinderGeometry(sockRadii[s + 1], sockRadii[s], segLen, 12, 1, true);
+    pushKineticPart(frustum, sockColors[s], 0, 0, zCur + segLen * 0.5, Math.PI * 0.5, 0, 0, 0.88, 0.0, 'windsock');
+    zCur += segLen;
+  }
+
+  // Role 1: Bell clapper — cast iron hanger rod + bronze striker sphere + strike bead
+  pushKineticPart(new THREE.CylinderGeometry(0.032, 0.028, 0.48, 8), 0x3b4046, 0, -0.02, 0, 0, 0, 0, 0.42, 0.78, 'bell');
+  pushKineticPart(new THREE.SphereGeometry(0.165, 10, 8), 0xc89a3c, 0, -0.26, 0, 0, 0, 0, 0.30, 0.88, 'bell');
+  pushKineticPart(new THREE.SphereGeometry(0.055, 8, 6), 0xb08632, 0, -0.42, 0, 0, 0, 0, 0.32, 0.88, 'bell');
+
+  // Role 2: Gyroscopic calibration ring — machined outer torus + tilted inner gimbal + 4 index lugs
+  pushKineticPart(new THREE.TorusGeometry(0.56, 0.044, 8, 22), 0xd4dce4, 0, 0, 0, Math.PI * 0.5, 0, 0, 0.28, 0.88, 'ring');
+  pushKineticPart(new THREE.TorusGeometry(0.40, 0.024, 6, 18), 0xbec8d2, 0, 0, 0, 0.62, 0.48, 0, 0.30, 0.86, 'ring');
+  for (let l = 0; l < 4; l++) {
+    const a = (l / 4) * Math.PI * 2;
+    pushKineticPart(
+      new THREE.BoxGeometry(0.08, 0.07, 0.14),
+      0xc59a3d,
+      Math.cos(a) * 0.56,
+      0,
+      Math.sin(a) * 0.56,
+      0,
+      -a + Math.PI * 0.5,
+      0,
+      0.34,
+      0.86,
+      'ring'
+    );
+  }
+
+  // Role 3: Anemometer — central hub spindle + 3 horizontal radial arms + 3 tangential open wind cups
+  pushKineticPart(new THREE.CylinderGeometry(0.06, 0.085, 0.22, 10), 0x8f9aa5, 0, 0, 0, 0, 0, 0, 0.30, 0.86, 'anemometer');
+  pushKineticPart(new THREE.SphereGeometry(0.065, 8, 6), 0xc4cdd6, 0, 0.11, 0, 0, 0, 0, 0.28, 0.88, 'anemometer');
+  for (let c = 0; c < 3; c++) {
+    const a = (c / 3) * Math.PI * 2;
+    const armLen = 0.44;
+    pushKineticPart(
+      new THREE.CylinderGeometry(0.016, 0.016, armLen, 6),
+      0xb5c0ca,
+      Math.cos(a) * (armLen * 0.5),
+      0.04,
+      Math.sin(a) * (armLen * 0.5),
+      0,
+      -a,
+      Math.PI * 0.5,
+      0.28,
+      0.88,
+      'anemometer'
+    );
+    const cupX = Math.cos(a) * armLen;
+    const cupZ = Math.sin(a) * armLen;
+    pushKineticPart(
+      new THREE.SphereGeometry(0.11, 8, 6, 0, Math.PI),
+      c === 0 ? 0xd95328 : 0x3b444e,
+      cupX,
+      0.04,
+      cupZ,
+      0,
+      -a + Math.PI * 0.5,
+      0,
+      0.52,
+      0.24,
+      'anemometer'
+    );
+  }
+
+  // Role 4: Buoy Fresnel lantern — cast base flange + 4 brass guard bars + ribbed glass cylinder + dome
+  pushKineticPart(new THREE.CylinderGeometry(0.24, 0.28, 0.12, 10), 0x3f4750, 0, -0.14, 0, 0, 0, 0, 0.46, 0.48, 'buoy_flash');
+  pushKineticPart(new THREE.CylinderGeometry(0.175, 0.19, 0.28, 10), 0xfff2dc, 0, 0.06, 0, 0, 0, 0, 0.18, 0.08, 'buoy_flash');
+  pushKineticPart(new THREE.SphereGeometry(0.175, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.5), 0xfff6e8, 0, 0.20, 0, 0, 0, 0, 0.18, 0.08, 'buoy_flash');
+  for (let b = 0; b < 4; b++) {
+    const a = (b / 4) * Math.PI * 2 + Math.PI * 0.25;
+    pushKineticPart(
+      new THREE.CylinderGeometry(0.015, 0.015, 0.38, 6),
+      0xc59a3d,
+      Math.cos(a) * 0.215,
+      0.08,
+      Math.sin(a) * 0.215,
+      0,
+      0,
+      0,
+      0.32,
+      0.88,
+      'buoy_flash'
+    );
+  }
+
+  const merged = mergeStaticGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+interface SharedAtmosphereUniforms {
+  uSunDir: { value: THREE.Vector3 };
+  uSunColor: { value: THREE.Color };
+  uHazeColor: { value: THREE.Color };
+  uSkyHorizon: { value: THREE.Color };
+  uHazeDensity: { value: number };
+  uValleyBaseY: { value: number };
+  uDustFactor: { value: number };
+}
+
+function applyPbrFogClipPatch(
+  mat: THREE.MeshStandardMaterial,
+  planarUniforms: PlanarClipUniforms,
+  atmoUniforms: SharedAtmosphereUniforms,
+  opts: { isKinetic: boolean; timeUniform?: { value: number } }
+): void {
+  mat.customProgramCacheKey = () =>
+    opts.isKinetic ? WORLD_INTERACTIONS_KINETIC_CACHE_KEY : WORLD_INTERACTIONS_SOLID_CACHE_KEY;
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uIsPlanarPass = planarUniforms.uIsPlanarPass;
+    shader.uniforms.uWaterClipY = planarUniforms.uWaterClipY;
+    shader.uniforms.uSunDir = atmoUniforms.uSunDir;
+    shader.uniforms.uSunColor = atmoUniforms.uSunColor;
+    shader.uniforms.uHazeColor = atmoUniforms.uHazeColor;
+    shader.uniforms.uSkyHorizon = atmoUniforms.uSkyHorizon;
+    shader.uniforms.uHazeDensity = atmoUniforms.uHazeDensity;
+    shader.uniforms.uValleyBaseY = atmoUniforms.uValleyBaseY;
+    shader.uniforms.uDustFactor = atmoUniforms.uDustFactor;
+    if (opts.isKinetic && opts.timeUniform) {
+      shader.uniforms.uTime = opts.timeUniform;
+    }
+
+    const vertPars = opts.isKinetic
+      ? /* glsl */ `
+attribute vec4 aCueState;
+attribute float aKineticRole;
+uniform float uTime;
+varying vec4 vWiMat;
+varying vec3 vWiWorldPos;
+
+vec3 wiEvalKineticVertex(vec3 pos, float roleCode, float targetRole) {
+  float wiRoleKeep = 1.0 - step(0.25, abs(roleCode - targetRole));
+  if (roleCode < 0.5 && wiRoleKeep > 0.5) {
+    float sockT = clamp(pos.z / 1.65, 0.0, 1.0);
+    pos.x += sin(pos.z * 5.2 - uTime * 7.5) * 0.055 * sockT;
+    pos.y += cos(pos.z * 4.1 - uTime * 6.2) * 0.032 * sockT - 0.08 * sockT * sockT;
+  }
+  return pos * wiRoleKeep;
+}
+`
+      : /* glsl */ `
+attribute vec4 aCueState;
+varying vec4 vWiMat;
+varying vec3 vWiWorldPos;
+`;
+
+    const beginVertPatch = opts.isKinetic
+      ? /* glsl */ `#include <begin_vertex>
+transformed = wiEvalKineticVertex(transformed, aCueState.z, aKineticRole);
+`
+      : `#include <begin_vertex>`;
+
+    const worldPosVert = /* glsl */ `
+vWiMat = aCueState;
+mat4 wiWorldMat = modelMatrix;
+#ifdef USE_INSTANCING
+  wiWorldMat = modelMatrix * instanceMatrix;
+#endif
+vWiWorldPos = (wiWorldMat * vec4(transformed, 1.0)).xyz;
+`;
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${vertPars}`)
+      .replace('#include <begin_vertex>', beginVertPatch)
+      .replace('#include <project_vertex>', `${worldPosVert}\n#include <project_vertex>`);
+
+    const fragPars = /* glsl */ `
+uniform float uIsPlanarPass;
+uniform float uWaterClipY;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uHazeColor;
+uniform vec3 uSkyHorizon;
+uniform float uHazeDensity;
+uniform float uValleyBaseY;
+uniform float uDustFactor;
+varying vec4 vWiMat;
+varying vec3 vWiWorldPos;
+
+float wiHash21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 41.3);
+  return fract(p.x * p.y);
+}
+
+float wiNoise2(vec2 p) {
+  vec2 c = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(wiHash21(c), wiHash21(c + vec2(1.0, 0.0)), u.x),
+    mix(wiHash21(c + vec2(0.0, 1.0)), wiHash21(c + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+${AERIAL_FOG_GLSL}
+
+bool wiShouldClipPlanar(float worldY) {
+  return uIsPlanarPass > 0.5 && worldY < uWaterClipY;
+}
+
+vec3 wiApplyAerialFog(vec3 col, vec3 worldPos) {
+  return evalAerialVolumetricFog(
+    col,
+    cameraPosition,
+    worldPos,
+    uSunDir,
+    uSunColor,
+    uHazeColor,
+    uSkyHorizon,
+    uHazeDensity,
+    uValleyBaseY,
+    ${DEFAULT_AERIAL_FOG_SCALE_HEIGHT.toFixed(1)},
+    ${DEFAULT_AERIAL_FOG_ONSET_DIST.toFixed(1)},
+    0.85,
+    uDustFactor,
+    ${DEFAULT_AERIAL_FOG_MAX_OPACITY.toFixed(2)}
+  );
+}
+`;
+
+    const colorFragPatch = opts.isKinetic
+      ? `#include <color_fragment>`
+      : /* glsl */ `#include <color_fragment>
+if (vWiMat.z > 0.05) {
+  float wiGrain = wiNoise2(vWiWorldPos.xz * 4.5 + vec2(vWiWorldPos.y * 2.7, vWiWorldPos.y * 1.9));
+  diffuseColor.rgb *= mix(0.92, 1.08, wiGrain * vWiMat.z + 0.5 * (1.0 - vWiMat.z));
+}
+`;
+
+    const roughFragPatch = opts.isKinetic
+      ? /* glsl */ `#include <roughnessmap_fragment>
+roughnessFactor = clamp(vWiMat.x, 0.08, 1.0);
+`
+      : /* glsl */ `#include <roughnessmap_fragment>
+float wiRoughVar = (wiNoise2(vWiWorldPos.xz * 3.8 + vWiWorldPos.y * 2.4) - 0.5) * 0.08 * clamp(vWiMat.z, 0.0, 1.0);
+roughnessFactor = clamp(vWiMat.x + wiRoughVar, 0.08, 1.0);
+`;
+
+    const metalFragPatch = /* glsl */ `#include <metalnessmap_fragment>
+metalnessFactor = clamp(vWiMat.y, 0.0, 1.0);
+`;
+
+    const fogFragPatch = /* glsl */ `outgoingLight = wiApplyAerialFog(outgoingLight, vWiWorldPos);
+#include <opaque_fragment>`;
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${fragPars}`)
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>\nif (wiShouldClipPlanar(vWiWorldPos.y)) discard;`
+      )
+      .replace('#include <color_fragment>', colorFragPatch)
+      .replace('#include <roughnessmap_fragment>', roughFragPatch)
+      .replace('#include <metalnessmap_fragment>', metalFragPatch)
+      .replace('#include <opaque_fragment>', fogFragPatch)
+      .replace('#include <fog_fragment>', '/* aerial fog applied pre-tonemap */');
+  };
+  mat.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
 // Public Builder
 // ---------------------------------------------------------------------------
 
@@ -746,6 +1352,39 @@ export function buildWorldInteractionsVisual(
 
   const group = new THREE.Group();
   group.name = options.name ?? `world_interactions_${registry.worldId}`;
+
+  let initialWaterLevel = typeof options.waterLevel === 'number' && Number.isFinite(options.waterLevel)
+    ? options.waterLevel
+    : 0;
+  if (options.waterLevel === undefined) {
+    for (let i = 0; i < registry.items.length; i++) {
+      const wh = registry.items[i].waterHeight;
+      if (Number.isFinite(wh) && wh > -500) {
+        initialWaterLevel = wh;
+        break;
+      }
+    }
+  }
+
+  const atmoBase = WORLD_ATMOSPHERE_DEFAULTS[registry.worldId] ?? WORLD_ATMOSPHERE_DEFAULTS.calibration;
+  const atmoCfg = options.atmosphere;
+  const sunDirTuple = atmoCfg?.sunDir ?? atmoBase.sunDir;
+  const sunVec = new THREE.Vector3(sunDirTuple[0], sunDirTuple[1], sunDirTuple[2]);
+  if (sunVec.lengthSq() > 1e-6) sunVec.normalize();
+  else sunVec.set(0.58, 0.56, 0.59).normalize();
+
+  const planarClipUniforms = createPlanarClipUniforms(initialWaterLevel);
+  const unregisterPlanarClip = registerPlanarClipTarget(planarClipUniforms);
+  const atmoUniforms: SharedAtmosphereUniforms = {
+    uSunDir: { value: sunVec },
+    uSunColor: { value: new THREE.Color(atmoCfg?.sunColor ?? atmoBase.sunColor) },
+    uHazeColor: { value: new THREE.Color(atmoCfg?.hazeColor ?? atmoBase.hazeColor) },
+    uSkyHorizon: { value: new THREE.Color(atmoCfg?.skyHorizon ?? atmoBase.skyHorizon) },
+    uHazeDensity: { value: atmoCfg?.hazeDensity ?? atmoBase.hazeDensity },
+    uValleyBaseY: { value: atmoCfg?.valleyBaseY ?? atmoBase.valleyBaseY },
+    uDustFactor: { value: atmoCfg?.dustFactor ?? atmoBase.dustFactor },
+  };
+  const kineticTimeUniform = { value: 0 };
 
   const solidParts: THREE.BufferGeometry[] = [];
   const emissiveParts: THREE.BufferGeometry[] = [];
@@ -778,17 +1417,18 @@ export function buildWorldInteractionsVisual(
   const ownedGeometries: THREE.BufferGeometry[] = [];
   const ownedMaterials: THREE.Material[] = [];
 
-  // 1. Solid batched PBR mesh
+  // 1. Solid batched PBR mesh (per-part roughness/metalness + world grain + aerial fog + planar clip)
   let solidMesh: THREE.Mesh | null = null;
   if (solidParts.length > 0) {
     const mergedSolid = mergeStaticGeometries(solidParts);
     for (const p of solidParts) p.dispose();
     const solidMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.64,
-      metalness: 0.28,
+      roughness: 0.85,
+      metalness: 0.1,
       emissiveIntensity: 0,
     });
+    applyPbrFogClipPatch(solidMat, planarClipUniforms, atmoUniforms, { isKinetic: false });
     solidMesh = new THREE.Mesh(mergedSolid, solidMat);
     solidMesh.name = 'world_interactables_solid';
     solidMesh.castShadow = castShadow;
@@ -813,6 +1453,15 @@ export function buildWorldInteractionsVisual(
       uniforms: {
         uTime: { value: 0 },
         uMaxEmissive: { value: maxEmissive },
+        uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
+        uWaterClipY: planarClipUniforms.uWaterClipY,
+        uSunDir: atmoUniforms.uSunDir,
+        uSunColor: atmoUniforms.uSunColor,
+        uHazeColor: atmoUniforms.uHazeColor,
+        uSkyHorizon: atmoUniforms.uSkyHorizon,
+        uHazeDensity: atmoUniforms.uHazeDensity,
+        uValleyBaseY: atmoUniforms.uValleyBaseY,
+        uDustFactor: atmoUniforms.uDustFactor,
       },
     });
     const emissiveMesh = new THREE.Mesh(mergedEmissive, emissiveMaterial);
@@ -844,6 +1493,10 @@ export function buildWorldInteractionsVisual(
       uniforms: {
         uTime: { value: 0 },
         uMaxEmissive: { value: maxEmissive },
+        uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
+        uWaterClipY: planarClipUniforms.uWaterClipY,
+        uHazeDensity: atmoUniforms.uHazeDensity,
+        uValleyBaseY: atmoUniforms.uValleyBaseY,
       },
     });
 
@@ -868,13 +1521,12 @@ export function buildWorldInteractionsVisual(
     ownedMaterials.push(grappleCueMaterial);
   }
 
-  // 4. Instanced subtle vertical beacon signal halos
+  // 4. Instanced low-profile proximity-gated hardware strobes (replaces 8.5m cylinders)
   let beaconMaterial: THREE.ShaderMaterial | null = null;
   let beaconMesh: THREE.InstancedMesh | null = null;
   let beaconAttr: THREE.InstancedBufferAttribute | null = null;
   if (beaconItems.length > 0) {
-    const bGeo = new THREE.CylinderGeometry(0.18, 0.52, 8.5, 10, 1, true);
-    bGeo.translate(0, 4.25, 0);
+    const bGeo = buildBeaconStrobeGeometry();
     const bData = new Float32Array(beaconItems.length * 4);
     const tmpCol = new THREE.Color();
     beaconAttr = new THREE.InstancedBufferAttribute(bData, 4);
@@ -890,6 +1542,10 @@ export function buildWorldInteractionsVisual(
       uniforms: {
         uTime: { value: 0 },
         uMaxEmissive: { value: maxEmissive },
+        uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
+        uWaterClipY: planarClipUniforms.uWaterClipY,
+        uHazeDensity: atmoUniforms.uHazeDensity,
+        uValleyBaseY: atmoUniforms.uValleyBaseY,
       },
     });
 
@@ -900,13 +1556,15 @@ export function buildWorldInteractionsVisual(
     const m = new THREE.Matrix4();
     for (let i = 0; i < beaconItems.length; i++) {
       const it = beaconItems[i];
-      m.makeTranslation(it.pos.x, it.pos.y + 0.3, it.pos.z);
+      const anchor = resolveBeaconAnchor(it);
+      m.makeTranslation(anchor.x, anchor.y, anchor.z);
       beaconMesh.setMatrixAt(i, m);
       tmpCol.setHex(it.colorHex);
       bData[i * 4] = tmpCol.r;
       bData[i * 4 + 1] = tmpCol.g;
       bData[i * 4 + 2] = tmpCol.b;
-      bData[i * 4 + 3] = it.completed ? 0.12 : 0.72;
+      const isMajor = MAJOR_STROBE_KINDS.has(it.kind);
+      bData[i * 4 + 3] = !it.active ? 0 : it.completed ? (isMajor ? 0.10 : 0.0) : isMajor ? 0.62 : 0.08;
     }
     beaconMesh.instanceMatrix.needsUpdate = true;
     group.add(beaconMesh);
@@ -914,23 +1572,42 @@ export function buildWorldInteractionsVisual(
     ownedMaterials.push(beaconMaterial);
   }
 
-  // 5. Instanced kinetic details (windsock cone / ring / clapper / anemometer / strobe)
+  // 5. Instanced distinct per-role kinetic details (windsock / bell / ring / anemometer / buoy_flash)
   let kineticMesh: THREE.InstancedMesh | null = null;
   if (kinetics.length > 0) {
-    const kGeo = new THREE.ConeGeometry(0.28, 1.0, 8);
-    kGeo.rotateX(Math.PI * 0.5);
+    const kGeo = buildKineticRolesGeometry();
+    const roleData = new Float32Array(kinetics.length);
+    for (let i = 0; i < kinetics.length; i++) {
+      roleData[i] = KINETIC_ROLE_CODE[kinetics[i].role];
+    }
+    kGeo.setAttribute('aKineticRole', new THREE.InstancedBufferAttribute(roleData, 1));
+
     const kMat = new THREE.MeshStandardMaterial({
-      roughness: 0.48,
-      metalness: 0.35,
+      vertexColors: true,
+      roughness: 0.72,
+      metalness: 0.25,
+      side: THREE.DoubleSide,
       emissive: new THREE.Color(0x222830),
-      emissiveIntensity: Math.min(0.45, maxEmissive),
+      emissiveIntensity: Math.min(0.42, maxEmissive),
     });
+    applyPbrFogClipPatch(kMat, planarClipUniforms, atmoUniforms, {
+      isKinetic: true,
+      timeUniform: kineticTimeUniform,
+    });
+
     kineticMesh = new THREE.InstancedMesh(kGeo, kMat, kinetics.length);
     kineticMesh.name = 'world_interactables_kinetics';
     kineticMesh.frustumCulled = false;
     const tmpCol = new THREE.Color();
+    const white = new THREE.Color(0xffffff);
     for (let i = 0; i < kinetics.length; i++) {
-      tmpCol.setHex(kinetics[i].colorHex);
+      const k = kinetics[i];
+      if (k.role === 'ring' || k.role === 'buoy_flash') {
+        tmpCol.setHex(k.colorHex).lerp(white, 0.32);
+      } else {
+        // Preserve multi-material vertex colors on windsock stripes, bell bronze/iron, and anemometer cups.
+        tmpCol.setHex(0xffffff);
+      }
       kineticMesh.setColorAt(i, tmpCol);
     }
     if (kineticMesh.instanceColor) kineticMesh.instanceColor.needsUpdate = true;
@@ -956,6 +1633,15 @@ export function buildWorldInteractionsVisual(
       uniforms: {
         uTime: { value: 0 },
         uMaxEmissive: { value: maxEmissive },
+        uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
+        uWaterClipY: planarClipUniforms.uWaterClipY,
+        uSunDir: atmoUniforms.uSunDir,
+        uSunColor: atmoUniforms.uSunColor,
+        uHazeColor: atmoUniforms.uHazeColor,
+        uSkyHorizon: atmoUniforms.uSkyHorizon,
+        uHazeDensity: atmoUniforms.uHazeDensity,
+        uValleyBaseY: atmoUniforms.uValleyBaseY,
+        uDustFactor: atmoUniforms.uDustFactor,
       },
     });
     const iceMesh = new THREE.Mesh(mergedIce, thinIceMaterial);
@@ -987,6 +1673,7 @@ export function buildWorldInteractionsVisual(
     if (disposed) return;
     const t = Number.isFinite(simTime) ? simTime : 0;
 
+    setUniformIfChanged(kineticTimeUniform, t);
     if (emissiveMaterial) {
       setUniformIfChanged(emissiveMaterial.uniforms.uTime, t);
     }
@@ -1053,15 +1740,43 @@ export function buildWorldInteractionsVisual(
       if (dirty) grappleCueAttr.needsUpdate = true;
     }
 
-    // Update beacon halo visibility/brightness.
+    // Update proximity-gated hardware strobe visibility/brightness.
     if (beaconAttr) {
       const arr = beaconAttr.array as Float32Array;
       let dirty = false;
       for (let i = 0; i < beaconItems.length; i++) {
         const it = beaconItems[i];
-        let strength = it.completed ? 0.14 : 0.72;
-        if (it.id === activeInteractableId) strength = 1.0;
-        if (!it.active) strength = 0;
+        const isMajor = MAJOR_STROBE_KINDS.has(it.kind);
+        let strength = 0;
+        if (!it.active) {
+          strength = 0;
+        } else if (it.id === activeInteractableId) {
+          strength = 1.0;
+        } else if (it.completed) {
+          strength = isMajor ? 0.10 : 0.0;
+        } else if (playerPos) {
+          const dx = it.pos.x - playerPos.x;
+          const dy = it.pos.y - playerPos.y;
+          const dz = it.pos.z - playerPos.z;
+          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (isMajor) {
+            const fade =
+              dist <= MAJOR_STROBE_FADE_START_M
+                ? 1.0
+                : clamp(
+                    1.0 - (dist - MAJOR_STROBE_FADE_START_M) / (MAJOR_STROBE_MAX_DIST_M - MAJOR_STROBE_FADE_START_M),
+                    0.0,
+                    1.0
+                  );
+            strength = 0.68 * fade;
+          } else {
+            // Ordinary pitons/cairns/holds only emit a subtle close-range hardware strobe.
+            const fade = clamp(1.0 - (dist - 10) / (ORDINARY_STROBE_MAX_DIST_M - 10), 0.0, 1.0);
+            strength = 0.42 * fade;
+          }
+        } else {
+          strength = isMajor ? 0.62 : 0.08;
+        }
         if (Math.abs(arr[i * 4 + 3] - strength) > 0.005) {
           arr[i * 4 + 3] = strength;
           dirty = true;
@@ -1070,7 +1785,7 @@ export function buildWorldInteractionsVisual(
       if (dirty) beaconAttr.needsUpdate = true;
     }
 
-    // Update kinetic windsock/ring/clapper/anemometer/buoy transforms.
+    // Update distinct-silhouette kinetic transforms at proportional uniform scale.
     if (kineticMesh) {
       const wx = windDirXZ ? windDirXZ.x : 0.85;
       const wz = windDirXZ ? windDirXZ.z : 0.52;
@@ -1079,24 +1794,21 @@ export function buildWorldInteractionsVisual(
         const k = kinetics[i];
         scratchPos.set(k.item.pos.x, k.item.pos.y + k.localOffsetY, k.item.pos.z);
         if (k.role === 'windsock') {
-          scratchEuler.set(0.08 + Math.sin(t * 5.2 + i) * 0.06, windYaw + Math.sin(t * 3.1 + i) * 0.12, 0);
-          scratchScale.set(0.95, 0.95, 1.55);
-          scratchPos.x += Math.sin(windYaw) * 0.75;
-          scratchPos.z += Math.cos(windYaw) * 0.75;
+          scratchEuler.set(0.05 + Math.sin(t * 4.8 + i) * 0.05, windYaw + Math.sin(t * 2.8 + i) * 0.10, 0);
+          scratchScale.set(k.scale, k.scale, k.scale);
         } else if (k.role === 'bell') {
-          scratchEuler.set(Math.sin(t * 2.1 + i) * 0.18, 0, Math.cos(t * 1.7 + i) * 0.12);
-          scratchScale.set(0.45, 0.45, 0.45);
+          scratchEuler.set(Math.sin(t * 2.1 + i) * 0.22, 0, Math.cos(t * 1.7 + i) * 0.14);
+          scratchScale.set(k.scale, k.scale, k.scale);
         } else if (k.role === 'anemometer') {
-          scratchEuler.set(0, t * 2.8 + i, 0);
-          scratchScale.set(1.15 * k.scale, 0.35, 0.35);
+          scratchEuler.set(0, t * 3.2 + i, 0);
+          scratchScale.set(k.scale, k.scale, k.scale);
         } else if (k.role === 'buoy_flash') {
-          const pulse = 0.65 + 0.35 * Math.sin(t * 4.5 + i);
-          scratchEuler.set(0, t * 1.2, 0);
-          scratchScale.set(k.scale * pulse, k.scale * pulse, k.scale * pulse);
+          scratchEuler.set(0, t * 0.8 + i * 0.5, 0);
+          scratchScale.set(k.scale, k.scale, k.scale);
         } else {
-          // ring / rotor cue
-          scratchEuler.set(Math.PI * 0.5, t * 1.15 + i * 0.7, 0);
-          scratchScale.set(k.scale, 0.28, k.scale * 0.36);
+          // Gyroscopic dual-axis ring rotation
+          scratchEuler.set(Math.sin(t * 0.72 + i) * 0.24, t * 1.15 + i * 0.7, Math.cos(t * 0.54 + i) * 0.18);
+          scratchScale.set(k.scale, k.scale, k.scale);
         }
         scratchQuat.setFromEuler(scratchEuler);
         scratchMat.compose(scratchPos, scratchQuat, scratchScale);
@@ -1138,6 +1850,7 @@ export function buildWorldInteractionsVisual(
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    unregisterPlanarClip();
     for (const geo of ownedGeometries) geo.dispose();
     for (const mat of ownedMaterials) mat.dispose();
     group.clear();

@@ -551,6 +551,7 @@ export class FlightHud {
   private lastDirTone = '';
   private lastDirVis = false;
   private lastDirSuppressed = false;
+  private worldEntrySuppressed = false;
   private lastDirCat = '';
   private lastDirHeadline = '';
   private lastDirBody = '';
@@ -1400,6 +1401,7 @@ export class FlightHud {
     this.lastDirTone = '';
     this.lastDirVis = false;
     this.lastDirSuppressed = false;
+    this.worldEntrySuppressed = false;
     this.lastDirCat = '';
     this.lastDirHeadline = '';
     this.lastDirBody = '';
@@ -1412,6 +1414,14 @@ export class FlightHud {
     this.lastInsProgQ = -1;
     this.clearRadio();
     this.director.resetForEncounter(seed);
+  }
+
+  public suppressWorldEntryDirective(): void {
+    this.worldEntrySuppressed = true;
+    if (this.lastDirCat === 'WORLD ENTRY' || this.directiveCatEl.textContent === 'WORLD ENTRY') {
+      this.lastDirVis = false;
+      this.directiveBannerEl.className = 'hud-directive-banner hud-hideable stage-idle tone-cyan';
+    }
   }
 
   private bearingSource?: Readonly<FlightState>;
@@ -3356,6 +3366,7 @@ export class FlightHud {
     }
     this.radioEl.classList.toggle('visible', !vhfBlocked && channel === 'radio');
     const showDirective = channel === 'directive' &&
+      !(this.worldEntrySuppressed && dirView.category === 'WORLD ENTRY') &&
       (!flight?.chorus || dirView.category === 'EMERGENCY RECOVERY');
     const showInsight = channel === 'insight';
 
@@ -4215,14 +4226,19 @@ export class FlightHud {
       const estHalfW = clamp(Math.max(76, labelChars * 4.0 + 18) * markerScale, 76, 126);
 
       const d = this.markerDescriptors[count++];
+      const outDirX = mx >= w * 0.5 ? 1 : -1;
+      const leaderOutX = onScreen ? outDirX * Math.round(14 * markerScale) : 0;
+      const leaderUpY = Math.round(18 * markerScale);
+      const adjMx = clamp(mx + leaderOutX, pad, w - pad);
+      const adjMy = clamp(my - leaderUpY, pad, h - pad);
       d.priority = slingshotReady ? 175 : isNearby ? 130 : 85;
-      d.origY = my;
-      d.origX = mx;
-      d.x = mx;
-      d.y = my;
+      d.origY = adjMy;
+      d.origX = adjMx;
+      d.x = adjMx;
+      d.y = adjMy;
       d.halfW = estHalfW;
-      d.topExtent = 18 * markerScale;
-      d.botExtent = (slingshotReady ? 66 : 44) * markerScale;
+      d.topExtent = (slingshotReady ? 46 : 32) * markerScale;
+      d.botExtent = 18 * markerScale;
       d.rootClass = `grav-well-marker${inPeriapsis ? ' in-periapsis' : ''}${
         slingshotReady ? ' slingshot-ready' : ''
       } ${isNearby ? 'nearby' : 'distant'}${onScreen ? '' : ' offscreen'}`;
@@ -4434,6 +4450,30 @@ export class FlightHud {
       if (slot.metaClass !== d.metaClass) {
         slot.metaClass = d.metaClass;
         slot.metaEl.className = d.metaClass;
+      }
+      const isGravWell = d.rootClass.startsWith('grav-well-marker');
+      const gwFlag = isGravWell ? '1' : '';
+      if (slot.metaEl.dataset.gw !== gwFlag) {
+        slot.metaEl.dataset.gw = gwFlag;
+        if (isGravWell) {
+          slot.metaEl.style.top = '-8px';
+          slot.metaEl.style.transform = 'translate(-50%, -100%)';
+          slot.metaEl.style.background = 'rgba(4, 8, 14, 0.78)';
+          slot.metaEl.style.borderColor = 'rgba(255, 202, 88, 0.42)';
+          slot.metaEl.style.boxShadow =
+            '0 2px 8px rgba(0, 0, 0, 0.72), 0 0 10px rgba(4, 8, 14, 0.65)';
+          slot.metaEl.style.textShadow =
+            '0 1px 2px rgba(0, 0, 0, 0.96), 0 0 6px rgba(0, 0, 0, 0.85)';
+          slot.metaEl.style.backdropFilter = 'blur(3px)';
+        } else {
+          slot.metaEl.style.top = '';
+          slot.metaEl.style.transform = '';
+          slot.metaEl.style.background = '';
+          slot.metaEl.style.borderColor = '';
+          slot.metaEl.style.boxShadow = '';
+          slot.metaEl.style.textShadow = '';
+          slot.metaEl.style.backdropFilter = '';
+        }
       }
 
       if (slot.primaryClass !== d.primaryClass) {

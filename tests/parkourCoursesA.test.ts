@@ -15,8 +15,10 @@ import {
   buildParkourCoursesA,
   computeFlatSprintJumpReachM,
   getParkourCourseA,
+  getSecretApproachPiecesA,
   type ParkourCourse,
 } from '../src/sim/surface/parkourCoursesA';
+import { SECRET_SITES } from '../src/sim/discoveryAtlas';
 import { TerrainField, getTerrainPreset } from '../src/sim/terrain';
 
 function rotateCorners(
@@ -392,6 +394,58 @@ describe('parkourCoursesA (Worlds 1–4)', () => {
         expect(res.maxWaterDist).toBeGreaterThanOrEqual(12);
       } else if (course.world === 'grand_harmonic') {
         expect(res.verbs.has('slide')).toBe(true);
+      }
+    }
+  });
+
+  it('provides >= 2 grounded mini-parkour pieces within <= 35m of Aurelia and Orion parkour secrets', () => {
+    expect(getSecretApproachPiecesA('twin_mirrors')).toEqual([]);
+    expect(getSecretApproachPiecesA('grand_harmonic')).toEqual([]);
+
+    const secretsA = SECRET_SITES.filter(
+      (s) => s.claimMode === 'parkour' && (s.worldId === 'calibration' || s.worldId === 'roche_slingshot'),
+    );
+    expect(secretsA.map((s) => s.id).sort()).toEqual([
+      'aurelia_glacier_chime',
+      'orion_perigee_prism',
+    ]);
+
+    for (const secret of secretsA) {
+      const course = getParkourCourseA(secret.worldId)!;
+      const tf = new TerrainField(getTerrainPreset(course.biome));
+      const mainIds = new Set(course.pieces.map((p) => p.id));
+      const pieces = getSecretApproachPiecesA(secret.worldId, tf);
+
+      expect(pieces.length, `${secret.id} piece count`).toBeGreaterThanOrEqual(2);
+      const nearPieces = pieces.filter(
+        (p) => Math.hypot(p.x - secret.pos.x, p.z - secret.pos.z) <= 35,
+      );
+      expect(nearPieces.length, `${secret.id} pieces within 35m`).toBeGreaterThanOrEqual(2);
+
+      const seenIds = new Set<string>();
+      for (const p of pieces) {
+        expect(mainIds.has(p.id), `${p.id} must not collide with main course`).toBe(false);
+        expect(seenIds.has(p.id), `duplicate secret piece id ${p.id}`).toBe(false);
+        seenIds.add(p.id);
+        expect(Math.abs(p.x)).toBeLessThan(1200);
+        expect(Math.abs(p.z + 250)).toBeLessThan(1200);
+
+        const corners = rotateCorners(p.x, p.z, p.width, p.depth, p.yaw);
+        const ch = corners.map(([cx, cz]) => tf.heightAt(cx, cz));
+        const cw = corners.map(([cx, cz]) => tf.waterHeightAt(cx, cz));
+        const hc = tf.heightAt(p.x, p.z);
+        const wc = tf.waterHeightAt(p.x, p.z);
+        const minTerrain = Math.min(...ch, hc);
+        const maxTerrain = Math.max(...ch, hc);
+        const maxWater = Math.max(...cw, wc);
+        const maxSupport = maxWater > -500 ? Math.max(maxTerrain, maxWater) : maxTerrain;
+
+        expect(Number.isFinite(p.deckY) && Number.isFinite(p.foundationBottomY)).toBe(true);
+        expect(maxWater <= -500 || minTerrain > maxWater, `${p.id} must stay dry (not drowned)`).toBe(true);
+        expect(p.deckY, `${p.id} deckY >= maxSupport (not buried)`).toBeGreaterThanOrEqual(maxSupport - 1e-6);
+        expect(p.foundationBottomY, `${p.id} foundationBottomY <= minTerrain - 3.0 (not floating)`).toBeLessThanOrEqual(
+          minTerrain - FOUNDATION_EMBED_DEPTH_M + 1e-6,
+        );
       }
     }
   });

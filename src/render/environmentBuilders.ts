@@ -2583,6 +2583,7 @@ export function buildHyperRealWater(
     uPlanarReflectionMap: { value: getSafeDummyShadowMap() },
     uPlanarReflectionMatrix: { value: new THREE.Matrix4() },
     uHasPlanarReflection: { value: 0.0 },
+    uPlanarReflectionFade: { value: 1.0 },
     uWaterClipY: { value: computeWaterClipY(waterY) },
     uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
     uVolcanicFactor: { value: (climate.id as string) === 'volcanic_caldera' ? 1.0 : 0.0 },
@@ -2834,6 +2835,7 @@ export function buildHyperRealWater(
       uniform sampler2D uPlanarReflectionMap;
       uniform mat4 uPlanarReflectionMatrix;
       uniform float uHasPlanarReflection;
+      uniform float uPlanarReflectionFade;
       uniform float uWaterClipY;
       uniform vec4 uCloudCells[24];
       uniform float uVolcanicFactor;
@@ -3003,10 +3005,17 @@ export function buildHyperRealWater(
 
         // Physical Schlick Fresnel (F0 = 0.02) blending water body with exact Rayleigh+Mie sky / Layer-2 planar reflection
         float ndotv = clamp(dot(N, V), 0.0, 1.0);
-        // Lift shallow low-angle transmittance over coral lagoons so Pelagia reefs & caustic webs read vividly!
+        // Lift shallow low-angle transmittance over <3m coral lagoons so Pelagia reefs & caustic webs read vividly,
+        // while easing suppression past 4m depth so basalt sea-stacks & ice arches cast unmistakable reflections.
         float fresnelBase = clamp(0.02 + 0.98 * pow(max(1.0 - ndotv, 0.0001), 5.0), 0.02, 0.92);
-        float fresnel = fresnelBase * (1.0 - shoalBand * oceanOpenMask * 0.68 * (1.0 - volcanicMask) * (1.0 - auroraWaterMask));
-        fresnel = max(fresnel, mix(0.0, 0.16, auroraWaterMask) + volcanicMask * 0.10);
+        float deepPastShoal = smoothstep(2.8, 4.4, depth);
+        float shoalSuppress = mix(0.68, 0.38, deepPastShoal);
+        float fresnel = fresnelBase * (1.0 - shoalBand * oceanOpenMask * shoalSuppress * (1.0 - volcanicMask) * (1.0 - auroraWaterMask));
+        float calmTarnMask = 1.0 - oceanOpenMask;
+        float tarnReflFloor = mix(0.18, 0.24, smoothstep(0.6, 2.5, depth));
+        float deepOceanFloor = 0.19 * smoothstep(2.6, 4.4, depth);
+        float planarReflFloor = mix(deepOceanFloor, tarnReflFloor, calmTarnMask) * (1.0 - volcanicMask);
+        fresnel = max(fresnel, max(planarReflFloor, mix(0.0, 0.16, auroraWaterMask) + volcanicMask * 0.10));
 
         vec3 R = reflect(-V, N);
         R.y = max(R.y, 0.015);
@@ -3041,7 +3050,7 @@ export function buildHyperRealWater(
           auroraRippleGlint = mix(vec3(0.12, 0.96, 0.66), vec3(0.58, 0.28, 0.96), wB) * rippleShimmer * softSpec * auroraWaterMask * 0.34;
         }
         skyRefl *= mix(0.76, 1.0, cloudShadow);
-        if (uHasPlanarReflection > 0.5) {
+        if (uHasPlanarReflection > 0.5 && uPlanarReflectionFade > 0.001) {
           vec4 reflProj = uPlanarReflectionMatrix * vec4(vWorldPos, 1.0);
           float clipVis = smoothstep(uWaterClipY - 1.5, uWaterClipY + 0.5, vWorldPos.y);
           if (reflProj.w > 0.001 && clipVis > 0.001) {
@@ -3054,7 +3063,7 @@ export function buildHyperRealWater(
             float edgeFeather =
               smoothstep(0.0, 0.06, planarUv.x) * (1.0 - smoothstep(0.94, 1.0, planarUv.x)) *
               smoothstep(0.0, 0.06, planarUv.y) * (1.0 - smoothstep(0.94, 1.0, planarUv.y));
-            float reflBlend = uvInBounds * edgeFeather * clipVis * 0.90;
+            float reflBlend = uvInBounds * edgeFeather * clipVis * clamp(uPlanarReflectionFade, 0.0, 1.0) * 0.90;
             vec3 planarCol = texture2D(uPlanarReflectionMap, planarUv).rgb;
             skyRefl = mix(skyRefl, planarCol, reflBlend);
           }

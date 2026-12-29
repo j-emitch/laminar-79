@@ -33,6 +33,12 @@ import {
   getTerrainPreset,
   type TerrainBiomeId,
 } from '../src/sim/terrain';
+import {
+  buildWorldInteractables,
+  createNearestInteractableResult,
+  findNearestInteractable,
+  stepInteractableAction,
+} from '../src/sim/worldInteractions';
 
 const WORLD_BIOME: Readonly<Record<FlightWorld, TerrainBiomeId>> = {
   calibration: 'aurelia_mesa',
@@ -579,5 +585,151 @@ describe('discoveryAtlas', () => {
     expect(formatSecretDisplayName('custom_ridge_beacon')).toBe('Custom Ridge Beacon');
     expect(formatSecretDisplayName('   ')).toBe('Unknown Signal');
     expect(formatSecretDisplayName('__proto__')).not.toContain('_');
+  });
+
+  it('excludes requiresCrownPad secrets when includeOuterFrontier is false', () => {
+    const scanOut = createEmptyScannerOutput();
+    const claimOut = createEmptyClaimResult();
+
+    for (const site of SECRET_SITES) {
+      if (site.requiresCrownPad) {
+        // Default / true locks and claims normally
+        evaluateHarmonicScanner(scanOut, site.pos, 0, site.worldId);
+        expect(scanOut.active, `${site.id} default scanner lock`).toBe(true);
+
+        // Sortie (includeOuterFrontier = false) returns 0 locks
+        evaluateHarmonicScanner(scanOut, site.pos, 0, site.worldId, undefined, false);
+        expect(scanOut.active, `${site.id} Sortie must not lock`).toBe(false);
+        expect(scanOut.signalStrength).toBe(0);
+        expect(scanOut.bearingCone).toBe('NONE');
+
+        // Default / true claims normally (with satisfying depth/AGL)
+        checkSecretDiscoveryClaim(
+          {
+            worldId: site.worldId,
+            pos: site.pos,
+            activeMode: site.claimMode,
+            waterDepthM: 10,
+            aglM: 25,
+          },
+          claimOut
+        );
+        expect(claimOut.claimed, `${site.id} default claim`).toBe(true);
+
+        // Sortie (includeOuterFrontier = false) refuses claim and leaks no wrongModeHint
+        checkSecretDiscoveryClaim(
+          {
+            worldId: site.worldId,
+            pos: site.pos,
+            activeMode: site.claimMode,
+            waterDepthM: 10,
+            aglM: 25,
+            includeOuterFrontier: false,
+          },
+          claimOut
+        );
+        expect(claimOut.claimed, `${site.id} Sortie must not claim`).toBe(false);
+        expect(claimOut.secretId).toBeNull();
+        expect(claimOut.wrongModeHint).toBeNull();
+      } else {
+        // Inner/mid secrets remain lockable even when includeOuterFrontier = false
+        evaluateHarmonicScanner(scanOut, site.pos, 0, site.worldId, undefined, false);
+        expect(scanOut.active, `${site.id} inner secret must lock in Sortie`).toBe(true);
+      }
+    }
+  });
+
+  it('makes Pelagia submerged recorder_buoy props reachable and completable from surface swimming', () => {
+    const rt = new RegionTerrain(getTerrainPreset('saturnia_spires'));
+    rt.extended = true;
+    const reg = buildWorldInteractables(
+      'twin_mirrors',
+      (x, z) => rt.heightAt(x, z),
+      (x, z) => rt.waterHeightAt(x, z)
+    );
+    const out = createNearestInteractableResult();
+
+    for (const id of ['pelagia_buoy_channel', 'pelagia_buoy_lagoon']) {
+      const buoy = reg.items.find((it) => it.id === id)!;
+      expect(buoy).toBeDefined();
+      expect(buoy.submerged).toBe(true);
+      expect(buoy.waterHeight).toBeGreaterThan(buoy.pos.y + 5);
+
+      // Surface swimming directly above buoy within interactRadius
+      findNearestInteractable(out, reg, {
+        x: buoy.pos.x + 2.0,
+        y: buoy.waterHeight,
+        z: buoy.pos.z,
+      });
+      expect(out.found, `${id} found while surface swimming`).toBe(true);
+      expect(out.item).toBe(buoy);
+      expect(out.canInteract, `${id} canInteract while surface swimming`).toBe(true);
+
+      // Completing [E] interaction with scanner succeeds cleanly
+      let completed = false;
+      for (let i = 0; i < 80; i++) {
+        if (stepInteractableAction(buoy, 0.05, true, 'scanner')) completed = true;
+      }
+      expect(completed, `${id} completes from surface`).toBe(true);
+      expect(buoy.completed).toBe(true);
+
+      // Not reachable high overhead in flight
+      findNearestInteractable(
+        out,
+        reg,
+        { x: buoy.pos.x, y: buoy.waterHeight + 12, z: buoy.pos.z },
+        14,
+        true
+      );
+      expect(out.found, `${id} unreachable from +12m above water`).toBe(false);
+    }
+  });
+
+  it('unifies same-named TIER2_POIS and worldInteractions coordinates within <= 25m on dry grounded terrain', () => {
+    const pairs: Array<{ worldId: FlightWorld; poiId: string; interactableIds: string[] }> = [
+      {
+        worldId: 'calibration',
+        poiId: 'aurelia_east_ridge_beacon',
+        interactableIds: ['aurelia_windsock_alpha', 'aurelia_ice_core_beacon'],
+      },
+      {
+        worldId: 'grand_harmonic',
+        poiId: 'sahara_oasis_well',
+        interactableIds: ['sahara_mirage_oasis_well'],
+      },
+      {
+        worldId: 'vulcan_caldera',
+        poiId: 'vulcan_thermal_shelter',
+        interactableIds: ['vulcan_thermal_shelter'],
+      },
+      {
+        worldId: 'free_flight',
+        poiId: 'gaia_divide_cairn',
+        interactableIds: ['gaia_cairn_alpine'],
+      },
+    ];
+
+    for (const pair of pairs) {
+      const poi = TIER2_POIS.find((p) => p.id === pair.poiId)!;
+      expect(poi, `missing POI ${pair.poiId}`).toBeDefined();
+      const rt = new RegionTerrain(getTerrainPreset(WORLD_BIOME[pair.worldId]));
+      rt.extended = true;
+      const reg = buildWorldInteractables(
+        pair.worldId,
+        (x, z) => rt.heightAt(x, z),
+        (x, z) => rt.waterHeightAt(x, z)
+      );
+
+      for (const wid of pair.interactableIds) {
+        const item = reg.items.find((it) => it.id === wid)!;
+        expect(item, `missing interactable ${wid}`).toBeDefined();
+        const dist = Math.hypot(poi.pos.x - item.pos.x, poi.pos.z - item.pos.z);
+        expect(dist, `${pair.poiId} <-> ${wid} dist=${dist.toFixed(2)}m`).toBeLessThanOrEqual(25);
+        const wY = rt.waterHeightAt(item.pos.x, item.pos.z);
+        expect(wY <= -900 || item.groundHeight > wY + 0.5, `${wid} must stay dry`).toBe(true);
+        const sample = rt.sample({ x: item.pos.x, y: item.groundHeight, z: item.pos.z });
+        expect(sample.normal.y, `${wid} gentle ground`).toBeGreaterThanOrEqual(0.7);
+      }
+    }
   });
 });

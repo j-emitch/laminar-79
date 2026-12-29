@@ -9,6 +9,7 @@ import { CLOUD_WIND_VX, CLOUD_WIND_VZ, type ClimateConfig } from '../sim/climate
 import type { FlightWorld } from '../sim/flightMastery';
 import { clamp, type Vec3 } from '../sim/math';
 import { getParkourCourseByWorld } from '../sim/parkourRunnerbot';
+import { getSecretApproachPieces } from '../sim/surface/parkourCoursesB';
 import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
 import type {
   BoardingTransitionState,
@@ -430,12 +431,17 @@ export function createSpeederScene(): SpeederScene {
 
     const worldId = BIOME_TO_WORLD[biome];
     const course = worldId ? getParkourCourseByWorld(worldId) : undefined;
-    const builtParkour = course
-      ? buildParkourMeshes(course.pieces, {
-          biomeId: biome,
-          pureFlow: pureFlowEnabled,
-        })
-      : null;
+    const secretApproachPieces = worldId ? getSecretApproachPieces(worldId, terrain) : [];
+    const parkourPieces = course
+      ? [...course.pieces, ...secretApproachPieces]
+      : secretApproachPieces;
+    const builtParkour =
+      parkourPieces.length > 0
+        ? buildParkourMeshes(parkourPieces, {
+            biomeId: biome,
+            pureFlow: pureFlowEnabled,
+          })
+        : null;
 
     const builtEcosystems = createLivingEcosystems({
       biome,

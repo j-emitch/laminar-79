@@ -87,6 +87,7 @@ import {
   type ParkourVerbKind,
   type SpeederControlInput,
   type SpeederKind,
+  type SurfaceMaterialKind,
   type SurfaceMaterialSample,
   type VehicleMode,
   type WindsurfState,
@@ -96,6 +97,8 @@ import {
   createOnFootLocomotionAux,
   resetOnFootLocomotionAux,
   stepOnFootLocomotion,
+  stepOnFootStridePhase,
+  updateOnFootContactTargets,
   type OnFootLocomotionAux,
   type OnFootStepEvents,
 } from './onFootLocomotion';
@@ -109,7 +112,8 @@ import {
   type ParkourVerb,
 } from './parkourEngine';
 import { getParkourCourseByWorld, type ParkourCourse } from './parkourRunnerbot';
-import type { ResolvedParkourPiece } from './surface/parkourTypes';
+import { getSecretApproachPieces } from './surface/parkourCoursesB';
+import type { ParkourMaterialTag, ResolvedParkourPiece, WorldOBB } from './surface/parkourTypes';
 import {
   buildWorldInteractables,
   createNearestInteractableResult,
@@ -137,6 +141,7 @@ import {
   createEmptyClaimResult,
   createEmptyScannerOutput,
   evaluateHarmonicScanner,
+  getSecretsForWorld,
   type HarmonicScannerOutput,
   type SecretClaimContext,
   type SecretClaimMode,
@@ -323,6 +328,39 @@ type LocomotionVisorTelemetryExt = LocomotionVisorTelemetry & {
 
 const HOT_SWAP_MOMENTUM_RETENTION = 0.92;
 const PARKOUR_SECRET_PROXIMITY_SQ = 60 * 60;
+
+export interface ReentryTestStateOpts {
+  karmanFraction?: number;
+  heatFactor?: number;
+  machNumber?: number;
+  vhfBlackout?: boolean;
+  speedDir?: { x: number; y: number; z: number };
+}
+
+function mapParkourMaterialToSurfaceKind(tag: ParkourMaterialTag | undefined): SurfaceMaterialKind {
+  switch (tag) {
+    case 'ice':
+      return 'ice';
+    case 'snow':
+      return 'snow';
+    case 'stone':
+      return 'rock';
+    case 'concrete':
+    case 'metal':
+    case 'wood':
+    case 'organic':
+    default:
+      return 'dock';
+  }
+}
+
+function isPointInsideParkourObbXZ(x: number, z: number, obb: WorldOBB, margin: number): boolean {
+  const relX = x - obb.cx;
+  const relZ = z - obb.cz;
+  const lx = relX * obb.rx + relZ * obb.rz;
+  const lz = relX * obb.fx + relZ * obb.fz;
+  return Math.abs(lx) <= obb.hx + margin && Math.abs(lz) <= obb.hz + margin;
+}
 const EMPTY_PARKOUR_PIECES: readonly ResolvedParkourPiece[] = Object.freeze([]);
 const EMPTY_INTERACTABLE_EVENTS: InteractableEvent[] = [];
 const EMPTY_DISCOVERY_EVENTS: DiscoveryEvent[] = [];
@@ -426,6 +464,8 @@ export class FluidSimEngine {
   private onFootAux: OnFootLocomotionAux = createOnFootLocomotionAux();
   private parkourState: ParkourState = createParkourState();
   private parkourCourse: ParkourCourse | null = null;
+  private secretApproachPieces: readonly ResolvedParkourPiece[] = EMPTY_PARKOUR_PIECES;
+  private parkourPhysicsPieces: readonly ResolvedParkourPiece[] = EMPTY_PARKOUR_PIECES;
   private worldInteractables: WorldInteractableRegistry = {
     worldId: 'calibration',
     items: [],
@@ -438,6 +478,17 @@ export class FluidSimEngine {
   private vhfBlackoutState: VhfPlasmaBlackoutState = createVhfPlasmaBlackoutState();
   private cloudPunchState: CloudPunchThroughState = createCloudPunchThroughState();
   private discoveredSecrets: Set<string> = new Set<string>();
+  private readonly _scannerFilterSet: Set<string> = new Set<string>();
+  private _supportDeckTopY = 0;
+  private _reentryTestActive = false;
+  private _reentryTestHasKarman = false;
+  private _reentryTestKarman = 0;
+  private _reentryTestHasHeat = false;
+  private _reentryTestHeat = 0;
+  private _reentryTestHasMach = false;
+  private _reentryTestMach = 0;
+  private _reentryTestHasVhf = false;
+  private _reentryTestVhf = false;
   private comfortRoll = true;
   private firstPersonOnFoot = false;
   private prevExteriorMode: Exclude<VehicleMode, 'boarding'> = 'aircraft';
@@ -495,6 +546,7 @@ export class FluidSimEngine {
     aglM: 0,
     waterDepthM: 0,
     discoveredSet: this.discoveredSecrets,
+    includeOuterFrontier: true,
   };
   private readonly _lastClaimResult: SecretClaimResult = createEmptyClaimResult();
   private readonly _eyePosScratch: Vec3 = { x: 0, y: 0, z: 0 };
@@ -847,6 +899,14 @@ export class FluidSimEngine {
     resetOnFootLocomotionAux(this.onFootAux);
     this.parkourState = createParkourState();
     this.parkourCourse = getParkourCourseByWorld(this.activeWorldId) ?? null;
+    this.secretApproachPieces = getSecretApproachPieces(this.activeWorldId, this.terrain);
+    if (this.parkourCourse && this.secretApproachPieces.length > 0) {
+      this.parkourPhysicsPieces = [...this.parkourCourse.pieces, ...this.secretApproachPieces];
+    } else if (this.parkourCourse) {
+      this.parkourPhysicsPieces = this.parkourCourse.pieces;
+    } else {
+      this.parkourPhysicsPieces = this.secretApproachPieces;
+    }
     this.worldInteractables = buildWorldInteractables(
       this.activeWorldId,
       this._terrainHeightQuery,
@@ -930,6 +990,7 @@ export class FluidSimEngine {
     this._prevToolScannerHeld = false;
     this._prevToolGrappleHeld = false;
     this._prevToolCancelHeld = false;
+    this.clearReentryTestState();
     // Synthesize geothermal updraft plumes above volcano_vent landmarks only when no encounter
     // thermal already sits within 90 m horizontally (prevents double-stacking on Vulcan-79).
     const geothermalThermals: ThermalColumnDef[] = this.landmarks
@@ -1757,6 +1818,10 @@ export class FluidSimEngine {
     return this.parkourCourse;
   }
 
+  public getSecretApproachPieces(): readonly ResolvedParkourPiece[] {
+    return this.secretApproachPieces;
+  }
+
   public getWorldInteractables(): Readonly<WorldInteractableRegistry> {
     return this.worldInteractables;
   }
@@ -1805,6 +1870,101 @@ export class FluidSimEngine {
 
   public getSpaceDynamicsTelemetry(): Readonly<SpaceDynamicsTelemetry> {
     return this._spaceTelemetry;
+  }
+
+  public clearReentryTestState(): void {
+    this._reentryTestActive = false;
+    this._reentryTestHasKarman = false;
+    this._reentryTestKarman = 0;
+    this._reentryTestHasHeat = false;
+    this._reentryTestHeat = 0;
+    this._reentryTestHasMach = false;
+    this._reentryTestMach = 0;
+    this._reentryTestHasVhf = false;
+    this._reentryTestVhf = false;
+  }
+
+  /**
+   * Deterministic reentry test/preview hook that persists requested Mach, heat, Kármán fraction,
+   * and VHF blackout state across subsequent `step()` ticks until cleared or `initWorld()` runs.
+   */
+  public applyReentryTestState(opts: ReentryTestStateOpts | null): void {
+    if (!opts) {
+      this.clearReentryTestState();
+      return;
+    }
+    const player = this.getPlayer();
+    if (!player) return;
+
+    this._reentryTestActive = true;
+    if (typeof opts.karmanFraction === 'number' && Number.isFinite(opts.karmanFraction)) {
+      const frac = clamp(opts.karmanFraction, 0, 1.5);
+      this._reentryTestHasKarman = true;
+      this._reentryTestKarman = frac;
+      player.aero.karmanFraction = frac;
+      player.pos.y = this.atmoProfile.karmanAltitudeM * frac;
+      player.prevPos.y = player.pos.y;
+    }
+    if (typeof opts.heatFactor === 'number' && Number.isFinite(opts.heatFactor)) {
+      const heat = clamp(opts.heatFactor, 0, 1);
+      this._reentryTestHasHeat = true;
+      this._reentryTestHeat = heat;
+      player.aero.reentryHeatFactor = heat;
+      if (player.flight) player.flight.reentryHeat = heat;
+    }
+    if (typeof opts.machNumber === 'number' && Number.isFinite(opts.machNumber)) {
+      const mach = Math.max(0, opts.machNumber);
+      this._reentryTestHasMach = true;
+      this._reentryTestMach = mach;
+      player.aero.machNumber = mach;
+      this._spaceTelemetry.machNumber = mach;
+      const sos = Math.max(
+        100,
+        player.aero.speedOfSound || computeSpeedOfSound(player.aero.tempC ?? 15)
+      );
+      const targetSpeed = mach * sos;
+      let dx = 0;
+      let dy = 0;
+      let dz = -1;
+      const sd = opts.speedDir;
+      if (
+        sd &&
+        Number.isFinite(sd.x) &&
+        Number.isFinite(sd.y) &&
+        Number.isFinite(sd.z)
+      ) {
+        const sLen = Math.hypot(sd.x, sd.y, sd.z);
+        if (sLen > 1e-4) {
+          dx = sd.x / sLen;
+          dy = sd.y / sLen;
+          dz = sd.z / sLen;
+        }
+      } else {
+        const qx = player.quat.x;
+        const qy = player.quat.y;
+        const qz = player.quat.z;
+        const qw = player.quat.w;
+        const fx = -2 * (qx * qz + qw * qy);
+        const fy = 2 * (qw * qx - qy * qz);
+        const fz = -(1 - 2 * (qx * qx + qy * qy));
+        const fLen = Math.hypot(fx, fy, fz);
+        if (fLen > 1e-4) {
+          dx = fx / fLen;
+          dy = fy / fLen;
+          dz = fz / fLen;
+        }
+      }
+      player.vel.x = dx * targetSpeed;
+      player.vel.y = dy * targetSpeed;
+      player.vel.z = dz * targetSpeed;
+      player.aero.airspeed = targetSpeed;
+    }
+    if (typeof opts.vhfBlackout === 'boolean') {
+      this._reentryTestHasVhf = true;
+      this._reentryTestVhf = opts.vhfBlackout;
+      this.vhfBlackoutState.blackoutActive = opts.vhfBlackout;
+      this.vhfBlackoutState.signalStrength = opts.vhfBlackout ? 0 : 1;
+    }
   }
 
   public getNearestInteractable(): Readonly<NearestInteractableResult> {
@@ -2303,8 +2463,131 @@ export class FluidSimEngine {
     return true;
   }
 
+  private isExpeditionMode(): boolean {
+    return Boolean(this.getPlayer()?.flight?.expedition);
+  }
+
+  private getSecretFilterSet(worldId: FlightWorld): ReadonlySet<string> {
+    if (this.isExpeditionMode()) {
+      return this.discoveredSecrets;
+    }
+    const filtered = this._scannerFilterSet;
+    filtered.clear();
+    for (const id of this.discoveredSecrets) {
+      filtered.add(id);
+    }
+    const sites = getSecretsForWorld(worldId);
+    for (let i = 0; i < sites.length; i++) {
+      if (sites[i].requiresCrownPad) {
+        filtered.add(sites[i].id);
+      }
+    }
+    return filtered;
+  }
+
+  private findParkourPieceById(id: string): ResolvedParkourPiece | null {
+    if (!id) return null;
+    const pieces = this.parkourPhysicsPieces;
+    for (let i = 0; i < pieces.length; i++) {
+      if (pieces[i].id === id) return pieces[i];
+    }
+    return null;
+  }
+
+  private findSupportingParkourPieceAt(x: number, y: number, z: number): ResolvedParkourPiece | null {
+    const pieces = this.parkourPhysicsPieces;
+    let best: ResolvedParkourPiece | null = null;
+    let bestDelta = 0.55;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent' || p.kind === 'springboard') continue;
+      if (p.extraObbs.length > 0) {
+        for (let j = 0; j < p.extraObbs.length; j++) {
+          const sub = p.extraObbs[j];
+          const topY = sub.cy + sub.hy;
+          const dy = Math.abs(y - topY);
+          if (dy <= bestDelta && isPointInsideParkourObbXZ(x, z, sub, 0.34)) {
+            best = p;
+            bestDelta = dy;
+            this._supportDeckTopY = topY;
+          }
+        }
+      } else {
+        const topY = p.obb.cy + p.obb.hy;
+        const dy = Math.abs(y - topY);
+        if (dy <= bestDelta && isPointInsideParkourObbXZ(x, z, p.obb, 0.34)) {
+          best = p;
+          bestDelta = dy;
+          this._supportDeckTopY = topY;
+        }
+      }
+    }
+    return best;
+  }
+
+  private applyThinIceSurfaceOverride(
+    x: number,
+    y: number,
+    z: number,
+    surf: SurfaceMaterialSample
+  ): WorldInteractable | null {
+    const patches = this.worldInteractables.thinIcePatches;
+    for (let i = 0; i < patches.length; i++) {
+      const patch = patches[i];
+      if (!patch.active || patch.fractureState === 'ruptured') continue;
+      const dx = x - patch.pos.x;
+      const dz = z - patch.pos.z;
+      const r = patch.interactRadius + 0.34;
+      if (Math.abs(y - patch.pos.y) <= 2.2 && dx * dx + dz * dz <= r * r) {
+        surf.kind = 'ice';
+        surf.friction = 0.08;
+        surf.dragCoeff = 0.011;
+        surf.groundHeight = patch.pos.y;
+        surf.effectiveSurfaceY = patch.pos.y;
+        surf.waterHeight = Math.min(surf.waterHeight, patch.pos.y);
+        surf.isOverWater = false;
+        surf.normal.x = 0;
+        surf.normal.y = 1;
+        surf.normal.z = 0;
+        return patch;
+      }
+    }
+    return null;
+  }
+
+  private sampleFootSupportY(
+    fx: number,
+    fz: number,
+    fallbackY: number,
+    activePiece: ResolvedParkourPiece | null,
+    activeThinIce: WorldInteractable | null
+  ): number {
+    if (activeThinIce && activeThinIce.fractureState !== 'ruptured') {
+      const dx = fx - activeThinIce.pos.x;
+      const dz = fz - activeThinIce.pos.z;
+      const r = activeThinIce.interactRadius + 0.34;
+      if (dx * dx + dz * dz <= r * r) {
+        return activeThinIce.pos.y;
+      }
+    }
+    if (activePiece) {
+      if (activePiece.extraObbs.length > 0) {
+        for (let j = 0; j < activePiece.extraObbs.length; j++) {
+          const sub = activePiece.extraObbs[j];
+          if (isPointInsideParkourObbXZ(fx, fz, sub, 0.25)) {
+            return sub.cy + sub.hy;
+          }
+        }
+      } else if (isPointInsideParkourObbXZ(fx, fz, activePiece.obb, 0.25)) {
+        return activePiece.obb.cy + activePiece.obb.hy;
+      }
+    }
+    const h = this.terrain.heightAt(fx, fz);
+    return Number.isFinite(h) ? h : fallbackY;
+  }
+
   private isNearParkourPiece(x: number, z: number): boolean {
-    const pieces = this.parkourCourse ? this.parkourCourse.pieces : EMPTY_PARKOUR_PIECES;
+    const pieces = this.parkourPhysicsPieces;
     for (let i = 0; i < pieces.length; i++) {
       const obb = pieces[i].obb;
       const dx = obb.cx - x;
@@ -2318,9 +2601,11 @@ export class FluidSimEngine {
 
   private evaluateSpeederDiscovery(): void {
     const worldId = this.getActiveWorldId();
+    const secretFilter = this.getSecretFilterSet(worldId);
+    const includeOuterFrontier = this.terrain.extended;
     if (this.vehicleMode === 'hoverboard') {
       const hb = this.hoverboard;
-      evaluateHarmonicScanner(this.scannerOut, hb.pos, hb.yaw, worldId, this.discoveredSecrets);
+      evaluateHarmonicScanner(this.scannerOut, hb.pos, hb.yaw, worldId, secretFilter, includeOuterFrontier);
       const cCtx = this._secretClaimCtx;
       cCtx.worldId = worldId;
       cCtx.pos = hb.pos;
@@ -2330,14 +2615,15 @@ export class FluidSimEngine {
       const effY = waterH > -900 && waterH > groundH ? waterH : groundH;
       cCtx.aglM = Math.max(0, hb.pos.y - effY);
       cCtx.waterDepthM = waterH > -900 ? Math.max(0, waterH - groundH) : 0;
-      cCtx.discoveredSet = this.discoveredSecrets;
+      cCtx.discoveredSet = secretFilter;
+      cCtx.includeOuterFrontier = includeOuterFrontier;
       checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
       if (!this.recordDiscoveryFromClaim(hb.pos, 'hoverboard')) {
         this._wrongModeHint = this._lastClaimResult.wrongModeHint;
       }
     } else if (this.vehicleMode === 'windsurf') {
       const ws = this.windsurf;
-      evaluateHarmonicScanner(this.scannerOut, ws.pos, ws.headingRad, worldId, this.discoveredSecrets);
+      evaluateHarmonicScanner(this.scannerOut, ws.pos, ws.headingRad, worldId, secretFilter, includeOuterFrontier);
       this._wrongModeHint = null;
     }
   }
@@ -2460,12 +2746,30 @@ export class FluidSimEngine {
       this.simTime,
       this._surfaceSample
     );
+    const supportThinIce = this.applyThinIceSurfaceOverride(srcX, srcY, srcZ, surf);
+    const supportDeck = supportThinIce
+      ? null
+      : this.findSupportingParkourPieceAt(srcX, srcY, srcZ);
+    if (supportDeck) {
+      const deckTopY = this._supportDeckTopY;
+      surf.kind = mapParkourMaterialToSurfaceKind(supportDeck.materialTag);
+      surf.groundHeight = deckTopY;
+      surf.effectiveSurfaceY = deckTopY;
+      surf.waterHeight = Math.min(surf.waterHeight, deckTopY);
+      surf.isOverWater = false;
+      surf.normal.x = 0;
+      surf.normal.y = 1;
+      surf.normal.z = 0;
+    }
 
     const waterDepth = Math.max(0, surf.waterHeight - surf.groundHeight);
     const aglBeforeDismount = Math.max(0, srcY - surf.effectiveSurfaceY);
     let spawnY = srcY;
     let grounded = false;
-    if (spawnY < surf.groundHeight) {
+    if (supportDeck) {
+      spawnY = this._supportDeckTopY;
+      grounded = true;
+    } else if (spawnY < surf.groundHeight) {
       spawnY = surf.groundHeight;
       grounded = waterDepth < 1.15;
     } else if (Math.abs(spawnY - surf.effectiveSurfaceY) <= 2.5 && Math.abs(srcVy) < 1.5) {
@@ -2512,6 +2816,9 @@ export class FluidSimEngine {
     ofs.groundHeight = surf.groundHeight;
     ofs.waterHeight = surf.waterHeight;
     ofs.waterDepth = waterDepth;
+    ofs.wading = false;
+    ofs.swimming = false;
+    ofs.hydroSkipping = false;
     ofs.lastSurfaceNormal.x = surf.normal.x;
     ofs.lastSurfaceNormal.y = surf.normal.y;
     ofs.lastSurfaceNormal.z = surf.normal.z;
@@ -2520,6 +2827,14 @@ export class FluidSimEngine {
     ofs.wallRunSide = 0;
     ofs.wallRunTimer = 0;
     ofs.ledgeGrabActive = false;
+    ofs.vineAnchorId = '';
+    ofs.contactLockL = 0;
+    ofs.contactLockR = 0;
+    ofs.footLockL = 0;
+    ofs.footLockR = 0;
+    ofs.headLookTarget.x = 0;
+    ofs.headLookTarget.y = 0;
+    ofs.headLookTarget.z = 0;
     ofs.firstPerson = this.firstPersonOnFoot;
     ofs.comfortRoll = this.comfortRoll;
     ofs.active = true;
@@ -2543,8 +2858,8 @@ export class FluidSimEngine {
     ps.prevYawRad = srcYaw;
     ps.grounded = grounded;
     ps.mode = grounded ? 'ground' : 'air';
-    ps.activePieceId = '';
-    ps.activePieceKind = '';
+    ps.activePieceId = supportDeck ? supportDeck.id : '';
+    ps.activePieceKind = supportDeck ? supportDeck.kind : '';
     ps.stateTimer = 0;
     ps.wallCooldownTimer = 0;
     ps.ledgeCooldownTimer = 0;
@@ -2787,6 +3102,13 @@ export class FluidSimEngine {
       this.simTime,
       this._surfaceSample
     );
+    const activeThinIceSupport = this.applyThinIceSurfaceOverride(
+      ofs.pos.x,
+      ofs.pos.y,
+      ofs.pos.z,
+      surf
+    );
+    const wasGroundedAtTickStart = ofs.grounded;
 
     const preX = ofs.pos.x;
     const preY = ofs.pos.y;
@@ -2840,7 +3162,7 @@ export class FluidSimEngine {
     ps.vz = preVz;
     ps.yawRad = ofs.yaw;
 
-    const pieces = this.parkourCourse ? this.parkourCourse.pieces : EMPTY_PARKOUR_PIECES;
+    const pieces = this.parkourPhysicsPieces;
     stepParkour(
       ps,
       this._parkourOut,
@@ -2877,6 +3199,7 @@ export class FluidSimEngine {
     const useParkour =
       !inWater && (po.activePieceId !== '' || hasParkourEvent || hasActiveParkourMode);
 
+    let activeParkourPiece: ResolvedParkourPiece | null = null;
     if (useParkour) {
       this._prevUsedParkour = true;
       ofs.pos.x = po.x;
@@ -2891,11 +3214,117 @@ export class FluidSimEngine {
       ofs.flowSpeed = po.horizSpeed;
       ofs.wallRunSide = po.wallSideSign < 0 ? -1 : po.wallSideSign > 0 ? 1 : 0;
       ofs.ledgeGrabActive = ps.mode === 'ledge_hang' || ps.mode === 'ledge_mantle';
+      ofs.vineAnchorId = ps.mode === 'vine_swing' ? ps.activePieceId : '';
+      if (ofs.ledgeGrabActive) {
+        ofs.ledgeTarget.x = ps.ledgeTargetX;
+        ofs.ledgeTarget.y = ps.ledgeTargetY;
+        ofs.ledgeTarget.z = ps.ledgeTargetZ;
+      }
+      ofs.handTargetL.x = po.handTargetLX;
+      ofs.handTargetL.y = po.handTargetLY;
+      ofs.handTargetL.z = po.handTargetLZ;
+      ofs.handTargetR.x = po.handTargetRX;
+      ofs.handTargetR.y = po.handTargetRY;
+      ofs.handTargetR.z = po.handTargetRZ;
+      ofs.contactLockL = po.contactLockL;
+      ofs.contactLockR = po.contactLockR;
+
       if ((hasActiveParkourMode || hasParkourEvent) && po.activeVerb !== 'none') {
         ofs.parkourVerb = mapParkourVerbToKind(po.activeVerb, po.wallSideSign);
       } else if (ps.mode === 'ground') {
         ofs.parkourVerb =
           po.activeVerb === 'sprint_ramp' && po.horizSpeed >= 5.0 ? 'sprint_ramp' : 'none';
+      }
+
+      if (po.activePieceId !== '' && (po.grounded || po.wallSideSign !== 0)) {
+        activeParkourPiece = this.findParkourPieceById(po.activePieceId);
+        ofs.surfaceKind = mapParkourMaterialToSurfaceKind(activeParkourPiece?.materialTag);
+        ofs.wading = false;
+        ofs.swimming = false;
+        ofs.hydroSkipping = false;
+        if (po.grounded) {
+          ofs.groundHeight = po.y;
+          ofs.waterDepth = 0;
+          if (ps.surfaceNormalY > 0.5) {
+            ofs.lastSurfaceNormal.x = ps.surfaceNormalX;
+            ofs.lastSurfaceNormal.y = ps.surfaceNormalY;
+            ofs.lastSurfaceNormal.z = ps.surfaceNormalZ;
+          } else {
+            ofs.lastSurfaceNormal.x = 0;
+            ofs.lastSurfaceNormal.y = 1;
+            ofs.lastSurfaceNormal.z = 0;
+          }
+          this.onFootAux.airtimeSec = 0;
+          if (!wasGroundedAtTickStart) {
+            ofs.lastLandingSeq = (ofs.lastLandingSeq ?? 0) + 1;
+            this._onFootEvents.landedThisTick = true;
+            this._onFootEvents.impactSpeedMps = Math.max(0, -preVy);
+            this.onFootAux.lastImpactSpeedMps = Math.max(0, -preVy);
+            this.onFootAux.landingCompression = clamp(Math.abs(preVy) / 10, 0.08, 0.9);
+          }
+        } else {
+          ofs.groundHeight = Math.max(ofs.groundHeight, po.y);
+          ofs.wallNormal.x = ps.wallNormalX;
+          ofs.wallNormal.y = 0;
+          ofs.wallNormal.z = ps.wallNormalZ;
+          ofs.lastSurfaceNormal.x = ps.wallNormalX;
+          ofs.lastSurfaceNormal.y = 0;
+          ofs.lastSurfaceNormal.z = ps.wallNormalZ;
+        }
+        this.onFootAux.wasGrounded = po.grounded;
+        this.onFootAux.wasInWater = false;
+        this.onFootAux.sliding = ps.mode === 'slide';
+        this.onFootAux.crouching = ps.mode === 'ground' && inp.crouchOrSlide;
+        if (
+          po.horizSpeed > 0.35 &&
+          ps.mode !== 'slide' &&
+          ps.mode !== 'skill_roll' &&
+          ps.mode !== 'stumble'
+        ) {
+          stepOnFootStridePhase(
+            ofs,
+            this.onFootAux,
+            po.horizSpeed,
+            gSurface,
+            dt,
+            false,
+            0,
+            this._onFootEvents
+          );
+        }
+      } else if (hasActiveParkourMode || po.activePieceId !== '') {
+        activeParkourPiece = this.findParkourPieceById(po.activePieceId);
+        this.onFootAux.wasGrounded = po.grounded;
+      }
+
+      if (ps.mode === 'wall_run') {
+        this.onFootAux.poseKind = po.wallSideSign < 0 ? 'wall_run_left' : 'wall_run_right';
+      } else if (ps.mode === 'wall_climb') {
+        this.onFootAux.poseKind = 'wall_climb';
+      } else if (ps.mode === 'vault') {
+        this.onFootAux.poseKind = 'vaulting';
+      } else if (ps.mode === 'ledge_hang' || ps.mode === 'ledge_mantle') {
+        this.onFootAux.poseKind = 'mantling';
+      } else if (ps.mode === 'vine_swing') {
+        this.onFootAux.poseKind = 'vine_swing';
+      } else if (ps.mode === 'skill_roll') {
+        this.onFootAux.poseKind = 'skill_roll';
+      } else if (ps.mode === 'stumble') {
+        this.onFootAux.poseKind = 'stumble';
+      } else if (ps.mode === 'slide') {
+        this.onFootAux.poseKind = 'sliding';
+      } else if (!po.grounded) {
+        this.onFootAux.poseKind = 'airborne_fall';
+      } else if (inp.crouchOrSlide) {
+        this.onFootAux.poseKind = 'crouching';
+      } else if (po.horizSpeed >= 6.2) {
+        this.onFootAux.poseKind = 'sprinting';
+      } else if (po.horizSpeed >= 3.2) {
+        this.onFootAux.poseKind = 'jogging';
+      } else if (po.horizSpeed >= 0.25) {
+        this.onFootAux.poseKind = 'walking';
+      } else {
+        this.onFootAux.poseKind = 'standing_idle';
       }
     } else {
       if (this._prevUsedParkour) {
@@ -2904,6 +3333,9 @@ export class FluidSimEngine {
       }
       ofs.wallRunSide = 0;
       ofs.ledgeGrabActive = false;
+      ofs.vineAnchorId = '';
+      ofs.contactLockL = 0;
+      ofs.contactLockR = 0;
       ps.x = ofs.pos.x;
       ps.y = ofs.pos.y;
       ps.z = ofs.pos.z;
@@ -3026,8 +3458,17 @@ export class FluidSimEngine {
       player.harmony = clamp(player.harmony + this._toolOut.repairDelta * 100, 0, 100);
     }
 
-    // Passive Harmonic Resonance Scanner (strictly anti-spoiler)
-    evaluateHarmonicScanner(this.scannerOut, ofs.pos, ofs.yaw, worldId, this.discoveredSecrets);
+    // Passive Harmonic Resonance Scanner (strictly anti-spoiler; Sortie masks requiresCrownPad)
+    const secretFilter = this.getSecretFilterSet(worldId);
+    const includeOuterFrontier = this.terrain.extended;
+    evaluateHarmonicScanner(
+      this.scannerOut,
+      ofs.pos,
+      ofs.yaw,
+      worldId,
+      secretFilter,
+      includeOuterFrontier
+    );
 
     // Tier-3 hidden secret physical discovery claim (on_foot, submerged, and parkour)
     const cCtx = this._secretClaimCtx;
@@ -3038,16 +3479,21 @@ export class FluidSimEngine {
     cCtx.activeMode = primaryMode;
     cCtx.aglM = Math.max(0, ofs.pos.y - ofs.groundHeight);
     cCtx.waterDepthM = ofs.waterDepth;
-    cCtx.discoveredSet = this.discoveredSecrets;
+    cCtx.discoveredSet = secretFilter;
+    cCtx.includeOuterFrontier = includeOuterFrontier;
     checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
     let claimedSecret = this.recordDiscoveryFromClaim(ofs.pos, primaryMode);
     let pendingWrongModeHint = claimedSecret ? null : this._lastClaimResult.wrongModeHint;
 
     if (!claimedSecret && primaryMode !== 'submerged') {
+      const hasRealParkourVerb =
+        (ofs.parkourVerb !== 'none' && ofs.parkourVerb !== 'sprint_ramp') ||
+        (ps.lastVerb !== 'none' && ps.lastVerb !== 'sprint_ramp') ||
+        (po.activeVerb !== 'none' && po.activeVerb !== 'sprint_ramp');
       const parkourEligible =
-        ofs.parkourVerb !== 'none' ||
-        hasActiveParkourMode ||
-        (ofs.chainRank > 0 && ofs.chainTimer > 0) ||
+        hasRealParkourVerb ||
+        (hasActiveParkourMode && ps.mode !== 'stumble') ||
+        po.flowChainCount >= 1 ||
         this.isNearParkourPiece(ofs.pos.x, ofs.pos.z);
       if (parkourEligible) {
         cCtx.activeMode = 'parkour';
@@ -3088,12 +3534,19 @@ export class FluidSimEngine {
           ofs.grounded = false;
           ofs.swimming = icePatch.waterHeight > icePatch.groundHeight + 0.5;
           ofs.wading = !ofs.swimming && icePatch.waterHeight > icePatch.groundHeight + 0.05;
+          if (ofs.swimming || ofs.wading) {
+            ofs.surfaceKind = 'water';
+          }
           ofs.waterDepth =
             icePatch.waterHeight > -900
               ? Math.max(0, icePatch.waterHeight - icePatch.groundHeight)
               : ofs.waterDepth;
           ofs.frostLoad = clamp(ofs.frostLoad + 0.42, 0, 1);
           ofs.stamina = clamp(ofs.stamina - 0.25, 0, 1);
+          ofs.footLockL = 0;
+          ofs.footLockR = 0;
+          this.onFootAux.wasGrounded = false;
+          this.onFootAux.poseKind = ofs.swimming ? 'swimming' : 'airborne_fall';
           ps.y = ofs.pos.y;
           ps.vy = ofs.vel.y;
           ps.grounded = false;
@@ -3172,6 +3625,78 @@ export class FluidSimEngine {
         this._lastInteractableEvent = ev;
         this._interactableEvents.push(ev);
       }
+    }
+
+    // Finalize live zero-GC foot contact IK targets (with exact terrain/deck/thin-ice heights)
+    updateOnFootContactTargets(ofs, this.onFootAux);
+    if (ofs.grounded && (ofs.footLockL > 0 || ofs.footLockR > 0)) {
+      const iceForFeet =
+        activeThinIceSupport && activeThinIceSupport.fractureState !== 'ruptured'
+          ? activeThinIceSupport
+          : null;
+      ofs.footContactL.y = this.sampleFootSupportY(
+        ofs.footContactL.x,
+        ofs.footContactL.z,
+        ofs.groundHeight,
+        activeParkourPiece,
+        iceForFeet
+      );
+      ofs.footContactR.y = this.sampleFootSupportY(
+        ofs.footContactR.x,
+        ofs.footContactR.z,
+        ofs.groundHeight,
+        activeParkourPiece,
+        iceForFeet
+      );
+    }
+
+    // Populate live zero-GC headLookTarget (nearest interactable -> parkour piece ahead -> look ray)
+    const eyeX = ofs.pos.x;
+    const eyeY = ofs.pos.y + 1.62;
+    const eyeZ = ofs.pos.z;
+    const cosLookP = Math.cos(ofs.pitch);
+    const lookDirX = -Math.sin(ofs.yaw) * cosLookP;
+    const lookDirY = Math.sin(ofs.pitch);
+    const lookDirZ = -Math.cos(ofs.yaw) * cosLookP;
+    let lookSet = false;
+    if (nearestItem && this._nearestInteractableOut.distM <= 24) {
+      ofs.headLookTarget.x = nearestItem.anchorPos.x;
+      ofs.headLookTarget.y = nearestItem.anchorPos.y;
+      ofs.headLookTarget.z = nearestItem.anchorPos.z;
+      lookSet = true;
+    } else if (activeParkourPiece && hasActiveParkourMode) {
+      ofs.headLookTarget.x = activeParkourPiece.x;
+      ofs.headLookTarget.y = activeParkourPiece.deckY + (activeParkourPiece.kind === 'vine_anchor' ? 0 : 0.3);
+      ofs.headLookTarget.z = activeParkourPiece.z;
+      lookSet = true;
+    } else if (this.parkourPhysicsPieces.length > 0) {
+      const pcs = this.parkourPhysicsPieces;
+      let bestDistSq = 20 * 20;
+      let bestPiece: ResolvedParkourPiece | null = null;
+      for (let i = 0; i < pcs.length; i++) {
+        const pc = pcs[i];
+        const dx = pc.x - eyeX;
+        const dy = pc.deckY - eyeY;
+        const dz = pc.z - eyeZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 1.0 || dSq > bestDistSq) continue;
+        const hInv = 1 / Math.sqrt(dSq);
+        if ((dx * lookDirX + dz * lookDirZ) * hInv > 0.25 && Math.abs(dy) < 12) {
+          bestDistSq = dSq;
+          bestPiece = pc;
+        }
+      }
+      if (bestPiece) {
+        ofs.headLookTarget.x = bestPiece.x;
+        ofs.headLookTarget.y = bestPiece.deckY + (bestPiece.kind === 'vine_anchor' ? 0 : 0.3);
+        ofs.headLookTarget.z = bestPiece.z;
+        lookSet = true;
+      }
+    }
+    if (!lookSet) {
+      ofs.headLookTarget.x = eyeX + lookDirX * 12;
+      ofs.headLookTarget.y = eyeY + lookDirY * 12;
+      ofs.headLookTarget.z = eyeZ + lookDirZ * 12;
     }
 
     // Keep accessibility/camera toggles synchronized & clear per-tick look/tool pulse deltas
@@ -4214,6 +4739,20 @@ export class FluidSimEngine {
           1
         );
       }
+      const hasReentryOverride =
+        this._reentryTestActive && craft.isPlayer && this.vehicleMode === 'aircraft' && !flight.chorus;
+      if (hasReentryOverride) {
+        if (this._reentryTestHasKarman) {
+          aeroBreakout.karmanFraction = this._reentryTestKarman;
+        }
+        if (this._reentryTestHasHeat) {
+          aeroBreakout.reentryHeatFactor = this._reentryTestHeat;
+        }
+      }
+      const effMachNumber =
+        hasReentryOverride && this._reentryTestHasMach
+          ? this._reentryTestMach
+          : wrench.machNumber;
       const rawAtmosphereLayer = classifyAtmosphereLayer(craft.pos.y, atmoProfile);
       const atmosphereLayer =
         !expedition && rawAtmosphereLayer === 'EXOSPHERE' ? 'MESOSPHERE' : rawAtmosphereLayer;
@@ -4240,9 +4779,13 @@ export class FluidSimEngine {
 
       if (craft.isPlayer && this.vehicleMode === 'aircraft') {
         if (expedition && !flight.chorus) {
-          stepMachBoomDetector(this.machBoomState, wrench.machNumber, centerFlow.density);
+          stepMachBoomDetector(this.machBoomState, effMachNumber, centerFlow.density);
           computeMaxQEnvelope(qDyn, atmoProfile.maxQDynamicPressurePa, this._maxQEnvOut);
           stepVhfPlasmaBlackout(this.vhfBlackoutState, aeroBreakout.reentryHeatFactor, false);
+          if (hasReentryOverride && this._reentryTestHasVhf) {
+            this.vhfBlackoutState.blackoutActive = this._reentryTestVhf;
+            this.vhfBlackoutState.signalStrength = this._reentryTestVhf ? 0 : 1;
+          }
           stepCloudPunchThrough(
             this.cloudPunchState,
             cSample.inCloudFactor,
@@ -4251,7 +4794,7 @@ export class FluidSimEngine {
             this.climate.config.cloudTopY,
             dt
           );
-          this._spaceTelemetry.machNumber = wrench.machNumber;
+          this._spaceTelemetry.machNumber = effMachNumber;
           this._spaceTelemetry.machBoomActive = this.machBoomState.supersonic;
           this._spaceTelemetry.sonicBoomCrossedThisTick = this.machBoomState.sonicBoomCrossedThisTick;
           this._spaceTelemetry.boomStrength = this.machBoomState.boomStrength;
@@ -4265,6 +4808,10 @@ export class FluidSimEngine {
             stepVhfPlasmaBlackout(this.vhfBlackoutState, 0, true);
           } else {
             resetVhfPlasmaBlackoutState(this.vhfBlackoutState);
+            if (hasReentryOverride && this._reentryTestHasVhf) {
+              this.vhfBlackoutState.blackoutActive = this._reentryTestVhf;
+              this.vhfBlackoutState.signalStrength = this._reentryTestVhf ? 0 : 1;
+            }
           }
           this.cloudPunchState.punchedInThisTick = false;
           this.cloudPunchState.punchedOutThisTick = false;
@@ -4275,7 +4822,7 @@ export class FluidSimEngine {
           this._maxQEnvOut.structuralRumble = 0;
           this._maxQEnvOut.condensationCollar = 0;
           this._maxQEnvOut.overstressed = false;
-          this._spaceTelemetry.machNumber = wrench.machNumber;
+          this._spaceTelemetry.machNumber = effMachNumber;
           this._spaceTelemetry.machBoomActive = false;
           this._spaceTelemetry.sonicBoomCrossedThisTick = false;
           this._spaceTelemetry.boomStrength = 0;
@@ -4468,7 +5015,7 @@ export class FluidSimEngine {
         waterfallProximity: cSample.waterfallProximity,
         climateId: this.climate.config.id,
         icingFactor,
-        machNumber: wrench.machNumber,
+        machNumber: effMachNumber,
         speedOfSound: wrench.speedOfSound,
         prandtlGlauertFactor: wrench.prandtlGlauertFactor,
         tailDownwashRad: wrench.tailDownwashRad,
@@ -4566,12 +5113,15 @@ export class FluidSimEngine {
         const fwdZ = -(1 - 2 * (qx * qx + qy * qy));
         const yawRad = Math.atan2(-fwdX, -fwdZ);
         const worldId = this.getActiveWorldId();
+        const secretFilter = this.getSecretFilterSet(worldId);
+        const includeOuterFrontier = this.terrain.extended;
         evaluateHarmonicScanner(
           this.scannerOut,
           pDisc.pos,
           yawRad,
           worldId,
-          this.discoveredSecrets
+          secretFilter,
+          includeOuterFrontier
         );
         const cCtx = this._secretClaimCtx;
         cCtx.worldId = worldId;
@@ -4579,7 +5129,8 @@ export class FluidSimEngine {
         cCtx.activeMode = 'low_pass';
         cCtx.aglM = Math.max(0, pDisc.aero.agl ?? 0);
         cCtx.waterDepthM = pDisc.aero.waterDepth ?? 0;
-        cCtx.discoveredSet = this.discoveredSecrets;
+        cCtx.discoveredSet = secretFilter;
+        cCtx.includeOuterFrontier = includeOuterFrontier;
         checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
         if (!this.recordDiscoveryFromClaim(pDisc.pos, 'low_pass')) {
           this._wrongModeHint = this._lastClaimResult.wrongModeHint;

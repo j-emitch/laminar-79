@@ -130,9 +130,19 @@ export interface Pilot3DModel {
   setTierAccent(hex: number): void;
   setFirstPersonMode(enabled: boolean): void;
   setLocomotionContext(ctx: PilotLocomotionContext | null): void;
+  /** Zero-GC world-space 1P cranial eye position anchored to headPivot in spinePivot orientation frame. */
+  getFirstPersonEyeWorldPos(out: THREE.Vector3, pitchRad: number): THREE.Vector3;
   getDrawableStats(): PilotDrawableStats;
   dispose(): void;
 }
+
+// First-person cranial eye anchor relative to headPivot (oriented by spinePivot world quaternion).
+// Matches locomotionLab.ts DEFAULT_EYE_LOCAL_OFFSET ({0, 0.165, -0.125}) & pitch shift (0.032).
+const FP_EYE_OFFSET_X = 0;
+const FP_EYE_OFFSET_Y = 0.165;
+const FP_EYE_OFFSET_Z = -0.125;
+const FP_EYE_DOWN_DROP_M = 0.014;
+const FP_EYE_DOWN_FORWARD_SHIFT_M = 0.032;
 
 // Realistic ~1.78 m adult human proportions (feet soles at y = 0, facing -Z, +Y up, +X right)
 const ANKLE_HEIGHT = PILOT_RIG_METRICS.ankleHeight;
@@ -241,13 +251,13 @@ function applySuitVisorFresnelRim(
   vec3 pilotRimN = pilotRimNLen > 1e-4 ? normal / pilotRimNLen : vec3(0.0, 0.0, 1.0);
   float pilotRimVLen = length(vViewPosition);
   vec3 pilotRimV = pilotRimVLen > 1e-4 ? vViewPosition / pilotRimVLen : vec3(0.0, 0.0, 1.0);
-  #if defined(NUM_DIR_LIGHTS) && NUM_DIR_LIGHTS > 0
+  #if NUM_DIR_LIGHTS > 0
     float pilotRimLLen = length(directionalLights[0].direction);
     vec3 pilotRimL = pilotRimLLen > 1e-4 ? directionalLights[0].direction / pilotRimLLen : normalize(vec3(0.35, 0.72, 0.58));
   #else
     vec3 pilotRimL = normalize(vec3(0.35, 0.72, 0.58));
   #endif
-  #if defined(NUM_HEMI_LIGHTS) && NUM_HEMI_LIGHTS > 0
+  #if NUM_HEMI_LIGHTS > 0
     vec3 pilotRimSky = clamp(hemisphereLights[0].skyColor, vec3(0.18), vec3(1.10));
   #else
     vec3 pilotRimSky = vec3(0.56, 0.74, 0.96);
@@ -377,6 +387,8 @@ interface PoseState {
   rightKneePole: THREE.Vector3;
   fingerCurlL: number;
   fingerCurlR: number;
+  indexCurlL: number;
+  indexCurlR: number;
 }
 
 function createPoseState(): PoseState {
@@ -399,6 +411,8 @@ function createPoseState(): PoseState {
     rightKneePole: new THREE.Vector3(0.18, 0.05, -0.98),
     fingerCurlL: 0.28,
     fingerCurlR: 0.28,
+    indexCurlL: 0.28,
+    indexCurlR: 0.28,
   };
 }
 
@@ -421,6 +435,8 @@ function copyPoseState(dst: PoseState, src: PoseState): void {
   dst.rightKneePole.copy(src.rightKneePole);
   dst.fingerCurlL = src.fingerCurlL;
   dst.fingerCurlR = src.fingerCurlR;
+  dst.indexCurlL = src.indexCurlL;
+  dst.indexCurlR = src.indexCurlR;
 }
 
 function blendPoseState(dst: PoseState, target: PoseState, alpha: number): void {
@@ -442,6 +458,8 @@ function blendPoseState(dst: PoseState, target: PoseState, alpha: number): void 
   lerpVec3(dst.rightKneePole, target.rightKneePole, alpha);
   dst.fingerCurlL = lerp(dst.fingerCurlL, target.fingerCurlL, alpha);
   dst.fingerCurlR = lerp(dst.fingerCurlR, target.fingerCurlR, alpha);
+  dst.indexCurlL = lerp(dst.indexCurlL, target.indexCurlL, alpha);
+  dst.indexCurlR = lerp(dst.indexCurlR, target.indexCurlR, alpha);
 }
 
 interface ArmRig {
@@ -450,6 +468,7 @@ interface ArmRig {
   foreGroup: THREE.Group;
   handGroup: THREE.Group;
   fingerBlockPivot: THREE.Group;
+  indexFingerPivot: THREE.Group;
   thumbPivot: THREE.Group;
 }
 
@@ -1277,7 +1296,7 @@ export function createPilot3DModel(
     addColoredPart(handGroup, new THREE.BoxGeometry(0.076, 0.016, 0.014), COL_ARMOR, 0, -0.074, 0.016);
     addColoredPart(handGroup, new THREE.BoxGeometry(0.056, 0.006, 0.008), COL_BRASS, 0, -0.074, 0.023);
 
-    // Articulated 2-phalanx 4-finger cluster batched inside fingerBlockPivot
+    // Articulated 2-phalanx finger cluster (middle/ring/pinky) + independent index finger pivot
     const fingerBlockPivot = new THREE.Group();
     fingerBlockPivot.name = side < 0 ? 'pilot3d_fingers_l' : 'pilot3d_fingers_r';
     fingerBlockPivot.position.set(0, -0.084, 0);
@@ -1285,13 +1304,22 @@ export function createPilot3DModel(
 
     const fXOffsets = [-0.03, -0.01, 0.01, 0.028];
     const fScaleY = [0.95, 1.06, 0.98, 0.78];
+    const xMirror = side < 0 ? -1 : 1;
+
+    const indexFingerPivot = new THREE.Group();
+    indexFingerPivot.name = side < 0 ? 'pilot3d_index_l' : 'pilot3d_index_r';
+    indexFingerPivot.position.set(fXOffsets[0] * xMirror, -0.084, 0);
+    handGroup.add(indexFingerPivot);
+
     for (let i = 0; i < 4; i++) {
       const sy = fScaleY[i];
+      const targetPivot = i === 0 ? indexFingerPivot : fingerBlockPivot;
+      const fx = i === 0 ? 0 : fXOffsets[i] * xMirror;
       addColoredPart(
-        fingerBlockPivot,
+        targetPivot,
         new THREE.CapsuleGeometry(0.0098, 0.03, 4, 6),
         COL_GLOVE,
-        fXOffsets[i],
+        fx,
         -0.02 * sy,
         0,
         0.08,
@@ -1302,10 +1330,10 @@ export function createPilot3DModel(
         0.95
       );
       addColoredPart(
-        fingerBlockPivot,
+        targetPivot,
         new THREE.CapsuleGeometry(0.0088, 0.024, 4, 6),
         COL_GLOVE,
-        fXOffsets[i],
+        fx,
         -0.048 * sy,
         -0.006 * sy,
         0.34,
@@ -1316,10 +1344,10 @@ export function createPilot3DModel(
         0.92
       );
       addColoredPart(
-        fingerBlockPivot,
+        targetPivot,
         new THREE.BoxGeometry(0.015, 0.012, 0.011),
         COL_ARMOR,
-        fXOffsets[i],
+        fx,
         -0.006,
         0.008
       );
@@ -1335,7 +1363,7 @@ export function createPilot3DModel(
     addColoredPart(thumbPivot, new THREE.CapsuleGeometry(0.0122, 0.026, 4, 6), COL_GLOVE, 0, -0.016, 0);
     addColoredPart(thumbPivot, new THREE.CapsuleGeometry(0.0102, 0.02, 4, 6), COL_GLOVE, 0, -0.04, -0.006, 0.28);
 
-    return { upperGroup, elbowGroup, foreGroup, handGroup, fingerBlockPivot, thumbPivot };
+    return { upperGroup, elbowGroup, foreGroup, handGroup, fingerBlockPivot, indexFingerPivot, thumbPivot };
   }
 
   function buildLeg(side: -1 | 1): LegRig {
@@ -1461,9 +1489,10 @@ export function createPilot3DModel(
     bakeCreviceOnSubtree(a.upperGroup, 0.38, 0.1, 0.5);
     batchStaticSubtree(a.foreGroup, batchOpts());
     bakeCreviceOnSubtree(a.foreGroup, 0.38, 0.1, 0.5);
-    batchStaticSubtree(a.handGroup, batchOpts(new Set([a.fingerBlockPivot, a.thumbPivot])));
+    batchStaticSubtree(a.handGroup, batchOpts(new Set([a.fingerBlockPivot, a.indexFingerPivot, a.thumbPivot])));
     bakeCreviceOnSubtree(a.handGroup, 0.34, 0.08, 0.54);
     batchStaticSubtree(a.fingerBlockPivot, batchOpts());
+    batchStaticSubtree(a.indexFingerPivot, batchOpts());
     batchStaticSubtree(a.thumbPivot, batchOpts());
   }
 
@@ -1716,6 +1745,8 @@ export function createPilot3DModel(
   const tmpVecA = new THREE.Vector3();
   const tmpVecB = new THREE.Vector3();
   const tmpHoseEnd = new THREE.Vector3();
+  const tmpEyeSpineQuat = new THREE.Quaternion();
+  const tmpEyeOffset = new THREE.Vector3();
 
   const ikUpAxis = new THREE.Vector3();
   const ikRightAxis = new THREE.Vector3();
@@ -2496,6 +2527,24 @@ export function createPilot3DModel(
         break;
       }
     }
+
+    // Drive independent index finger curl for scanner/trigger tool poses (default matches 3-finger cluster).
+    const activeToolKind: JourneymanToolKind = locState.hasActiveTool
+      ? locState.activeTool
+      : pose === 'scanning'
+        ? 'scanner'
+        : 'none';
+    if (pose === 'scanning' || activeToolKind === 'scanner') {
+      targetPose.indexCurlL = pose === 'scanning' ? 0.22 : targetPose.fingerCurlL;
+      targetPose.indexCurlR = 0.42 + clamp(locState.scanPulse, 0, 1) * 0.34;
+    } else if (activeToolKind === 'grapple' || activeToolKind === 'repair') {
+      targetPose.indexCurlL = targetPose.fingerCurlL;
+      targetPose.indexCurlR =
+        locState.grappleLatched || locState.repairProgress > 0.05 ? 0.78 : 0.42;
+    } else {
+      targetPose.indexCurlL = targetPose.fingerCurlL;
+      targetPose.indexCurlR = targetPose.fingerCurlR;
+    }
   }
 
   function applyExpressiveOverlays(pose: Pilot3DPoseKind, dt: number, simTime: number): void {
@@ -2867,12 +2916,14 @@ export function createPilot3DModel(
     leftArm.handGroup.rotation.order = 'YXZ';
     leftArm.handGroup.rotation.set(currentPose.leftHandRot.x, currentPose.leftHandRot.y, currentPose.leftHandRot.z);
     leftArm.fingerBlockPivot.rotation.x = currentPose.fingerCurlL * 1.15;
+    leftArm.indexFingerPivot.rotation.x = currentPose.indexCurlL * 1.15;
     leftArm.thumbPivot.rotation.x = 0.2 + currentPose.fingerCurlL * 0.45;
 
     rightArm.handGroup.position.set(ikOutArmR.endPos.x, ikOutArmR.endPos.y, ikOutArmR.endPos.z);
     rightArm.handGroup.rotation.order = 'YXZ';
     rightArm.handGroup.rotation.set(currentPose.rightHandRot.x, currentPose.rightHandRot.y, currentPose.rightHandRot.z);
     rightArm.fingerBlockPivot.rotation.x = currentPose.fingerCurlR * 1.15;
+    rightArm.indexFingerPivot.rotation.x = currentPose.indexCurlR * 1.15;
     rightArm.thumbPivot.rotation.x = 0.2 + currentPose.fingerCurlR * 0.45;
   }
 
@@ -3310,6 +3361,23 @@ export function createPilot3DModel(
     locState.hasToolAnchor = copyFiniteVec3(locState.toolAnchorWorldPos, ctx.toolAnchorWorldPos);
   }
 
+  function getFirstPersonEyeWorldPos(out: THREE.Vector3, pitchRad: number): THREE.Vector3 {
+    const safePitch = Number.isFinite(pitchRad)
+      ? clamp(pitchRad, -Math.PI * 0.5, Math.PI * 0.5)
+      : 0;
+    const down = safePitch < 0 ? Math.sin(-safePitch) : 0;
+    headPivot.getWorldPosition(out);
+    spinePivot.getWorldQuaternion(tmpEyeSpineQuat);
+    tmpEyeOffset
+      .set(
+        FP_EYE_OFFSET_X,
+        FP_EYE_OFFSET_Y - down * FP_EYE_DOWN_DROP_M,
+        FP_EYE_OFFSET_Z - down * FP_EYE_DOWN_FORWARD_SHIFT_M
+      )
+      .applyQuaternion(tmpEyeSpineQuat);
+    return out.add(tmpEyeOffset);
+  }
+
   function getDrawableStats(): PilotDrawableStats {
     const allCounts = countSceneDrawables(group, false);
     const visCounts = countSceneDrawables(group, true);
@@ -3502,6 +3570,7 @@ export function createPilot3DModel(
     setTierAccent,
     setFirstPersonMode,
     setLocomotionContext,
+    getFirstPersonEyeWorldPos,
     getDrawableStats,
     dispose,
   };
