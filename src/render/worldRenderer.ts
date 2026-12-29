@@ -5990,7 +5990,6 @@ export class WorldRenderer {
   }
 
   public render(sim: FluidSimEngine, signals: SimSignals, alphaInterp: number, dt: number): void {
-    this.applyPendingResize();
     const nowMs = typeof performance !== 'undefined' ? performance.now() : -1;
     if (nowMs >= 0) {
       if (this.lastPerfNowMs >= 0) {
@@ -6023,6 +6022,7 @@ export class WorldRenderer {
     if (this.lastAppliedQualityTier !== activeTier) {
       this.applyQualityTierSettings(activeTier);
     }
+    this.applyPendingResize();
 
     const simExt = sim as SimWithPlanetaryFields;
     const player = sim.getPlayer();
@@ -7554,7 +7554,7 @@ export class WorldRenderer {
       this.mirrorPlasmaUniforms.uReentryTime.value = signals.simTime;
     }
     let ranMirrorThisFrame = false;
-    if (this.cockpitVisible && reentryHeat <= 0.42 && mirrorCadenceUnblocked && mirrorDue) {
+    if (this.cockpitVisible && mirrorCadenceUnblocked && mirrorDue) {
       const fov = player.flight?.chorus ? 46 : 58;
       if (this.mirrorCamera.fov !== fov) {
         this.mirrorCamera.fov = fov;
@@ -8438,7 +8438,20 @@ export class WorldRenderer {
   }
 
   private applyPendingResize(): void {
-    if (!this.pendingResize) return;
+    if (
+      typeof window !== 'undefined' &&
+      window.innerWidth > 0 &&
+      window.innerHeight > 0 &&
+      (window.innerWidth !== this.viewportWidth || window.innerHeight !== this.viewportHeight)
+    ) {
+      this.resize(window.innerWidth, window.innerHeight);
+    }
+    const activeDprNow = this.renderer.getPixelRatio();
+    const expectedW = Math.max(1, Math.round(this.viewportWidth * activeDprNow));
+    const expectedH = Math.max(1, Math.round(this.viewportHeight * activeDprNow));
+    const rt1 = this.composer?.renderTarget1;
+    const composerMismatch = Boolean(rt1 && (rt1.width !== expectedW || rt1.height !== expectedH));
+    if (!this.pendingResize && !composerMismatch) return;
     this.pendingResize = false;
     const pendingDpr = this.pendingResizeDpr;
     this.pendingResizeDpr = 0;

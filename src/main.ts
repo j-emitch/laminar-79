@@ -1611,6 +1611,19 @@ class LaminarApp {
     pos.z = cp.z + nz * exclR;
   }
 
+  private clear3PCameraFromParkedCraft(pos: Vec3): void {
+    const exclR = this.sim.getParkedCraftExclusionRadius();
+    if (exclR <= 0) return;
+    const cp = this.sim.getParkedCraftPos();
+    if (pos.y >= cp.y + 4.1 || pos.y < cp.y - 2.0) return;
+    const dx = pos.x - cp.x;
+    const dz = pos.z - cp.z;
+    const minClearR = exclR + 1.5;
+    if (dx * dx + dz * dz < minClearR * minClearR) {
+      pos.y = Math.max(pos.y, cp.y + 4.2);
+    }
+  }
+
   private beginCameraModeBlend(startRoll = 0): void {
     const cam = this.renderer.camera;
     cam.updateMatrixWorld(true);
@@ -3628,11 +3641,17 @@ class LaminarApp {
                 [rightX * rearDist, rightZ * rearDist],
                 [-rightX * rearDist, -rightZ * rearDist],
               ]
-            : [
-                [-fwdX * rearDist, -fwdZ * rearDist],
-                [rightX * offCorridorDist, rightZ * offCorridorDist],
-                [-rightX * offCorridorDist, -rightZ * offCorridorDist],
-              ];
+            : nearVineAnchor && narrowPier
+              ? [
+                  [rightX * 14.5, rightZ * 14.5],
+                  [-rightX * 14.5, -rightZ * 14.5],
+                  [-fwdX * rearDist, -fwdZ * rearDist],
+                ]
+              : [
+                  [-fwdX * rearDist, -fwdZ * rearDist],
+                  [rightX * offCorridorDist, rightZ * offCorridorDist],
+                  [-rightX * offCorridorDist, -rightZ * offCorridorDist],
+                ];
       let parkX = fxPos - fwdX * rearDist + rightX * lateralOffset;
       let parkZ = fzPos - fwdZ * rearDist + rightZ * lateralOffset;
       let parkY = footY;
@@ -5827,6 +5846,7 @@ class LaminarApp {
       this.onFootCamPosScratch.x = camX;
       this.onFootCamPosScratch.y = camY;
       this.onFootCamPosScratch.z = camZ;
+      this.clear3PCameraFromParkedCraft(this.onFootCamPosScratch);
       this.onFootCamLookAtScratch.x = interpX;
       this.onFootCamLookAtScratch.y = interpY + 1.32;
       this.onFootCamLookAtScratch.z = interpZ;
@@ -6797,11 +6817,17 @@ class LaminarApp {
                     [footX + rx * offCorridorDist, footZ + rz * offCorridorDist],
                     [footX - rx * offCorridorDist, footZ - rz * offCorridorDist],
                   ]
-                : [
-                    [footX - fx * parkRear, footZ - fz * parkRear],
-                    [footX + rx * offCorridorDist, footZ + rz * offCorridorDist],
-                    [footX - rx * offCorridorDist, footZ - rz * offCorridorDist],
-                  ];
+                : nearVineAnchor && narrowPier
+                  ? [
+                      [footX + rx * 14.5, footZ + rz * 14.5],
+                      [footX - rx * 14.5, footZ - rz * 14.5],
+                      [footX - fx * parkRear, footZ - fz * parkRear],
+                    ]
+                  : [
+                      [footX - fx * parkRear, footZ - fz * parkRear],
+                      [footX + rx * offCorridorDist, footZ + rz * offCorridorDist],
+                      [footX - rx * offCorridorDist, footZ - rz * offCorridorDist],
+                    ];
           let foundSupported = false;
           let foundDry = false;
           for (let i = 0; i < candidates.length; i++) {

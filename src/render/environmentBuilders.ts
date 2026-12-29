@@ -2137,8 +2137,8 @@ export function buildHyperRealTerrain(
 
           // Pulsing incandescent molten magma veins & fissures near caldera basin floor & central cone (10, -460)
           float coneProximity = exp(-(coneDist * coneDist) / (235.0 * 235.0));
-          float basinElevMask = (1.0 - smoothstep(-0.5, 24.0, aboveWater)) * isWaterActive;
-          float calderaZone = clamp(max(basinElevMask, coneProximity * (1.0 - smoothstep(12.0, 42.0, aboveWater))), 0.0, 1.0);
+          float basinElevMask = (1.0 - smoothstep(-0.5, 16.0, aboveWater)) * isWaterActive;
+          float calderaZone = clamp(max(basinElevMask, coneProximity * (1.0 - smoothstep(8.0, 18.0, aboveWater))), 0.0, 1.0);
 
           // Smooth far-horizon Vulcan anti-aliasing past ~1800m prevents sparkling lava-seam stippling
           float farVolcLod = 1.0 - smoothstep(1600.0, 2400.0, distToCam);
@@ -2155,10 +2155,12 @@ export function buildHyperRealTerrain(
             float ridgeA = ridgedNoise2(qDomA * vec2(1.0, 0.42));
             float ridgeB = ridgedNoise2(qDomB * vec2(0.46, 1.0));
             float crackGate = smoothstep(0.32, 0.72, fbm2Fast(mat2(0.866, -0.5, 0.5, 0.866) * (pXZ * 0.026) + fissureWarp * 1.2));
+            float coneAng = coneDist > 0.01 ? atan(coneXZ.y, coneXZ.x) : 0.0;
+            float radialRayMod = 0.35 + 0.65 * pow(abs(sin(coneAng * 7.0 + fBroad * 3.8)), 2.5);
             float fissureNet = max(
               smoothstep(0.88, 0.985, ridgeA) * smoothstep(0.38, 0.86, ridgeB + fMed * 0.28),
               smoothstep(0.89, 0.985, ridgeB) * smoothstep(0.40, 0.86, ridgeA + fBroad * 0.25)
-            );
+            ) * radialRayMod;
             crackMajor = mix(0.05, fissureNet * (0.55 + 0.45 * crackGate), farVolcLod);
             vec2 qBranch = mat2(0.5, -0.866, 0.866, 0.5) * (pXZ * 0.175) + fissureWarp * 2.05 + fineWarp * 0.75 + vec2(fMed * 1.4, -fBroad * 1.2);
             float branchRidge = ridgedNoise2(qBranch * vec2(1.0, 0.52));
@@ -2166,7 +2168,7 @@ export function buildHyperRealTerrain(
               ? smoothstep(0.90, 0.985, branchRidge) * smoothstep(0.34, 0.76, max(ridgeA, ridgeB)) * smoothstep(0.28, 0.76, fMed) * midLodW * farVolcLod
               : 0.0;
           }
-          float crackCliff = smoothstep(0.84, 0.96, triFracture) * (0.45 + 0.55 * hexVertJoint) * farVolcLod;
+          float crackCliff = smoothstep(0.84, 0.96, triFracture) * (0.45 + 0.55 * hexVertJoint) * (1.0 - smoothstep(10.0, 26.0, aboveWater)) * farVolcLod;
           float magmaCrack = clamp(max(max(crackMajor, crackBranch * 0.78), crackCliff * 0.65 * (0.3 + 0.7 * coneProximity)), 0.0, 1.0);
 
           // Outward convective thermal pulse sweeping away from central vent cone

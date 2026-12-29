@@ -1812,13 +1812,13 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(reflMesh.layers.test(refLayer)).toBe(true);
     expect(cloudStrata1.visible).toBe(false);
 
-    // 3. mirrorRT skipped entirely when reentryHeat > 0.42
+    // 3. R11-FIX: mirrorRT stays live during steep reentry (reentryPlasma.root hidden in try/finally)
     rig.raw.mirrorHasRendered = false;
     rendererMock.render.mockClear();
     player.aero.reentryHeatFactor = 0.6;
     signals.playerAgl = 700;
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
-    expect(rig.raw.mirrorHasRendered).toBe(false);
+    expect(rig.raw.mirrorHasRendered).toBe(true);
     // 4. Mesosphere reentry (>650m AGL, 1P) hides biomeProps and restores exact prior visibility below 650m
     expect(prop0.visible).toBe(false);
     expect(prop1.visible).toBe(false);
@@ -2510,14 +2510,14 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(mirrorMat.uniforms.uReentryVeil.value).toBeGreaterThan(0);
     expect(rig.passLog).toContain('mirrorRT');
 
-    // 0.45 -> veil active and mirror frozen (> 0.42)
+    // 0.45 -> R11-FIX: veil active AND mirror stays live (reentryPlasma.root hidden in try/finally)
     rig.raw.mirrorHasRendered = false;
     rig.raw.lastRtSlot = 'planarReflRT';
     player.aero.reentryHeatFactor = 0.45;
     rig.passLog.length = 0;
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
     expect(mirrorMat.uniforms.uReentryVeil.value).toBeGreaterThan(0);
-    expect(rig.passLog).not.toContain('mirrorRT');
+    expect(rig.passLog).toContain('mirrorRT');
 
     // 0.80 -> veil saturated at 1.0, and missing vhfBlackout forwards null
     spaceTelSpy.mockReturnValue(undefined as unknown as ReturnType<typeof sim.getSpaceDynamicsTelemetry>);
