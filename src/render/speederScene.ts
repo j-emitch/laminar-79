@@ -1112,9 +1112,9 @@ export function createSpeederScene(): SpeederScene {
                       params.focusPos.z - pPos.z
                     )
                   : Number.POSITIVE_INFINITY;
-            if (pilotDist < 6.0) {
-              const nearFrac = clamp(1 - pilotDist / 6.0, 0, 1);
-              proxCrack = 0.35 + 0.20 * nearFrac;
+            if (pilotDist < 10.5) {
+              const nearFrac = clamp(1 - pilotDist / 10.5, 0, 1);
+              proxCrack = 0.28 + 0.32 * nearFrac;
             }
           }
           attachedParkedVisual.setParkedPose(

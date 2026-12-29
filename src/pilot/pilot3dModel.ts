@@ -2098,7 +2098,7 @@ export function createPilot3DModel(
   let prevPelvisY: number = prevPelvisYDefault;
   // Zero-GC swing-twist wrist & FK-preserving leg/ankle slew limiter state
   const MAX_WRIST_SLEW_RAD_S = 18.0;
-  const MAX_LEG_SLEW_RAD_S = 21.8;
+  const MAX_LEG_SLEW_RAD_S = 23.2;
   const tmpQuatTwist = new THREE.Quaternion();
   const tmpQuatTwistInv = new THREE.Quaternion();
   const tmpQuatSwing = new THREE.Quaternion();
@@ -2627,7 +2627,7 @@ export function createPilot3DModel(
         targetPose.pelvisRot.set(0.56, 0.12, -0.1 - leanX * 0.16);
         targetPose.spineRot.set(0.40 + breath * 0.015, -0.16, 0.08 - leanX * 0.1);
         targetPose.headRot.set(-0.86, 0.06, 0.04);
-        targetPose.leftFootPos.set(-0.23, 0.40, -0.88);
+        targetPose.leftFootPos.set(-0.30, 0.48, -0.86);
         targetPose.rightFootPos.set(0.17, ANKLE_HEIGHT, -0.32);
         targetPose.leftFootRot.set(0.42, 0.14, 0.05);
         targetPose.rightFootRot.set(-0.05, -0.35, 0);
@@ -2666,13 +2666,13 @@ export function createPilot3DModel(
         if (wallSign < 0) {
           targetPose.leftHandPos.set(-0.46, 0.24, -0.22);
           targetPose.leftHandRot.set(-0.534, 1.409, 1.977);
-          targetPose.leftElbowPole.set(0.78, -0.15, 0.60);
+          targetPose.leftElbowPole.set(0.96, -0.12, 0.12);
           targetPose.rightElbowPole.set(0.66, -0.45, 0.6);
         } else {
           targetPose.rightHandPos.set(0.46, 0.24, -0.22);
           targetPose.rightHandRot.set(-0.483, -1.566, -2.041);
           targetPose.leftElbowPole.set(-0.66, -0.45, 0.6);
-          targetPose.rightElbowPole.set(-0.78, -0.15, 0.60);
+          targetPose.rightElbowPole.set(-0.96, -0.12, 0.12);
         }
         targetPose.leftKneePole.set(wallSign * -0.3, 0.15, -0.94);
         targetPose.rightKneePole.set(wallSign * -0.3, 0.15, -0.94);
@@ -2831,17 +2831,17 @@ export function createPilot3DModel(
 
       case 'vine_swing': {
         const s = Math.sin(safePhase);
-        // Unified 1P/3P vine hang matching parkourEngine aftOffset=0.46m, state.y=ropeEndY-1.66m
-        targetPose.pelvisPos.set(0, 0.89 + Math.abs(s) * 0.025, 0.015);
-        targetPose.pelvisRot.set(0.01 + s * 0.015, 0, 0);
+        // Unified 1P/3P vine hang matching parkourEngine aft=0.45m, state.y=ropeEndY-1.66m, frontBias=0.022m
+        targetPose.pelvisPos.set(0, 0.89 + Math.abs(s) * 0.025, 0.05);
+        targetPose.pelvisRot.set(0.04 + s * 0.04, 0, 0);
         targetPose.spineRot.set(0.01 + s * 0.015, 0, 0);
-        targetPose.headRot.set(0.70, 0, 0);
+        targetPose.headRot.set(0.08, 0, 0);
         targetPose.leftFootPos.set(-0.11, 0.24 + Math.max(0, s) * 0.08, 0.24 + s * 0.14);
         targetPose.rightFootPos.set(0.11, 0.26 + Math.max(0, -s) * 0.08, 0.28 + s * 0.14);
         targetPose.leftFootRot.set(-0.48, 0.04, 0);
         targetPose.rightFootRot.set(-0.45, -0.04, 0);
-        targetPose.leftHandPos.set(-0.03, 0.615, -0.46);
-        targetPose.rightHandPos.set(0.03, 0.715, -0.46);
+        targetPose.leftHandPos.set(-0.026, 0.615, -0.428);
+        targetPose.rightHandPos.set(0.026, 0.715, -0.428);
         targetPose.leftHandRot.set(1.32, 0.26, -0.18);
         targetPose.rightHandRot.set(1.35, -0.10, 0.08);
         targetPose.leftElbowPole.set(-0.74, -0.46, 0.48);
@@ -2946,22 +2946,45 @@ export function createPilot3DModel(
       }
     }
 
-    // Drive independent index finger curl for ALL 4 Journeyman tools (default matches 3-finger cluster).
+    // Drive raised 1P ready forearm/hand stance and independent index finger curl for ALL 4 Journeyman tools.
     const activeToolKind: JourneymanToolKind = locState.hasActiveTool
       ? locState.activeTool
       : pose === 'scanning'
         ? 'scanner'
         : 'none';
+    const handFreeForTool =
+      pose === 'standing_idle' ||
+      pose === 'walking' ||
+      pose === 'jogging' ||
+      pose === 'sprinting' ||
+      pose === 'crouching' ||
+      pose === 'wading' ||
+      pose === 'turn_pivot';
+    if (
+      handFreeForTool &&
+      (activeToolKind === 'repair' || activeToolKind === 'grapple' || activeToolKind === 'rangefinder')
+    ) {
+      targetPose.rightHandPos.set(0.19, 0.27 + breath * 0.005, -0.43 - armReach * 0.04);
+      targetPose.rightHandRot.set(0.20, -0.06, 0.03);
+      targetPose.rightElbowPole.set(0.62, -0.28, 0.66);
+      targetPose.fingerCurlR = Math.max(targetPose.fingerCurlR, 0.90);
+    }
     if (pose === 'scanning' || activeToolKind === 'scanner') {
+      if (handFreeForTool) {
+        targetPose.rightHandPos.set(0.18, 0.28 + breath * 0.005, -0.44 - armReach * 0.06);
+        targetPose.rightHandRot.set(0.18, -0.05, 0.02);
+        targetPose.rightElbowPole.set(0.62, -0.25, 0.68);
+      }
+      targetPose.fingerCurlR = Math.max(targetPose.fingerCurlR, 0.94);
       targetPose.indexCurlL = pose === 'scanning' ? 0.22 : targetPose.fingerCurlL;
-      targetPose.indexCurlR = 0.42 + clamp(locState.scanPulse, 0, 1) * 0.34;
+      targetPose.indexCurlR = 0.76 + clamp(locState.scanPulse, 0, 1) * 0.14;
     } else if (activeToolKind === 'rangefinder') {
       targetPose.indexCurlL = targetPose.fingerCurlL;
-      targetPose.indexCurlR = 0.46 + clamp(locState.scanPulse, 0, 1) * 0.28;
+      targetPose.indexCurlR = 0.64 + clamp(locState.scanPulse, 0, 1) * 0.20;
     } else if (activeToolKind === 'grapple' || activeToolKind === 'repair') {
       targetPose.indexCurlL = targetPose.fingerCurlL;
       targetPose.indexCurlR =
-        locState.grappleLatched || locState.repairProgress > 0.05 ? 0.78 : 0.42;
+        locState.grappleLatched || locState.repairProgress > 0.05 ? 0.76 : 0.44;
     } else {
       targetPose.indexCurlL = targetPose.fingerCurlL;
       targetPose.indexCurlR = targetPose.fingerCurlR;
@@ -3771,7 +3794,8 @@ export function createPilot3DModel(
           if (prevBootQ.dot(tmpQuatTargetH) < 0) {
             tmpQuatTargetH.set(-tmpQuatTargetH.x, -tmpQuatTargetH.y, -tmpQuatTargetH.z, -tmpQuatTargetH.w);
           }
-          tmpQuatTargetH.copy(prevBootQ).slerp(tmpQuatTargetH, maxStep / angB);
+          tmpQuatSlew.copy(tmpQuatTargetH);
+          tmpQuatTargetH.copy(prevBootQ).slerp(tmpQuatSlew, maxStep / angB);
           // Re-clamp Euler ankle ROM after slerp
           tmpEuler.setFromQuaternion(tmpQuatTargetH, 'YXZ');
           sFootGroundL.x = tmpEuler.x;
@@ -4135,15 +4159,19 @@ export function createPilot3DModel(
       return [ikOut.midFlexionRad, true];
     };
 
+    const bypassArmSlewForPin =
+      pose === 'wall_climb' || pose === 'vine_swing' || pose === 'mantling';
+    const allowArmSlewL = !applyBoomTargets && !(bypassArmSlewForPin && pinHandActiveL);
+    const allowArmSlewR = !applyBoomTargets && !(bypassArmSlewForPin && pinHandActiveR);
     [prevElbowFlexL, prevArmSlewValidL] = applyArmSlew(
       leftArm.upperGroup, leftArm.elbowGroup, leftArm.foreGroup,
       prevArmUpperQL, prevArmForeQL, prevElbowFlexL, prevArmSlewValidL,
-      tmpShL, ikOutArmL, !pinHandActiveL && !applyBoomTargets
+      tmpShL, ikOutArmL, allowArmSlewL
     );
     [prevElbowFlexR, prevArmSlewValidR] = applyArmSlew(
       rightArm.upperGroup, rightArm.elbowGroup, rightArm.foreGroup,
       prevArmUpperQR, prevArmForeQR, prevElbowFlexR, prevArmSlewValidR,
-      tmpShR, ikOutArmR, !pinHandActiveR && !applyBoomTargets
+      tmpShR, ikOutArmR, allowArmSlewR
     );
 
     const clampWristSwingTwist = (foreQ: THREE.Quaternion, targetWorldQ: THREE.Quaternion): void => {
@@ -4221,7 +4249,8 @@ export function createPilot3DModel(
           if (prevHandQ.dot(tmpQuatTargetH) < 0) {
             tmpQuatTargetH.set(-tmpQuatTargetH.x, -tmpQuatTargetH.y, -tmpQuatTargetH.z, -tmpQuatTargetH.w);
           }
-          tmpQuatTargetH.copy(prevHandQ).slerp(tmpQuatTargetH, maxStep / angH);
+          tmpQuatSlew.copy(tmpQuatTargetH);
+          tmpQuatTargetH.copy(prevHandQ).slerp(tmpQuatSlew, maxStep / angH);
           // Re-clamp against live forearm ROM so slerp lag never violates wrist limits
           clampWristSwingTwist(foreGroup.quaternion, tmpQuatTargetH);
         }
@@ -4821,16 +4850,20 @@ export function createPilot3DModel(
       headPivot.getWorldQuaternion(tmpEyeSpineQuat);
     }
     const slideExtraFwd = prevPoseKind === 'sliding' ? 0.12 : 0;
-    tmpEyeOffset
-      .set(
-        FP_EYE_OFFSET_X,
-        FP_EYE_OFFSET_Y - down * FP_EYE_DOWN_DROP_M,
-        FP_EYE_OFFSET_Z -
-          slideExtraFwd -
-          down * FP_EYE_DOWN_FORWARD_SHIFT_M -
-          steepSmooth * FP_EYE_STEEP_DOWN_EXTRA_FWD_M
-      )
-      .applyQuaternion(tmpEyeSpineQuat);
+    if (prevPoseKind === 'vine_swing') {
+      tmpEyeOffset.set(FP_EYE_OFFSET_X, 0.195, 0.065).applyQuaternion(tmpEyeSpineQuat);
+    } else {
+      tmpEyeOffset
+        .set(
+          FP_EYE_OFFSET_X,
+          FP_EYE_OFFSET_Y - down * FP_EYE_DOWN_DROP_M,
+          FP_EYE_OFFSET_Z -
+            slideExtraFwd -
+            down * FP_EYE_DOWN_FORWARD_SHIFT_M -
+            steepSmooth * FP_EYE_STEEP_DOWN_EXTRA_FWD_M
+        )
+        .applyQuaternion(tmpEyeSpineQuat);
+    }
     return out.add(tmpEyeOffset);
   }
 
@@ -4902,7 +4935,7 @@ export function createPilot3DModel(
     } else {
       const blendRate =
         pose === 'sliding'
-          ? -32.0
+          ? -42.0
           : pose === 'vaulting' || pose === 'skill_roll'
             ? -24.0
             : -9.0;

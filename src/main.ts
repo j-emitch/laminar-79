@@ -110,6 +110,7 @@ import {
   FluidSimEngine,
   type CraftSpawnConfig,
   type OnFootControlInputExt,
+  type SpeederHotSwapOptions,
 } from './sim/engine';
 import { FlightKeys } from './sim/flightKeys';
 import { FlightJudge } from './sim/flightJudge';
@@ -317,7 +318,15 @@ function mapOnFootToPilotPose(
   if (ofs.parkourVerb === 'ledge_mantle' || ofs.ledgeGrabActive) return 'mantling';
   if (ofs.parkourVerb === 'vine_swing') return 'vine_swing';
   if (ofs.parkourVerb === 'slide' || onFootPoseKind === 'sliding') return 'sliding';
-  if (ofs.activeTool === 'scanner' && horizSpeedMs < 3.5) return 'scanning';
+  if (
+    (ofs.activeTool === 'scanner' ||
+      ofs.activeTool === 'repair' ||
+      ofs.activeTool === 'grapple' ||
+      ofs.activeTool === 'rangefinder') &&
+    horizSpeedMs < 3.5
+  ) {
+    return 'scanning';
+  }
   if (ofs.wading) return 'wading';
   if (!ofs.grounded) return 'airborne_fall';
   if (isCrouching) return 'crouching';
@@ -347,6 +356,7 @@ interface LaminarTelemetrySnapshot {
   readonly discoveredSecretsCount?: number;
   readonly vhfBlackoutActive?: boolean;
   readonly walkPhase?: number | null;
+  readonly wetBootSteps?: number;
   readonly rcsPuffCount?: number;
   readonly slideActive?: boolean;
   readonly slideTriggerCount?: number;
@@ -731,6 +741,30 @@ class LaminarApp {
   private pendingHotSwapFromMode: VehicleMode = 'aircraft';
   private readonly pendingHotSwapPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly pendingHotSwapVelScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly speederHotSwapScratch: SpeederHotSwapOptions = {
+    vel: { x: 0, y: 0, z: 0 },
+    fromMode: 'aircraft',
+    preserveFlow: true,
+  };
+  private readonly inputsScratch: Record<string, RawKeyState> = {};
+  private inputsScratchDirty = false;
+  private readonly aiParamsScratch: Parameters<typeof computeAiVirtualKeys>[0] = {
+    enemy: undefined as unknown as AircraftState,
+    enemyIndex: 0,
+    player: undefined as unknown as AircraftState,
+    policy: null,
+    shearAltitude: 250,
+    beatPhase: 0,
+    isDownbeatWindow: false,
+    simTime: 0,
+    honorScore: 0,
+    terrain: undefined,
+    gravity: undefined,
+  };
+  private readonly boundLoop = (t: number): void => this.loop(t);
+  private readonly eventsAbort = new AbortController();
+  private onFootBreathHoldSec = 0;
+  private lastTouchdownHapticTime = -10;
   private outcomeHandled = false;
   private lastManeuverSampleTime = 0;
 
@@ -1106,7 +1140,7 @@ class LaminarApp {
       this.openHangar();
     }
 
-    this.rafId = requestAnimationFrame((t) => this.loop(t));
+    this.rafId = requestAnimationFrame(this.boundLoop);
   }
 
   private syncLandingSceneryVisibility(onLanding: boolean): void {
@@ -1281,6 +1315,11 @@ class LaminarApp {
     return bestTop !== null ? { topY: bestTop, widthM: bestWidth } : null;
   }
 
+  private getCraftHalfSpan(): number {
+    const player = this.sim.getPlayer();
+    return Math.max(2.6, (player?.wingspan ?? 10.2) * 0.5);
+  }
+
   private isCraftFootprintSupported(
     cx: number,
     yHint: number,
@@ -1288,7 +1327,7 @@ class LaminarApp {
     yaw: number,
     centerY: number,
     outSample: SurfaceMaterialSample,
-    halfExtent = 2.4
+    halfExtent = this.getCraftHalfSpan()
   ): boolean {
     const fx = -Math.sin(yaw);
     const fz = -Math.cos(yaw);
@@ -1612,32 +1651,45 @@ class LaminarApp {
   }
 
   private bindEvents(): void {
-    window.addEventListener('resize', () => {
-      this.modalFrameRendered = false;
-      this.renderer.resize(window.innerWidth, window.innerHeight);
-    });
+    const signal = this.eventsAbort.signal;
+    window.addEventListener(
+      'resize',
+      () => {
+        this.modalFrameRendered = false;
+        this.renderer.resize(window.innerWidth, window.innerHeight);
+      },
+      { signal }
+    );
 
-    window.addEventListener('blur', () => this.clearFlightInput());
-    document.addEventListener('pointerlockchange', () => {
-      const wasLocked = this.pointerLockActive;
-      const locked = document.pointerLockElement === this.renderer.renderer.domElement;
-      this.pointerLockActive = locked;
-      if (!locked) {
-        if (wasLocked) {
-          this.lastPointerLockExitMs = performance.now();
+    window.addEventListener('blur', () => this.clearFlightInput(), { signal });
+    document.addEventListener(
+      'pointerlockchange',
+      () => {
+        const wasLocked = this.pointerLockActive;
+        const locked = document.pointerLockElement === this.renderer.renderer.domElement;
+        this.pointerLockActive = locked;
+        if (!locked) {
+          if (wasLocked) {
+            this.lastPointerLockExitMs = performance.now();
+          }
+          this.activeOnFootLookPointerId = null;
         }
-        this.activeOnFootLookPointerId = null;
-      }
-    });
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) this.clearFlightInput();
-      else {
-        this.lastFrameMs = performance.now();
-        this.renderer.resetFrameClock?.();
-      }
-    });
+      },
+      { signal }
+    );
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        if (document.hidden) this.clearFlightInput();
+        else {
+          this.lastFrameMs = performance.now();
+          this.renderer.resetFrameClock?.();
+        }
+      },
+      { signal }
+    );
 
-    window.addEventListener('beforeunload', () => this.dispose(), { once: true });
+    window.addEventListener('beforeunload', () => this.dispose(), { once: true, signal });
 
     // Capture-phase unified mode-scoped InputRouter handler across all 5 VehicleModes.
     window.addEventListener(
@@ -1883,7 +1935,7 @@ class LaminarApp {
           }
         }
       },
-      true
+      { capture: true, signal }
     );
 
     // Pointer Lock relative mouse-look when active in on-foot 1P/3P or speeder 1P mode.
@@ -1919,14 +1971,14 @@ class LaminarApp {
           0.78
         );
       }
-    });
+    }, { signal });
 
     // Right-click on viewport engages Cohesive Laminar Boost (Apex-ergonomic mouse boost!)
     this.viewportEl.addEventListener('contextmenu', (e: MouseEvent) => {
       if (!this.paused && !this.dialog.open && !this.atlasOpen && !this.landingScreen?.isVisible()) {
         e.preventDefault();
       }
-    });
+    }, { signal });
 
     // Interactive 3D Cockpit Raycast Click/Hover + Smooth Bubble-Canopy Free-Look Drag + On-Foot Pointer Lock / Drag Fallback
     this.viewportEl.addEventListener('pointerdown', (e: PointerEvent) => {
@@ -2023,7 +2075,7 @@ class LaminarApp {
           // Ignore capture errors on synthetic pointer events
         }
       }
-    });
+    }, { signal });
 
     // With multiple buttons held, intermediate presses/releases arrive as pointermove.
     window.addEventListener('pointermove', (e: PointerEvent) => {
@@ -2044,7 +2096,7 @@ class LaminarApp {
         }
       }
       if (e.button === 0 && !(e.buttons & 1)) this.endFreeLookDrag(e.pointerId);
-    }, true);
+    }, { capture: true, signal });
 
     this.viewportEl.addEventListener('pointermove', (e: PointerEvent) => {
       if (
@@ -2151,13 +2203,13 @@ class LaminarApp {
       this.hoveredHotspotId = hit;
       this.renderer.renderer.domElement.style.cursor = hit ? 'pointer' : '';
       this.updateHoverCallout();
-    });
+    }, { signal });
 
     this.viewportEl.addEventListener('pointerleave', () => {
       if (this.activeLookPointerId === null) {
         this.clearHoverState();
       }
-    });
+    }, { signal });
 
     window.addEventListener('pointerup', (e: PointerEvent) => {
       if (this.activeOnFootLookPointerId === e.pointerId) {
@@ -2199,7 +2251,7 @@ class LaminarApp {
       if (clickedHotspot) {
         this.handleCockpitHotspotClick(clickedHotspot);
       }
-    });
+    }, { signal });
 
     this.viewportEl.addEventListener('pointercancel', (e: PointerEvent) => {
       if (this.activeOnFootLookPointerId === e.pointerId) {
@@ -2210,7 +2262,7 @@ class LaminarApp {
       }
       this.flightKeys.enqueue('MouseBoost', false, e.timeStamp);
       this.endFreeLookDrag(e.pointerId);
-    });
+    }, { signal });
 
     this.viewportEl.addEventListener('lostpointercapture', (e: PointerEvent) => {
       if (this.activeOnFootLookPointerId === e.pointerId) {
@@ -2222,7 +2274,7 @@ class LaminarApp {
       if (this.pointerDragged || !this.pointerDownHotspotId) {
         this.endFreeLookDrag(e.pointerId);
       }
-    });
+    }, { signal });
 
     // Mouse Wheel Scroll over Pitch Trim Wheel / Left Console adjusts Pitch Trim smoothly with tactile detent click!
     this.viewportEl.addEventListener(
@@ -2259,33 +2311,33 @@ class LaminarApp {
         this.playCockpitFoley(dir > 0 ? 'trim_up' : 'trim_down');
         this.updateHoverCallout();
       },
-      { passive: false }
+      { passive: false, signal }
     );
 
     window.addEventListener('keyup', (e) => {
       if (this.pressedCodes.delete(e.code)) this.flightKeys.enqueue(e.code, false, e.timeStamp);
-    });
+    }, { signal });
 
     this.openHangarBtn.addEventListener('click', () => {
       this.openHangarBtn.blur();
       this.openHangar();
-    });
+    }, { signal });
 
     this.toggleKneeboardBtn.addEventListener('click', () => {
       this.toggleKneeboardBtn.blur();
       this.toggleKneeboard();
-    });
+    }, { signal });
 
     this.toggleAtlasBtn?.addEventListener('click', () => {
       this.toggleAtlasBtn?.blur();
       this.audio.unlock();
       this.toggleAtlas();
-    });
+    }, { signal });
 
     this.closeKneeboardBtn.addEventListener('click', () => {
       this.closeKneeboardBtn.blur();
       this.setKneeboardOpen(false);
-    });
+    }, { signal });
 
     this.restartBtn.addEventListener('click', () => {
       if (!this.inActiveSession && this.openedHangarFromLanding && this.landingScreen) {
@@ -2303,7 +2355,7 @@ class LaminarApp {
       if (this.sim.survey) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
       else this.loadEncounter(this.currentEncounter, false);
       this.closeHangarAndFly();
-    });
+    }, { signal });
 
     // Native <dialog> close handling: read returnValue and reset it to '' per modern web guidance!
     this.dialog.addEventListener('close', () => {
@@ -2376,7 +2428,7 @@ class LaminarApp {
         this.audio.setPaused(false);
         this.tryLockKeyboardInFullscreen();
       }
-    });
+    }, { signal });
 
     // Tab switching & ARIA roving tabindex keyboard navigation
     const tabBtns = Array.from(this.dialog.querySelectorAll<HTMLButtonElement>('.tab-btn'));
@@ -2396,7 +2448,7 @@ class LaminarApp {
       if (focusTab) targetBtn.focus();
     };
     tabBtns.forEach((btn, idx) => {
-      btn.addEventListener('click', () => activateTab(btn));
+      btn.addEventListener('click', () => activateTab(btn), { signal });
       btn.addEventListener('keydown', (e: KeyboardEvent) => {
         if (e.key === 'ArrowRight') {
           e.preventDefault();
@@ -2411,7 +2463,7 @@ class LaminarApp {
           e.preventDefault();
           activateTab(tabBtns[tabBtns.length - 1], true);
         }
-      });
+      }, { signal });
     });
   }
 
@@ -2827,6 +2879,14 @@ class LaminarApp {
     this.prevOnFootVelY = 0;
     this.prevOnFootVerb = 'none';
     this.prevOnFootSlideActive = false;
+    this.onFootBreathHoldSec = 0;
+    this.lastTouchdownHapticTime = -10;
+    if (this.inputsScratchDirty) {
+      for (const key in this.inputsScratch) {
+        delete this.inputsScratch[key];
+      }
+      this.inputsScratchDirty = false;
+    }
     this.prevRcsPosX = false;
     this.prevRcsNegX = false;
     this.prevRcsPosY = false;
@@ -3342,11 +3402,12 @@ class LaminarApp {
       const rearDist = narrowPier
         ? Math.max(9.8, preferredParkDist)
         : Math.max(8.5, preferredParkDist);
+      const halfSpan = this.getCraftHalfSpan();
       const lateralOffset =
         support !== null
           ? narrowPier
             ? 0
-            : Math.min(3.6, Math.max(0, support.widthM * 0.5 - 2.6))
+            : Math.min(3.6, Math.max(0, support.widthM * 0.5 - halfSpan))
           : 3.6;
       const offsets: readonly [number, number][] =
         lateralOffset > 0
@@ -3383,7 +3444,7 @@ class LaminarApp {
             parkOnWater = false;
             foundDryFallback = true;
           }
-          if (this.isCraftFootprintSupported(cx, footY, cz, facingYaw, resolved.y, s)) {
+          if (this.isCraftFootprintSupported(cx, footY, cz, facingYaw, resolved.y, s, halfSpan)) {
             parkX = cx;
             parkZ = cz;
             parkY = resolved.y;
@@ -3434,15 +3495,16 @@ class LaminarApp {
           ? -Math.min(maxRear, Math.max(4.8, 9.8 - footDist))
           : -Math.min(4.8, bestDock.lengthM * 0.22);
         // Pilot yaw = bestDock.yawRad + PI -> pilot right = (-cosD, sinD). Offset laterally so 3P cam clears craft nose.
+        const halfSpan = this.getCraftHalfSpan();
         const parkLat = narrowDock
           ? 0
-          : Math.min(3.6, Math.max(0, bestDock.widthM * 0.5 - 2.6));
+          : Math.min(3.6, Math.max(0, bestDock.widthM * 0.5 - halfSpan));
         const craftYaw = bestDock.yawRad + Math.PI;
         let px = bestDock.pos.x + sinD * parkDist - cosD * parkLat;
         let pz = bestDock.pos.z + cosD * parkDist + sinD * parkLat;
         if (
           parkLat > 0 &&
-          !this.isCraftFootprintSupported(px, bestDock.deckY, pz, craftYaw, bestDock.deckY, s)
+          !this.isCraftFootprintSupported(px, bestDock.deckY, pz, craftYaw, bestDock.deckY, s, halfSpan)
         ) {
           px = bestDock.pos.x + sinD * parkDist;
           pz = bestDock.pos.z + cosD * parkDist;
@@ -4380,6 +4442,9 @@ class LaminarApp {
         4.6,
         false
       );
+      if (this.pendingHotSwapSpeed >= 12 || this.pendingHotSwapChainRank > 0) {
+        triggerHapticPulse('kinetic_transfer');
+      }
       return;
     }
 
@@ -4391,7 +4456,13 @@ class LaminarApp {
       if (this.pendingHotSwapFromMode === 'on_foot') {
         this.sim.exitOnFootToSpeeder(completedMode);
       } else {
-        this.sim.deploySpeeder(completedMode, this.speederTargetPosScratch, this.speederTargetYaw);
+        const hs = this.speederHotSwapScratch;
+        hs.vel.x = this.pendingHotSwapVelScratch.x;
+        hs.vel.y = this.pendingHotSwapVelScratch.y;
+        hs.vel.z = this.pendingHotSwapVelScratch.z;
+        hs.fromMode = this.pendingHotSwapFromMode;
+        hs.preserveFlow = true;
+        this.sim.deploySpeeder(completedMode, this.speederTargetPosScratch, this.speederTargetYaw, hs);
       }
       this.parkourRunActive = false;
       this.parkourRunElapsedSec = 0;
@@ -4406,7 +4477,11 @@ class LaminarApp {
       this.hud.setSpeederModeActive(true);
       this.audio.setWorldAmbienceActive?.(true);
       this.audio.setAircraftAudioActive(false, true);
-      if (this.pendingHotSwapSpeed >= 12 || this.pendingHotSwapChainRank > 0) {
+      if (
+        this.pendingHotSwapSpeed >= 12 ||
+        this.pendingHotSwapChainRank > 0 ||
+        (this.pendingHotSwapFromMode === 'on_foot' && this.pendingHotSwapSpeed >= 4)
+      ) {
         triggerHapticPulse('kinetic_transfer');
       }
       return;
@@ -4424,6 +4499,9 @@ class LaminarApp {
         triggerHapticPulse('kinetic_transfer');
       } else {
         this.sim.setVehicleMode('aircraft');
+        if (this.pendingHotSwapFromMode === 'on_foot' && this.pendingHotSwapSpeed >= 4) {
+          triggerHapticPulse('kinetic_transfer');
+        }
       }
       const player = this.sim.getPlayer();
       if (player) {
@@ -4475,9 +4553,6 @@ class LaminarApp {
         player.controls._holdBankRad = 0;
         player.aero.terrainProximityWarn = false;
         player.aero.glocActive = false;
-        this.prevLastSkillSequence = player.aero.lastSkillSequence ?? '';
-        this.prevFlowChainRank = player.aero.flowChainRank ?? 0;
-        this.prevFlowChainTimer = player.aero.flowChainTimer ?? 0;
         this.cruiseThrottleActive = true;
       }
       this.parkourRunActive = false;
@@ -4761,6 +4836,22 @@ class LaminarApp {
           }
         }
       }
+      if (vMode === 'on_foot' && toolOut.rangefinderHasLock && toolOut.rangefinderTargetLabel) {
+        const rfLabel = toolOut.rangefinderTargetLabel.toUpperCase();
+        for (let i = 0; i < TIER2_POIS.length; i++) {
+          const poi = TIER2_POIS[i];
+          if (poi.worldId !== worldId) continue;
+          if (poi.name.toUpperCase() === rfLabel) {
+            const updated = recordPoiSpotted(this.dossier, poi.id);
+            if (updated !== this.dossier) {
+              this.dossier = updated;
+              poiChanged = true;
+              this.transmitRadioBark(`FIELD ATLAS // POI SPOTTED (${poi.name.toUpperCase()})`, 3.4, false);
+            }
+            break;
+          }
+        }
+      }
       if (poiChanged) {
         changed = true;
         poiOrSecretChanged = true;
@@ -4777,6 +4868,31 @@ class LaminarApp {
       }
       this.syncAtlasState();
     }
+  }
+
+  private pollUnifiedSkillSequenceAudio(): void {
+    if (this.paused) return;
+    const player = this.sim.getPlayer();
+    if (!player) return;
+    const seq = this.sim.getSkillSequenceState(player.id);
+    const seqRank = seq?.chainRank ?? player.aero.flowChainRank ?? 0;
+    const seqLabel = seq?.lastSequence ?? player.aero.lastSkillSequence ?? '';
+    const seqTimer = seq?.chainTimer ?? player.aero.flowChainTimer ?? 0;
+    const seqGrade = seq?.timingGrade ?? player.aero.timingGrade;
+    const isEdge =
+      Boolean(seq?.triggeredThisTick) ||
+      seqLabel !== this.prevLastSkillSequence ||
+      seqRank !== this.prevFlowChainRank ||
+      seqTimer > this.prevFlowChainTimer + 0.25;
+    if (seqRank > 0 && seqLabel && isEdge) {
+      this.audio.triggerSkillSequence(seqRank, seqLabel, seqGrade);
+      if (seqLabel === 'APEX THREAD' && Boolean(player.aero.nearArchThread)) {
+        this.audio.triggerArchThread();
+      }
+    }
+    this.prevLastSkillSequence = seqLabel;
+    this.prevFlowChainRank = seqRank;
+    this.prevFlowChainTimer = seqTimer;
   }
 
   private stepOnFootEdgeEffects(dt: number): void {
@@ -4808,14 +4924,15 @@ class LaminarApp {
         this.audio.triggerFootstep?.(ofs.surfaceKind, intensity, wetBoot, isLeft);
         if (!ofs.swimming) {
           const fp = this.footprintStampScratch;
+          const isWaterStamp = ofs.wading || ofs.hydroSkipping;
           fp.x = ofs.pos.x;
-          fp.y = ofs.pos.y;
+          fp.y = isWaterStamp && ofs.waterHeight > -900 ? ofs.waterHeight : ofs.pos.y;
           fp.z = ofs.pos.z;
-          fp.nx = ofs.lastSurfaceNormal.x;
-          fp.ny = ofs.lastSurfaceNormal.y;
-          fp.nz = ofs.lastSurfaceNormal.z;
+          fp.nx = isWaterStamp ? 0 : ofs.lastSurfaceNormal.x;
+          fp.ny = isWaterStamp ? 1 : ofs.lastSurfaceNormal.y;
+          fp.nz = isWaterStamp ? 0 : ofs.lastSurfaceNormal.z;
           fp.headingRad = ofs.yaw;
-          fp.surface = ofs.wading || ofs.hydroSkipping ? 'water' : ofs.surfaceKind;
+          fp.surface = isWaterStamp ? 'water' : ofs.surfaceKind;
           fp.side = isLeft ? -1 : 1;
           fp.wetStep = wetBoot;
           fp.intensity = intensity;
@@ -4851,6 +4968,7 @@ class LaminarApp {
       } else if (ofs.parkourVerb === 'wall_kick') {
         const kickSide = ofs.wallRunSide !== 0 ? ofs.wallRunSide : this.lastWallRunSide || 1;
         this.audio.triggerWallRunTap?.(kickSide === -1 ? -1 : 1, 1.0);
+        triggerHapticPulse('wall_kick');
         this.onFootVaultKickPulse = 0.85;
       }
       this.prevOnFootVerb = ofs.parkourVerb;
@@ -4917,6 +5035,22 @@ class LaminarApp {
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       } else if (ev.kind === 'biome_cairn') {
         this.audio.triggerInteractableCue?.('biome_cairn');
+        this.audio.playGateAdvance();
+        this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
+      } else if (ev.kind === 'gravity_monolith') {
+        this.audio.triggerInteractableCue?.('gravity_monolith');
+        this.audio.playGateAdvance();
+        this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
+      } else if (ev.kind === 'aurora_beacon_tuner') {
+        this.audio.triggerInteractableCue?.('aurora_beacon_tuner');
+        this.audio.playGateAdvance();
+        this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
+      } else if (ev.kind === 'biolum_flora') {
+        this.audio.triggerInteractableCue?.('biolum_flora');
+        this.audio.playGateAdvance();
+        this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
+      } else if (ev.kind === 'ice_core_beacon') {
+        this.audio.triggerInteractableCue?.('ice_core_beacon');
         this.audio.playGateAdvance();
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       } else if (ev.visorWipe) {
@@ -5378,6 +5512,20 @@ class LaminarApp {
       : '';
     const holdProg = showInteractOrHazard ? (nearest.holdProgress ?? nearest.progress ?? 0) : 0;
 
+    const onFootDepthM =
+      ofs.waterHeight > -900 &&
+      (ofs.swimming || ofs.wading || ofs.groundHeight < ofs.waterHeight) &&
+      this.onFootCamPosScratch.y < ofs.waterHeight
+        ? ofs.waterHeight - this.onFootCamPosScratch.y
+        : 0;
+    if (onFootDepthM > 1.5) {
+      if (!this.paused) {
+        this.onFootBreathHoldSec = Math.min(60, this.onFootBreathHoldSec + dt);
+      }
+    } else if (this.onFootBreathHoldSec > 0) {
+      this.onFootBreathHoldSec = 0;
+    }
+
     const hudOut = this.onFootHudScratch;
     hudOut.mode = 'on_foot';
     hudOut.speedMps = visorTel.speedMps;
@@ -5400,6 +5548,8 @@ class LaminarApp {
     hudOut.firstPerson = this.onFootFirstPerson;
     hudOut.grounded = ofs.grounded;
     hudOut.aglM = Math.max(0, ofs.pos.y - ofs.groundHeight);
+    hudOut.submersionM = onFootDepthM;
+    hudOut.breathPct = Math.max(0, 100 * (1 - this.onFootBreathHoldSec / 60));
     hudOut.interactPrompt = showInteractOrHazard ? nearest.promptLabel : '';
     hudOut.interactCategory = isHazard ? 'hazard' : nearest.item?.category;
     hudOut.interactActionVerb = hasInteract ? nearest.actionVerb : '';
@@ -5433,12 +5583,6 @@ class LaminarApp {
       totalSpeed
     );
 
-    const onFootDepthM =
-      ofs.waterHeight > -900 &&
-      (ofs.swimming || ofs.wading || ofs.groundHeight < ofs.waterHeight) &&
-      this.onFootCamPosScratch.y < ofs.waterHeight
-        ? ofs.waterHeight - this.onFootCamPosScratch.y
-        : 0;
     const jAudio = this.journeymanAudioScratch;
     jAudio.speedMs = totalSpeed;
     jAudio.flowFactor = clamp(ofs.flowMeter, 0, 1);
@@ -5560,13 +5704,13 @@ class LaminarApp {
           ? aircraftWaterY - player.pos.y
           : 0;
       const jAudio = this.journeymanAudioScratch;
-      jAudio.speedMs = player ? Math.hypot(player.vel.x, player.vel.y, player.vel.z) : 0;
-      jAudio.flowFactor = clamp((player?.aero.flowChainRank ?? 0) / 5, 0, 1);
+      jAudio.speedMs = 0;
+      jAudio.flowFactor = 0;
       const karmanFrac = player?.aero.karmanFraction ?? 0;
       jAudio.inVacuum = karmanFrac >= 0.96;
       jAudio.vacuumFactor = clamp((karmanFrac - 0.72) / 0.28, 0, 1);
       jAudio.maxQFactor = clamp(Math.max(spaceTel.maxQ.normalizedLoad ?? 0, maxQRumble), 0, 1);
-      jAudio.reentryHeatFactor = heatFactor;
+      jAudio.reentryHeatFactor = 0;
       jAudio.isVhfBlackout = vhfBlackoutActive;
       jAudio.carrierReacquired = carrierReacquired;
       jAudio.headYawRad = this.renderer.getHeadLookYaw();
@@ -6112,8 +6256,8 @@ class LaminarApp {
         const rendererRcsCount = (app.renderer as ExtendedWorldRenderer).getActiveRcsPuffCount?.();
         const rcsPuffCount =
           typeof rendererRcsCount === 'number' && Number.isFinite(rendererRcsCount)
-            ? Math.max(rendererRcsCount, jAudioTel?.rcsPuffCount ?? 0)
-            : (jAudioTel?.rcsPuffCount ?? 0);
+            ? rendererRcsCount
+            : 0;
         const slideActive = isOnFoot
           ? Boolean(jAudioTel?.slideActive || ofs.parkourVerb === 'slide' || app.prevOnFootSlideActive)
           : false;
@@ -6146,6 +6290,7 @@ class LaminarApp {
           discoveredSecretsCount: app.sim.getDiscoveredSecrets().size,
           vhfBlackoutActive: !isChorus && Boolean(spaceTel.vhfBlackout.blackoutActive),
           walkPhase: isOnFoot ? ofs.walkPhase : null,
+          wetBootSteps: isOnFoot ? ofs.wetBootSteps : 0,
           rcsPuffCount,
           slideActive,
           slideTriggerCount,
@@ -6233,16 +6378,24 @@ class LaminarApp {
           app.sim.simTime,
           app.surfaceSampleScratch
         );
-        const footY =
+        const footHintY =
           opts?.pos && Number.isFinite(opts.pos.y) ? opts.pos.y : footSurf.effectiveSurfaceY;
+        const deck = app.sim.findSupportingParkourPieceAt(footX, footHintY, footZ, 2.0, 2.0);
+        const footY =
+          opts?.pos && Number.isFinite(opts.pos.y)
+            ? opts.pos.y
+            : deck
+              ? app.sim.getSupportDeckTopY()
+              : footSurf.effectiveSurfaceY;
         const support = app.sampleSupportDeckInfo(footX, footY, footZ);
         const narrowPier = support !== null && support.widthM <= 8;
         const parkRear = narrowPier ? 9.8 : 8.5;
+        const halfSpan = app.getCraftHalfSpan();
         const parkLat =
           support !== null
             ? narrowPier
               ? 0
-              : Math.min(3.6, Math.max(0, support.widthM * 0.5 - 2.6))
+              : Math.min(3.6, Math.max(0, support.widthM * 0.5 - halfSpan))
             : 3.6;
         let parkX = opts?.pos ? footX - fx * parkRear + rx * parkLat : spawn.parkX;
         let parkZ = opts?.pos ? footZ - fz * parkRear + rz * parkLat : spawn.parkZ;
@@ -6287,7 +6440,8 @@ class LaminarApp {
                   cz,
                   yaw,
                   altResolved.y,
-                  app.surfaceSampleScratch
+                  app.surfaceSampleScratch,
+                  halfSpan
                 )
               ) {
                 parkX = cx;
@@ -6507,10 +6661,7 @@ class LaminarApp {
       setCraftTier(tier) {
         if (!CRAFT_TIER_IDS.includes(tier)) return;
         app.trialTier = tier;
-        const player = app.sim.getPlayer();
-        if (player) {
-          player.tier = tier;
-        }
+        app.sim.setPlayerCraftTier(tier);
         app.renderer.setCockpitTier(tier);
         app.orchestrator.state.craftTier = tier;
         const mode = app.sim.getVehicleMode();
@@ -6547,6 +6698,7 @@ class LaminarApp {
   private dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.eventsAbort.abort();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -6588,7 +6740,7 @@ class LaminarApp {
 
   private loop(nowMs: number): void {
     if (this.disposed) return;
-    this.rafId = requestAnimationFrame((t) => this.loop(t));
+    this.rafId = requestAnimationFrame(this.boundLoop);
 
     const elapsed = Math.max(0, (nowMs - this.lastFrameMs) / 1000);
     const frameDt = Math.min(0.05, elapsed);
@@ -6686,11 +6838,12 @@ class LaminarApp {
       let latchedMistOnGlass = 0;
       let latchedSeaSprayOnGlass = 0;
       const extSim = this.sim as ExtendedSimEngine;
+      const inputs = this.inputsScratch;
+      const aiParams = this.aiParamsScratch;
 
       // retainBacklog already bounds the work. Drain all due input before
       // presenting a timed cue, or the next press can arrive after its expiry.
       while (flightStepDue(this.accumulator)) {
-        const inputs: Record<string, RawKeyState> = {};
         const player = this.sim.getPlayer();
         const tickMode = this.sim.getVehicleMode();
         const inAircraftTick = tickMode === 'aircraft' && !this.orchestrator.state.active;
@@ -6698,24 +6851,31 @@ class LaminarApp {
         if (player && inAircraftTick) {
           // End of this substep in browser time, including a partial tick carried from the last frame.
           inputs[player.id] = this.samplePlayerRawKeys(nowMs - (this.accumulator - FIXED_DT) * 1000);
+          this.inputsScratchDirty = true;
 
           // Every AI rival executes Jev's active contingency branch via VIRTUAL KEYS into the same control law!
           const enemies = this.sim.getEnemies();
-          enemies.forEach((enemy, idx) => {
-            inputs[enemy.id] = computeAiVirtualKeys({
-              enemy,
-              enemyIndex: idx,
-              player,
-              policy: this.jev.getPolicy(),
-              shearAltitude: primaryShearAlt,
-              beatPhase: beatNow.beatPhase,
-              isDownbeatWindow: beatNow.isDownbeatWindow,
-              simTime: this.sim.simTime,
-              honorScore: this.sim.encounter.honorScore,
-              terrain: extSim.terrain,
-              gravity: extSim.gravity,
-            });
-          });
+          const policy = this.jev.getPolicy();
+          aiParams.player = player;
+          aiParams.policy = policy;
+          aiParams.shearAltitude = primaryShearAlt;
+          aiParams.beatPhase = beatNow.beatPhase;
+          aiParams.isDownbeatWindow = beatNow.isDownbeatWindow;
+          aiParams.simTime = this.sim.simTime;
+          aiParams.honorScore = this.sim.encounter.honorScore;
+          aiParams.terrain = extSim.terrain;
+          aiParams.gravity = extSim.gravity;
+          for (let idx = 0; idx < enemies.length; idx++) {
+            const enemy = enemies[idx];
+            aiParams.enemy = enemy;
+            aiParams.enemyIndex = idx;
+            inputs[enemy.id] = computeAiVirtualKeys(aiParams);
+          }
+        } else if (this.inputsScratchDirty) {
+          for (const key in inputs) {
+            delete inputs[key];
+          }
+          this.inputsScratchDirty = false;
         }
 
         if (tickMode === 'on_foot' && !this.orchestrator.state.active) {
@@ -6744,6 +6904,7 @@ class LaminarApp {
                 Math.max(1, hb.trickCombo),
                 player?.aero.timingGrade === 'PERFECT'
               );
+              triggerHapticPulse('speeder_trick');
             }
           } else {
             const ws = this.sim.getWindsurfState();
@@ -6752,11 +6913,13 @@ class LaminarApp {
                 Math.max(1, ws.trickCombo),
                 player?.aero.timingGrade === 'PERFECT'
               );
+              triggerHapticPulse('speeder_trick');
             }
           }
         }
         if (!this.orchestrator.state.active) {
           this.pollDiscoveryAndPoiEvents();
+          this.pollUnifiedSkillSequenceAudio();
         }
 
         if (player && inAircraftTick) {
@@ -7951,6 +8114,9 @@ class LaminarApp {
     if (this.lastSignals.recentThrottleDetent) {
       this.playCockpitFoley('latch');
     }
+    if (this.lastSignals.recentWhipCarve) {
+      triggerHapticPulse('whip_carve');
+    }
     if (this.lastSignals.recentGlocWakeUp) {
       this.transmitRadioBark(
         'G-LOC RECOVERY // {recover} • LEVEL [A/D] • POWER [SHIFT]',
@@ -7967,26 +8133,6 @@ class LaminarApp {
     if (this.dossierPeaksDirty && nowMs - this.lastPeakSaveMs >= 2000) {
       this.flushDirtyDossierPeaks();
     }
-
-    // Edge-triggered Apex Kinetic Flow Sequence, Arch Thread & Karman Breakout audio
-    const seqRank = player.aero.flowChainRank ?? 0;
-    const seqLabel = player.aero.lastSkillSequence ?? '';
-    const seqTimer = player.aero.flowChainTimer ?? 0;
-    if (
-      seqRank > 0 &&
-      seqLabel &&
-      (seqLabel !== this.prevLastSkillSequence ||
-        seqRank !== this.prevFlowChainRank ||
-        seqTimer > this.prevFlowChainTimer + 0.25)
-    ) {
-      this.audio.triggerSkillSequence(seqRank, seqLabel, player.aero.timingGrade);
-      if (seqLabel === 'APEX THREAD' && Boolean(player.aero.nearArchThread)) {
-        this.audio.triggerArchThread();
-      }
-    }
-    this.prevLastSkillSequence = seqLabel;
-    this.prevFlowChainRank = seqRank;
-    this.prevFlowChainTimer = seqTimer;
 
     const flight = flightOf(player);
     const karmanFrac = player.aero.karmanFraction ?? 0;
@@ -8079,6 +8225,14 @@ class LaminarApp {
     }
 
     // Atmospheric radio callouts on Orbital Slingshot or terrain/water scrape
+    if (
+      (this.lastSignals.recentTerrainScrape ||
+        (flight.medium === 'air' && this.lastSignals.recentWaterSplash)) &&
+      this.sim.simTime - this.lastTouchdownHapticTime >= 0.45
+    ) {
+      this.lastTouchdownHapticTime = this.sim.simTime;
+      triggerHapticPulse('touchdown');
+    }
     if (
       this.lastSignals.recentSlingshot &&
       this.sim.simTime - this.lastSlingshotRadioTime >= 3.2

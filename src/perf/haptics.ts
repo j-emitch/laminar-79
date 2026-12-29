@@ -10,7 +10,11 @@ export type HapticPulseKind =
   | 'landing_slam'
   | 'thin_ice_rupture'
   | 'kinetic_transfer'
-  | 'secret_discover';
+  | 'secret_discover'
+  | 'wall_kick'
+  | 'speeder_trick'
+  | 'whip_carve'
+  | 'touchdown';
 
 interface GamepadDualRumbleParams {
   readonly startDelay: number;
@@ -107,6 +111,46 @@ const HAPTIC_RECIPES: Readonly<Record<HapticPulseKind, HapticRecipe>> = Object.f
       duration: 200,
       weakMagnitude: 0.45,
       strongMagnitude: 0.3,
+    }),
+  }),
+  wall_kick: Object.freeze({
+    vibrate: 26,
+    effectType: 'dual-rumble',
+    effect: Object.freeze({
+      startDelay: 0,
+      duration: 70,
+      weakMagnitude: 0.72,
+      strongMagnitude: 0.42,
+    }),
+  }),
+  speeder_trick: Object.freeze({
+    vibrate: Object.freeze([20, 22, 36]),
+    effectType: 'dual-rumble',
+    effect: Object.freeze({
+      startDelay: 0,
+      duration: 135,
+      weakMagnitude: 0.8,
+      strongMagnitude: 0.48,
+    }),
+  }),
+  whip_carve: Object.freeze({
+    vibrate: Object.freeze([18, 16, 28]),
+    effectType: 'dual-rumble',
+    effect: Object.freeze({
+      startDelay: 0,
+      duration: 115,
+      weakMagnitude: 0.65,
+      strongMagnitude: 0.35,
+    }),
+  }),
+  touchdown: Object.freeze({
+    vibrate: Object.freeze([52, 24, 34]),
+    effectType: 'dual-rumble',
+    effect: Object.freeze({
+      startDelay: 0,
+      duration: 185,
+      weakMagnitude: 0.6,
+      strongMagnitude: 0.88,
     }),
   }),
 });

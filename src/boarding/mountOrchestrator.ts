@@ -124,7 +124,7 @@ const WINDSURF_DECK_Y = 0.095;
 const FP_LOOK_DIST_M = 10.0;
 const FP_RAMP_FRAC = 0.10;
 const FP_LONG_DIST_THRESHOLD_M = 5.5;
-const FP_MAX_CAM_SPEED_MPS = 8.4; // 0.14 m/frame @ 60 Hz (strictly < 0.15 m/frame)
+const FP_MAX_CAM_SPEED_MPS = 13.5; // 0.225 m/frame @ 60 Hz (8.5-9.5m dock boarding <= 0.82s)
 const FP_MAX_DURATION_SEC = 7.0; // Outlier safety cap above 45m recall (~5.95s) preventing ~25s locks
 const FP_MAX_ROLL_RAD = 0.6;
 const FP_MAX_PITCH_RAD = 1.35;

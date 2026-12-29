@@ -1298,7 +1298,7 @@ export class DiscoSynthAudio {
       wsFoilGain
     );
 
-    this.journeyman.attachContext(ctx, master);
+    this.journeyman.attachContext(ctx, glocMuffleFilter, headsetBus);
     this.journeyman.setMuted(this.muted || this.paused);
 
     this.initialized = true;

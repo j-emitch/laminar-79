@@ -148,7 +148,7 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     flockHeightSpanM: 58,
     marineEnabled: true,
     marineCount: 8,
-    marineTintHex: 0x114552,
+    marineTintHex: 0x16243d,
     marineOpacity: 0.44,
     floraCount: 220,
     floraBaseHex: 0x2f542c,
@@ -176,7 +176,7 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     flockHeightSpanM: 52,
     marineEnabled: true,
     marineCount: 18,
-    marineTintHex: 0x061632,
+    marineTintHex: 0x0e1c38,
     marineOpacity: 0.64,
     floraCount: 120,
     floraBaseHex: 0x5d6c4d,
@@ -592,7 +592,7 @@ ${SWELLS.map((w) => {
 
     vec3 localWorld = posWorld + sideDir * lp.x + vec3(0.0, lp.y, 0.0) + tangentDir * lp.z;
     float swellLift = evalMarineSwellY(localWorld.xz, uOceanGravity, uEcoTime, aSwellScale, aFlowDir, aRiverMask);
-    localWorld.y += swellLift + (aSwellScale > 0.005 ? 0.75 : 0.24);
+    localWorld.y += swellLift + (aSwellScale > 0.005 ? 1.10 : 0.24);
     vec4 wp = modelMatrix * vec4(localWorld, 1.0);
     vBodyUv = uv;
     vSpecies = species;
@@ -621,42 +621,68 @@ export const ECO_MARINE_FRAG = /* glsl */ `
 
   void main() {
     vec2 q = (vBodyUv - 0.5) * 2.0;
+    float ax = abs(q.x);
+    float f = -q.y; // +1 = forward nose/head, -1 = trailing tail tip
     float mask = 0.0;
     float core = 0.0;
     if (vSpecies < 0.5) {
-      // Manta ray diamond wings + trailing whip tail
-      float wingField = abs(q.x) * 1.02 + abs(q.y + 0.10) * 1.48;
-      float wing = 1.0 - smoothstep(0.64, 0.98, wingField);
-      core = 1.0 - smoothstep(0.22, 0.68, wingField);
-      float tail = (1.0 - smoothstep(0.035, 0.11, abs(q.x))) * smoothstep(-0.08, 0.18, q.y) * (1.0 - smoothstep(0.75, 0.98, q.y));
-      mask = max(wing, tail * 0.78);
+      // Anatomical oceanic manta ray: swept curved pectoral wings + cephalic lobes + slender whip tail
+      float lead = 0.46 - 0.16 * ax - 0.44 * pow(max(ax, 0.0001), 1.85);
+      float trail = -0.22 + 0.34 * pow(max(ax, 0.0001), 0.65) - 0.22 * ax * ax;
+      float wingBand = (1.0 - smoothstep(lead - 0.04, lead + 0.03, f)) * smoothstep(trail - 0.035, trail + 0.035, f);
+      float spanEnv = 1.0 - smoothstep(0.86, 0.96, ax);
+      float wing = wingBand * spanEnv;
+      float torso = 1.0 - smoothstep(0.68, 1.0, (ax * ax) / (0.19 * 0.19) + pow(max(abs(f - 0.12) / 0.38, 0.0001), 2.0));
+      float pelvic = 1.0 - smoothstep(0.65, 1.0, (ax * ax) / (0.10 * 0.10) + pow(max(abs(f + 0.20) / 0.14, 0.0001), 2.0));
+      float lobeX = 0.125 - 0.02 * clamp((f - 0.42) / 0.28, 0.0, 1.0);
+      float lobeDist = abs(ax - lobeX) / 0.044;
+      float lobeEnv = smoothstep(0.38, 0.46, f) * (1.0 - smoothstep(0.64, 0.74, f));
+      float cephalic = (1.0 - smoothstep(0.50, 1.05, lobeDist)) * lobeEnv;
+      float mouthNotch = (1.0 - smoothstep(0.038, 0.082, ax)) * smoothstep(0.41, 0.48, f);
+      float tailT = clamp((-0.20 - f) / 0.76, 0.0, 1.0);
+      float tailW = 0.034 * (1.0 - 0.68 * tailT) + 0.011;
+      float tail = (1.0 - smoothstep(tailW * 0.50, tailW * 1.15, ax)) * smoothstep(-0.96, -0.84, f) * (1.0 - smoothstep(-0.22, -0.12, f));
+      mask = clamp(max(max(wing, torso * 0.96) * (1.0 - mouthNotch * 0.96), max(cephalic * 0.94, max(pelvic * 0.85, tail * 0.86))), 0.0, 1.0);
+      core = (1.0 - smoothstep(0.0, 0.54, ax)) * (1.0 - smoothstep(0.0, 0.46, abs(f - 0.10))) * mask;
     } else {
-      // Baleen whale silhouette with pectoral fins & crescent fluke
-      float bodyField = (q.x * q.x) / 0.15 + (q.y * q.y) / 0.70;
-      float body = 1.0 - smoothstep(0.68, 0.98, bodyField);
-      core = 1.0 - smoothstep(0.18, 0.72, bodyField);
-      float fins = 1.0 - smoothstep(0.45, 0.88, (abs(q.x) - 0.28) * 2.9 + abs(q.y + 0.20) * 4.0);
-      float fluke = (1.0 - smoothstep(0.08, 0.22, abs(q.y - 0.76))) * (1.0 - smoothstep(0.44, 0.76, abs(q.x)));
-      mask = clamp(max(body, max(fins * 0.90, fluke * 0.90)), 0.0, 1.0);
+      // Anatomical baleen whale: broad rounded rostrum, tapered fusiform body, swept flippers & crescent fluke
+      float tBody = clamp((0.84 - f) / 1.54, 0.0, 1.0);
+      float headBulge = pow(max(sin(clamp(tBody / 0.34, 0.0, 1.0) * 1.5707963), 0.0001), 0.72);
+      float taper = pow(max(1.0 - clamp((tBody - 0.30) / 0.70, 0.0, 1.0), 0.0001), 1.30);
+      float halfW = 0.032 + 0.165 * (tBody < 0.30 ? headBulge : taper);
+      float body = (1.0 - smoothstep(halfW - 0.022, halfW + 0.022, ax)) * smoothstep(-0.76, -0.66, f) * (1.0 - smoothstep(0.76, 0.85, f));
+      float fx = clamp((ax - 0.11) / 0.49, 0.0, 1.0);
+      float flipCenter = 0.30 - 0.34 * pow(max(fx, 0.0001), 1.18);
+      float flipHalf = 0.095 * (1.0 - 0.72 * fx) + 0.014;
+      float flipper = (1.0 - smoothstep(flipHalf - 0.022, flipHalf + 0.022, abs(f - flipCenter))) * smoothstep(0.08, 0.15, ax) * (1.0 - smoothstep(0.52, 0.62, ax));
+      float tx = clamp(ax / 0.43, 0.0, 1.0);
+      float flukeCenter = -0.71 - 0.17 * tx * tx;
+      float flukeHalf = 0.082 * sqrt(max(1.0 - tx * tx * 0.90, 0.02)) + 0.012;
+      float notch = (1.0 - smoothstep(0.0, 0.055, ax)) * (1.0 - smoothstep(-0.76, -0.71, f));
+      float fluke = (1.0 - smoothstep(flukeHalf - 0.018, flukeHalf + 0.018, abs(f - flukeCenter))) * (1.0 - smoothstep(0.37, 0.44, ax)) * (1.0 - notch * 0.88);
+      mask = clamp(max(body, max(flipper * 0.95, fluke * 0.96)), 0.0, 1.0);
+      core = (1.0 - smoothstep(0.0, 0.14, ax)) * smoothstep(-0.62, -0.20, f) * (1.0 - smoothstep(0.45, 0.78, f)) * mask;
     }
     vec3 toCam = cameraPosition - vWorldPos;
     float distToCam = length(toCam);
     float ndv = clamp(abs(toCam.y) / max(distToCam, 0.001), 0.0, 1.0);
-    // Keep grazing low-flight silhouettes clearly readable over sunlit turquoise lagoon swells
+    // Keep grazing low-flight silhouettes clearly readable over sunlit lagoon swells
     float lookDownMod = mix(0.84, 1.0, smoothstep(0.06, 0.52, ndv));
     float alpha = mask * uMarineOpacity * lookDownMod;
     if (alpha < 0.02) discard;
 
     float sunPen = clamp(uSunDir.y * 0.5 + 0.22, 0.18, 0.75);
     vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
-    // Deep-indigo dorsal core for crisp lagoon figure-ground contrast, edged by refracted turquoise caustic-rim shimmer
-    float edgeRim = clamp((1.0 - core) * smoothstep(0.15, 0.72, mask), 0.0, 1.0);
-    float causticWave = 0.55 + 0.45 * sin(vWorldPos.x * 0.85 + uEcoTime * 1.45) * cos(vWorldPos.z * 0.78 - uEcoTime * 1.15);
-    vec3 lagoonRim = mix(vec3(0.04, 0.34, 0.46), vec3(0.24, 0.86, 0.90), causticWave * 0.62);
-    vec3 dorsalCore = uMarineTint * 0.34;
-    vec3 dorsalCol = mix(lagoonRim, dorsalCore, smoothstep(0.18, 0.88, core));
-    vec3 lit = dorsalCol * mix(vec3(0.55, 0.70, 0.86), uSunColor * 0.64 + skyFill * 0.24, sunPen * 0.48);
-    lit += vec3(0.18, 0.72, 0.78) * edgeRim * causticWave * sunPen * 0.28;
+    // Full-wingspan dark-indigo/slate-navy dorsal albedo (0.14..0.28), zero bright outer rim
+    float ridgeGrad = clamp(core, 0.0, 1.0);
+    vec3 dorsalIndigo = mix(vec3(0.14, 0.17, 0.25), vec3(0.17, 0.22, 0.28), 1.0 - ridgeGrad * 0.55);
+    vec3 tintNorm = clamp(uMarineTint * 1.4 + vec3(0.14, 0.16, 0.22), vec3(0.14), vec3(0.28));
+    vec3 dorsalCol = mix(dorsalIndigo, tintNorm, 0.28);
+    // Subtle internal refracted caustic mottling strictly inside body interior (zero outer halo)
+    float causticWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.85 + uEcoTime * 1.45) * cos(vWorldPos.z * 0.78 - uEcoTime * 1.15);
+    float innerCaustic = causticWave * smoothstep(0.32, 0.88, core);
+    vec3 lit = dorsalCol * mix(vec3(0.50, 0.62, 0.78), uSunColor * 0.56 + skyFill * 0.24, sunPen * 0.44);
+    lit += vec3(0.24, 0.56, 0.68) * innerCaustic * sunPen * 0.08;
     float farFade = 1.0 - smoothstep(420.0, 1100.0, distToCam);
     vec3 fogged = evalAerialVolumetricFog(
       min(lit, vec3(0.82)),
@@ -1091,7 +1117,16 @@ function buildMarineMesh(
     flowX: number;
     flowZ: number;
   }> = [];
-  const tryAddMarine = (x: number, z: number, species: number, rMin: number, rSpan: number): boolean => {
+  const marineBiome = terrain.config.biome;
+  const hasOceanSwells = marineBiome === 'saturnia_spires' || marineBiome === 'orrery_lab';
+  const tryAddMarine = (
+    x: number,
+    z: number,
+    species: number,
+    rMin: number,
+    rSpan: number,
+    isHero = false
+  ): boolean => {
     const gY = finiteOr(terrain.heightAt(x, z), 0);
     const wRaw = finiteOr(terrain.waterHeightAt(x, z), -999);
     const wY = wRaw > -900 ? wRaw : climate.waterLevel > -900 ? climate.waterLevel : -999;
@@ -1099,7 +1134,45 @@ function buildMarineMesh(
     const depth = wY - gY;
     if (depth < 4.2) return false;
     const river = finiteOr(terrain.riverMaskAt(x, z), 0);
-    const swell = finiteOr(swellScale(terrain, x, z, depth, river), 0);
+    const r = rMin + rng() * rSpan;
+    const scale = species > 0.5 ? 21.0 + rng() * 5.0 : 11.5 + rng() * 3.5;
+
+    // Sample swellScale across orbit center, cardinal points (cx +- r, cz +- r), and swept outer wingtip corners
+    // so max-orbit swell never drops any Pelagia pod beneath depthWrite ocean swells (even across troughs).
+    const swCenter = finiteOr(swellScale(terrain, x, z, depth, river), 0);
+    let swMin = swCenter;
+    let swMax = swCenter;
+    if (hasOceanSwells) {
+      const outerR = r + scale * 0.55;
+      const probes: ReadonlyArray<readonly [number, number]> = [
+        [r, 0],
+        [-r, 0],
+        [0, r],
+        [0, -r],
+        [outerR, 0],
+        [-outerR, 0],
+        [0, outerR * 0.78],
+        [0, -outerR * 0.78],
+        [outerR * 0.707, outerR * 0.707],
+        [-outerR * 0.707, outerR * 0.707],
+        [outerR * 0.707, -outerR * 0.707],
+        [-outerR * 0.707, -outerR * 0.707],
+      ];
+      for (let p = 0; p < probes.length; p++) {
+        const px = x + probes[p][0];
+        const pz = z + probes[p][1];
+        const pwRaw = finiteOr(terrain.waterHeightAt(px, pz), -999);
+        const pwY = pwRaw > -900 ? pwRaw : climate.waterLevel > -900 ? climate.waterLevel : -999;
+        if (pwY <= -900) continue;
+        const pDepth = pwY - finiteOr(terrain.heightAt(px, pz), 0);
+        const pRiver = finiteOr(terrain.riverMaskAt(px, pz), 0);
+        const pSw = finiteOr(swellScale(terrain, px, pz, pDepth, pRiver), 0);
+        if (pSw < swMin) swMin = pSw;
+        if (pSw > swMax) swMax = pSw;
+      }
+      if (!isHero && swMax - swMin > 0.14) return false;
+    }
+
     let flowX = 0.72;
     let flowZ = 0.69;
     if (river > 0.08) {
@@ -1114,10 +1187,10 @@ function buildMarineMesh(
       x,
       y: wY + 0.04,
       z,
-      r: rMin + rng() * rSpan,
-      scale: species > 0.5 ? 21.0 + rng() * 5.0 : 11.5 + rng() * 3.5,
+      r,
+      scale,
       species,
-      swell,
+      swell: swMax,
       river,
       flowX,
       flowZ,
@@ -1125,17 +1198,17 @@ function buildMarineMesh(
     return true;
   };
 
-  // Seed 5 hero mantas/whales in the wide open sunlit turquoise lagoon lanes visible in 03_pelagia_low_caustics.png
+  // Seed 5 hero mantas/whales in the open forward windshield lagoon lane of 03_pelagia_low_caustics.png
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
-    [68, -112, 0],
-    [82, -135, 1],
-    [115, -92, 0],
-    [128, -112, 1],
-    [145, -128, 0],
+    [46, -225, 0],
+    [88, -245, 1],
+    [122, -218, 0],
+    [72, -295, 1],
+    [138, -278, 0],
   ];
   for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
     const [px, pz, sp] = heroPod[i];
-    tryAddMarine(px, pz, sp, sp > 0.5 ? 6 : 5, sp > 0.5 ? 4 : 4);
+    tryAddMarine(px, pz, sp, sp > 0.5 ? 6 : 5, sp > 0.5 ? 4 : 4, true);
   }
 
   for (let attempt = 0; attempt < 280 && anchors.length < profile.marineCount; attempt++) {
@@ -1183,7 +1256,6 @@ function buildMarineMesh(
   geo.setAttribute('aFlowDir', new THREE.InstancedBufferAttribute(flowArr, 2));
   geo.setAttribute('aRiverMask', new THREE.InstancedBufferAttribute(riverArr, 1));
 
-  const marineBiome = terrain.config.biome;
   const marineGravity =
     marineBiome === 'saturnia_spires' || marineBiome === 'orrery_lab' ? oceanGravity(terrain) : 0;
 

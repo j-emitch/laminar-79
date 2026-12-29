@@ -2181,13 +2181,13 @@ select:focus-visible,
 .hud-onfoot-strip {
   position: fixed;
   left: 50%;
-  bottom: 18px;
+  bottom: 10px;
   transform: translateX(-50%);
   z-index: 26;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   pointer-events: none;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -2272,8 +2272,8 @@ select:focus-visible,
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 12px;
-  padding: 6px 13px;
+  gap: 10px;
+  padding: 4px 10px;
   border-radius: 5px;
   border: 1px solid rgba(66, 255, 210, 0.3);
   background: rgba(6, 13, 21, 0.48);
@@ -2284,11 +2284,11 @@ select:focus-visible,
 .onfoot-col {
   display: flex;
   flex-direction: column;
-  gap: 2.5px;
+  gap: 2px;
 }
 
 .onfoot-col-sep {
-  padding-right: 11px;
+  padding-right: 9px;
   border-right: 1px solid rgba(66, 255, 210, 0.2);
 }
 
@@ -2660,13 +2660,98 @@ select:focus-visible,
   background: rgba(6, 13, 21, 0.54);
   border: 1px solid rgba(66, 255, 210, 0.14);
   border-radius: 3px;
-  padding: 2px 9px;
+  padding: 1.5px 8px;
   max-width: min(94vw, 760px);
-  line-height: 1.35;
+  line-height: 1.25;
   text-align: center;
   white-space: normal;
   text-wrap: balance;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.94);
+}
+
+/* Compact deep free-dive O2 bar (submersionM > 1.5m), cleanly above .hud-onfoot-strip */
+.hud-breath-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 148px;
+  max-width: min(86vw, 224px);
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(82, 232, 255, 0.56);
+  background: rgba(5, 16, 26, 0.66);
+  backdrop-filter: blur(4px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(168, 244, 255, 0.14);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #bceeff;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.hud-breath-bar[hidden] {
+  display: none !important;
+}
+
+.hud-onfoot-strip > .hud-breath-bar {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  margin-bottom: 1px;
+}
+
+.hud-breath-label {
+  color: #7ee8ff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+}
+
+.hud-breath-track {
+  flex: 1 1 88px;
+  min-width: 72px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.hud-breath-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #22b8e8, #78f2ff);
+  transition: width 0.08s linear, background 0.14s ease;
+}
+
+.hud-breath-pct {
+  min-width: 28px;
+  text-align: right;
+  color: #e4fbff;
+}
+
+.hud-breath-bar.is-low,
+.hud-breath-bar.warn {
+  border-color: rgba(255, 118, 92, 0.84);
+  background: rgba(34, 12, 12, 0.72);
+  color: #ffd0c4;
+}
+
+.hud-breath-bar.is-low .hud-breath-label,
+.hud-breath-bar.warn .hud-breath-label {
+  color: #ff9c88;
+}
+
+.hud-breath-bar.is-low .hud-breath-fill,
+.hud-breath-bar.warn .hud-breath-fill {
+  background: linear-gradient(90deg, #ff4d4d, #ffaa54);
 }
 
 /* 5-mode Landing Screen launcher row (Expedition, Sortie, Hoverboard, Windsurf, On Foot) */
@@ -2755,6 +2840,10 @@ select:focus-visible,
     font-size: 7.5px;
     letter-spacing: 0.07em;
     padding: 3px 7px;
+  }
+
+  .hud-breath-bar {
+    bottom: 122px;
   }
 
   .hud-wrong-mode-hint {

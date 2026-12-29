@@ -444,11 +444,11 @@ vec3 pkEvalTrimColor(
     float vineAng = atan(localPos.z, localPos.x);
     float vineY = max(0.0, -localPos.y) * heightM;
     float strandPhase = 1.5 * vineAng - vineY * 4.2;
-    float strandCrest = smoothstep(0.10, 0.90, abs(sin(strandPhase)));
-    float fiberStreaks = pkNoise2(vec2(vineAng * 5.2 + vineY * 8.4, vineY * 14.5));
-    float barkMottle = pkFbm3(vec2(vineAng * 2.2, vineY * 3.1));
-    vec3 creviceBark = vec3(0.11, 0.085, 0.048);
-    vec3 strandBark = mix(vec3(0.28, 0.21, 0.13), vec3(0.45, 0.35, 0.20), fiberStreaks * 0.68 + barkMottle * 0.32);
+    float strandCrest = smoothstep(0.14, 0.86, abs(sin(strandPhase)));
+    float fiberStreaks = pkNoise2(vec2(vineAng * 6.4 + vineY * 10.2, vineY * 18.0));
+    float barkMottle = pkFbm3(vec2(vineAng * 2.4, vineY * 3.4));
+    vec3 creviceBark = vec3(0.08, 0.06, 0.032);
+    vec3 strandBark = mix(vec3(0.26, 0.19, 0.11), vec3(0.46, 0.35, 0.20), fiberStreaks * 0.72 + barkMottle * 0.28);
     vec3 vineRgb = mix(creviceBark, strandBark, strandCrest);
     float mossFleck = smoothstep(0.20, 0.44, effCueMask) * smoothstep(0.38, 0.86, barkMottle) * clamp(uPureFlowDim, 0.0, 1.0);
     vineRgb = mix(vineRgb, cueTint * 0.68, mossFleck * 0.34);
@@ -1488,11 +1488,11 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
   return b.build();
 }
 
-/** Hanging slender 10-sided 3-strand braided liana spanning y ∈ [-1.0, 0.0] (r ∈ [0.036, 0.044] m). */
+/** Hanging slender 10-sided 3-strand braided liana spanning y ∈ [-1.0, 0.0] (r ∈ [0.020, 0.025] m). */
 function buildVineRopeGeometry(): THREE.BufferGeometry {
   const VINE_SIDES = 10;
-  const R_MIN = 0.036;
-  const R_MAX = 0.044;
+  const R_MIN = 0.020;
+  const R_MAX = 0.025;
 
   interface VineStation {
     y: number;
@@ -1502,26 +1502,26 @@ function buildVineRopeGeometry(): THREE.BufferGeometry {
     cue: number;
   }
 
-  // Sharp 3-strand helical braid relief (0.13-0.16) with knot swells strictly inside [0.036, 0.044] m.
+  // Crisp 3-strand helical braid relief (lobe 0.14-0.17) with knot swells strictly inside [0.020, 0.025] m.
   const stations: readonly VineStation[] = [
-    { y: 0.0, baseR: 0.0378, twist: 0.0, lobe: 0.135, cue: 0.22 },
-    { y: -0.07, baseR: 0.0368, twist: 1.05, lobe: 0.145, cue: 0.14 },
-    { y: -0.14, baseR: 0.0367, twist: 2.1, lobe: 0.148, cue: 0.12 },
-    { y: -0.21, baseR: 0.0369, twist: 3.15, lobe: 0.148, cue: 0.16 },
-    { y: -0.26, baseR: 0.0376, twist: 3.9, lobe: 0.155, cue: 0.24 },
-    { y: -0.30, baseR: 0.0382, twist: 4.5, lobe: 0.158, cue: 0.36 },
-    { y: -0.34, baseR: 0.0375, twist: 5.1, lobe: 0.152, cue: 0.21 },
-    { y: -0.42, baseR: 0.0368, twist: 6.3, lobe: 0.145, cue: 0.13 },
-    { y: -0.50, baseR: 0.0368, twist: 7.5, lobe: 0.146, cue: 0.14 },
-    { y: -0.58, baseR: 0.0377, twist: 8.7, lobe: 0.155, cue: 0.26 },
-    { y: -0.62, baseR: 0.0382, twist: 9.3, lobe: 0.158, cue: 0.38 },
-    { y: -0.66, baseR: 0.0375, twist: 9.9, lobe: 0.152, cue: 0.19 },
-    { y: -0.74, baseR: 0.0368, twist: 11.1, lobe: 0.145, cue: 0.14 },
-    { y: -0.82, baseR: 0.0368, twist: 12.3, lobe: 0.146, cue: 0.18 },
-    { y: -0.87, baseR: 0.0376, twist: 13.05, lobe: 0.154, cue: 0.30 },
-    { y: -0.92, baseR: 0.0382, twist: 13.8, lobe: 0.158, cue: 0.44 },
-    { y: -0.96, baseR: 0.0374, twist: 14.4, lobe: 0.145, cue: 0.40 },
-    { y: -1.0, baseR: 0.0366, twist: 15.0, lobe: 0.132, cue: 0.32 },
+    { y: 0.0, baseR: 0.0211, twist: 0.0, lobe: 0.142, cue: 0.22 },
+    { y: -0.07, baseR: 0.0206, twist: 1.05, lobe: 0.152, cue: 0.14 },
+    { y: -0.14, baseR: 0.0205, twist: 2.1, lobe: 0.156, cue: 0.12 },
+    { y: -0.21, baseR: 0.0206, twist: 3.15, lobe: 0.156, cue: 0.16 },
+    { y: -0.26, baseR: 0.0211, twist: 3.9, lobe: 0.164, cue: 0.24 },
+    { y: -0.30, baseR: 0.0215, twist: 4.5, lobe: 0.168, cue: 0.36 },
+    { y: -0.34, baseR: 0.0210, twist: 5.1, lobe: 0.160, cue: 0.21 },
+    { y: -0.42, baseR: 0.0206, twist: 6.3, lobe: 0.152, cue: 0.13 },
+    { y: -0.50, baseR: 0.0206, twist: 7.5, lobe: 0.154, cue: 0.14 },
+    { y: -0.58, baseR: 0.0211, twist: 8.7, lobe: 0.164, cue: 0.26 },
+    { y: -0.62, baseR: 0.0215, twist: 9.3, lobe: 0.168, cue: 0.38 },
+    { y: -0.66, baseR: 0.0210, twist: 9.9, lobe: 0.160, cue: 0.19 },
+    { y: -0.74, baseR: 0.0206, twist: 11.1, lobe: 0.152, cue: 0.14 },
+    { y: -0.82, baseR: 0.0206, twist: 12.3, lobe: 0.154, cue: 0.18 },
+    { y: -0.87, baseR: 0.0211, twist: 13.05, lobe: 0.163, cue: 0.30 },
+    { y: -0.92, baseR: 0.0215, twist: 13.8, lobe: 0.168, cue: 0.44 },
+    { y: -0.96, baseR: 0.0209, twist: 14.4, lobe: 0.154, cue: 0.40 },
+    { y: -1.0, baseR: 0.0205, twist: 15.0, lobe: 0.140, cue: 0.32 },
   ];
 
   const evalRadiusAndSlope = (s: VineStation, angle: number): [number, number] => {

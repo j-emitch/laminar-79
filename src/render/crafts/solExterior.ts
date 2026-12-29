@@ -1105,6 +1105,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
 
   const glassGeo = trackGeo(new THREE.SphereGeometry(0.6, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5));
   const canopyGlass = addMesh(canopyPivot, glassGeo, canopyGlassMat, false, false);
+  canopyGlass.name = 'sol_canopy_glass';
   canopyGlass.position.set(0, -0.02, -0.88);
   canopyGlass.scale.set(0.98, 0.98, 1.48);
 

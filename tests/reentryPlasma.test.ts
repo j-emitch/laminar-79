@@ -86,7 +86,7 @@ function delimitersBalanced(glsl: string): boolean {
 }
 
 describe('ReentryPlasmaVisual', () => {
-  it('stays within <= 4 drawables with 2 additive shells, 1 instanced ember mesh, and 1 PointLight', () => {
+  it('stays within <= 4 drawables with 2 NormalBlending shells, 1 additive instanced ember mesh, and 1 PointLight', () => {
     const visual = new ReentryPlasmaVisual();
     const counts = countSceneDrawables(visual.root);
 
@@ -97,11 +97,14 @@ describe('ReentryPlasmaVisual', () => {
     expect(visual.emberMesh.count).toBe(REENTRY_PLASMA_DEFAULT_EMBER_COUNT);
     expect(visual.cockpitLight).toBeInstanceOf(THREE.PointLight);
 
-    for (const mat of [visual.innerMaterial, visual.outerMaterial, visual.emberMaterial]) {
+    for (const mat of [visual.innerMaterial, visual.outerMaterial]) {
       expect(mat.transparent).toBe(true);
       expect(mat.depthWrite).toBe(false);
-      expect(mat.blending).toBe(THREE.AdditiveBlending);
+      expect(mat.blending).toBe(THREE.NormalBlending);
     }
+    expect(visual.emberMaterial.transparent).toBe(true);
+    expect(visual.emberMaterial.depthWrite).toBe(false);
+    expect(visual.emberMaterial.blending).toBe(THREE.AdditiveBlending);
 
     expect(visual.innerShellMesh.position.z).toBeLessThan(0);
     expect(visual.outerShellMesh.position.z).toBeLessThan(visual.innerShellMesh.position.z);
@@ -483,10 +486,13 @@ describe('ReentryPlasmaVisual', () => {
     let comboIdx = 0;
     let minWallR = Infinity;
     let minVertexR = Infinity;
+    let minShellR = Infinity;
     let wallViolations = 0;
     let vertexViolations = 0;
+    let shellViolations = 0;
     let checkedSamples = 0;
     let worstDesc = '';
+    let worstShellDesc = '';
 
     for (const heatFactor of heats) {
       for (const machNumber of machs) {
@@ -534,6 +540,27 @@ describe('ReentryPlasmaVisual', () => {
               }
             }
           }
+
+          // Check inner and outer shell vertex clearance across z > REENTRY_CANOPY_EXCLUSION_Z
+          for (const [shell, maxDisp] of [
+            [visual.innerShellMesh, (0.014 + 0.026 * heatFactor) * 1.2],
+            [visual.outerShellMesh, 0.032 + 0.055 * heatFactor + (isVhfBlackout ? 0.028 : 0)],
+          ] as const) {
+            shell.updateMatrix();
+            const sPos = shell.geometry.getAttribute('position') as THREE.BufferAttribute;
+            for (let v = 0; v < sPos.count; v++) {
+              localVert.fromBufferAttribute(sPos, v);
+              worldVert.copy(localVert).applyMatrix4(shell.matrix);
+              if (worldVert.z > REENTRY_CANOPY_EXCLUSION_Z) {
+                const sr = Math.hypot(worldVert.x, worldVert.y) - maxDisp;
+                if (sr < minShellR) {
+                  minShellR = sr;
+                  worstShellDesc = `${shell.name} heat=${heatFactor} mach=${machNumber} bo=${isVhfBlackout} z=${worldVert.z.toFixed(3)}`;
+                }
+                if (sr < 1.70) shellViolations++;
+              }
+            }
+          }
         }
       }
     }
@@ -542,9 +569,11 @@ describe('ReentryPlasmaVisual', () => {
     expect(checkedSamples).toBeGreaterThan(10000);
     expect(wallViolations, `Worst wall clearance: ${minWallR.toFixed(4)}m at ${worstDesc}`).toBe(0);
     expect(vertexViolations, `Worst vertex clearance: ${minVertexR.toFixed(4)}m`).toBe(0);
+    expect(shellViolations, `Worst shell clearance: ${minShellR.toFixed(4)}m at ${worstShellDesc}`).toBe(0);
     expect(minWallR).toBeGreaterThanOrEqual(1.70);
     expect(minWallR).toBeGreaterThan(REENTRY_CANOPY_EXCLUSION_RADIUS_M);
     expect(minVertexR).toBeGreaterThanOrEqual(1.70);
+    expect(minShellR).toBeGreaterThanOrEqual(1.70);
 
     visual.dispose();
   });

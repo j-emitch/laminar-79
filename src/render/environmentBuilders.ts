@@ -1659,20 +1659,20 @@ export function buildHyperRealTerrain(
         float fFine = midLodW > 0.005 ? mix(0.5, fbm2Fast(pXZ * 0.11), midLodW) : 0.5;
         float fMicro = microLodW > 0.005 ? mix(0.5, vnoise2(pXZ * 0.56), microLodW) : 0.5;
 
-        // Domain-warped triplanar geological bedding & vertical rock fractures
-        vec3 warpPos = vWorldPos + vec3((fBroad - 0.5) * 26.0, (fMed - 0.5) * 14.0, (fBroad - 0.5) * 26.0);
-        float triRockBase = triplanarFbm(warpPos, triW, 0.032);
+        // Domain-warped triplanar geological bedding & crisp vertical rock fractures (tight warp prevents blurry rings)
+        vec3 warpPos = vWorldPos + vec3((fBroad - 0.5) * 11.0, (fMed - 0.5) * 6.0, (fBroad - 0.5) * 11.0);
+        float triRockBase = triplanarFbm(warpPos, triW, 0.038);
         float triFracture = midLodW > 0.005
-          ? mix(0.55, triplanarCrag(warpPos * vec3(1.0, 0.55, 1.0), triW, 0.078), midLodW)
+          ? mix(0.55, triplanarCrag(warpPos * vec3(1.0, 0.65, 1.0), triW, 0.125), midLodW)
           : 0.55;
         float triFineCrag = midLodW > 0.005
-          ? mix(0.5, triplanarCrag(vWorldPos, triW, 0.19), midLodW)
+          ? mix(0.5, triplanarCrag(vWorldPos, triW, 0.31), midLodW)
           : 0.5;
         // Non-periodic weathered geological bedding layers (only needed by jungle & ocean cliffs)
         float rockBedding = (evalClassicBiomes && (wJungle > 0.005 || wOcean > 0.005))
-          ? triplanarFbm(vec3(warpPos.x * 0.30, warpPos.y * 1.55, warpPos.z * 0.30), triW, 0.048)
+          ? triplanarFbm(vec3(warpPos.x * 0.38, warpPos.y * 1.85, warpPos.z * 0.38), triW, 0.062)
           : 0.5;
-        float cliffFractureCrevice = smoothstep(0.66, 0.94, triFracture);
+        float cliffFractureCrevice = smoothstep(0.70, 0.95, triFracture * 0.62 + triFineCrag * 0.38);
 
         // Scree / talus aprons naturally gathering at the foot of steep cliffs
         float talusZone =
@@ -1932,9 +1932,10 @@ export function buildHyperRealTerrain(
           float junCanopyDapple = 0.36 + 0.34 * fernMottle + 0.22 * fFine + 0.14 * fMicro;
           junFoliage *= mix(1.0, junCanopyDapple, junUnderCanopyMask * 0.88);
 
-          // Dark wet triplanar volcanic basalt & moss-draped craggy gorge walls
-          vec3 junBasalt = mix(vec3(0.055, 0.068, 0.068), vec3(0.22, 0.215, 0.195), clamp(triRockBase * 0.56 + rockBedding * 0.44, 0.0, 1.0));
-          junBasalt *= 1.0 - cliffFractureCrevice * 0.56;
+          // Dark wet triplanar volcanic basalt & moss-draped craggy karst gorge walls (crisp fine fissures)
+          vec3 junBasalt = mix(vec3(0.055, 0.068, 0.068), vec3(0.22, 0.215, 0.195), clamp(triRockBase * 0.46 + rockBedding * 0.34 + triFineCrag * 0.20, 0.0, 1.0));
+          junBasalt *= 0.90 + 0.18 * (triFineCrag * 0.6 + fMicro * 0.4);
+          junBasalt *= 1.0 - cliffFractureCrevice * 0.44;
           vec3 junCliff = mix(junBasalt, vec3(0.045, 0.165, 0.058), smoothstep(0.42, 0.78, triRockBase) * (1.0 - cliffSteep * 0.56));
           junCliffMask = smoothstep(0.18, 0.36, cliffSteep + (triFineCrag - 0.5) * 0.14);
           junAlbedo = mix(junFoliage, junCliff, junCliffMask);
@@ -1971,18 +1972,19 @@ export function buildHyperRealTerrain(
           desSand = mix(desSand, sandSlip, slipWeight * 0.76);
           desSand *= 0.90 + 0.11 * rippleCrest + (fMicro - 0.5) * 0.05;
 
-          // Crisp triplanar stratified Navajo sandstone & terracotta canyon walls (deep horizontal ledges + fissures!)
-          float navajoLayerA = triplanarFbm(vec3(warpPos.x * 0.18, warpPos.y * 2.55, warpPos.z * 0.18), triW, 0.048);
+          // Crisp triplanar stratified Navajo sandstone & terracotta canyon walls (fine grain + sharp horizontal ledges)
+          float navajoLayerA = triplanarFbm(vec3(warpPos.x * 0.22, warpPos.y * 2.85, warpPos.z * 0.22), triW, 0.062);
           float navajoLayerB = midLodW > 0.005
-            ? mix(navajoLayerA, triplanarCrag(vec3(warpPos.x * 0.28, warpPos.y * 1.75, warpPos.z * 0.28), triW, 0.082), midLodW)
+            ? mix(navajoLayerA, triplanarCrag(vec3(warpPos.x * 0.34, warpPos.y * 2.15, warpPos.z * 0.34), triW, 0.125), midLodW)
             : navajoLayerA;
-          float navajoShelf = smoothstep(0.32, 0.74, triplanarFbm(vec3(vWorldPos.x * 0.12, vWorldPos.y * 3.4 + fBroad * 5.0, vWorldPos.z * 0.12), triW, 0.055));
+          float navajoShelf = smoothstep(0.32, 0.74, triplanarFbm(vec3(vWorldPos.x * 0.16, vWorldPos.y * 3.8 + fBroad * 2.4, vWorldPos.z * 0.16), triW, 0.072));
           vec3 mesaDeepRed = vec3(0.41, 0.145, 0.082);
           vec3 mesaTerra = vec3(0.69, 0.31, 0.15);
           vec3 mesaBuff = vec3(0.83, 0.56, 0.33);
           vec3 desCliff = mix(mesaDeepRed, mesaTerra, smoothstep(0.20, 0.76, navajoLayerA));
-          desCliff = mix(desCliff, mesaBuff, smoothstep(0.50, 0.84, navajoLayerB * 0.65 + navajoShelf * 0.35) * 0.68);
-          desCliff *= 1.0 - cliffFractureCrevice * 0.48;
+          desCliff = mix(desCliff, mesaBuff, smoothstep(0.50, 0.84, navajoLayerB * 0.55 + navajoShelf * 0.30 + triFineCrag * 0.15) * 0.68);
+          desCliff *= 0.92 + 0.16 * (triFineCrag * 0.58 + fMicro * 0.42);
+          desCliff *= 1.0 - cliffFractureCrevice * 0.38;
 
           desCliffMask = smoothstep(0.15, 0.31, cliffSteep + smoothstep(72.0, 118.0, y) * 0.18);
           desAlbedo = mix(desSand, desCliff, desCliffMask);
@@ -2253,16 +2255,18 @@ export function buildHyperRealTerrain(
             cragSideZ += (triplanarCrag(alpNP + vec3(0.0, 0.0, eps), triW, 0.22) - alpNC) * alpMicroScale;
           }
 
-          // Close-range (< 85m) Calypso wet basalt gorge wall fracture relief
-          if (evalClassicBiomes && wJungle > 0.05 && distToCam < 85.0 && junCliffMask > 0.05) {
-            float calCloseW = wJungle * junCliffMask * (1.0 - smoothstep(28.0, 85.0, distToCam));
-            float calEps = 0.24;
-            vec3 calP = vec3(vWorldPos.x, vWorldPos.y * 0.52, vWorldPos.z);
-            float calC = triplanarCrag(calP, triW, 0.42);
-            float calAmp = (1.35 + 0.55 * junWetWall) * calCloseW;
-            cragSideX += (triplanarCrag(calP + vec3(calEps, 0.0, 0.0), triW, 0.42) - calC) * calAmp;
-            cragUp += (triplanarCrag(calP + vec3(0.0, calEps * 0.52, 0.0), triW, 0.42) - calC) * calAmp * 0.72;
-            cragSideZ += (triplanarCrag(calP + vec3(0.0, 0.0, calEps), triW, 0.42) - calC) * calAmp;
+          // Close-range (< 90m) Calypso karst & Sahara sandstone steep cliff wall fracture micro-grain relief
+          if (evalClassicBiomes && distToCam < 90.0 && ((wJungle > 0.05 && junCliffMask > 0.05) || (wDesert > 0.05 && desCliffMask > 0.05))) {
+            float rockCloseFade = 1.0 - smoothstep(28.0, 90.0, distToCam);
+            float calW = wJungle * junCliffMask * rockCloseFade;
+            float sahW = wDesert * desCliffMask * rockCloseFade;
+            float cragEps = 0.22;
+            vec3 cragP = vec3(vWorldPos.x, vWorldPos.y * 0.62, vWorldPos.z);
+            float cragC = triplanarCrag(cragP, triW, 0.58);
+            float cragAmp = (1.65 + 0.55 * junWetWall) * calW + 1.48 * sahW;
+            cragSideX += (triplanarCrag(cragP + vec3(cragEps, 0.0, 0.0), triW, 0.58) - cragC) * cragAmp;
+            cragUp += (triplanarCrag(cragP + vec3(0.0, cragEps * 0.62, 0.0), triW, 0.58) - cragC) * cragAmp * 0.76;
+            cragSideZ += (triplanarCrag(cragP + vec3(0.0, 0.0, cragEps), triW, 0.58) - cragC) * cragAmp;
           }
         }
 
@@ -2339,11 +2343,13 @@ export function buildHyperRealTerrain(
           -cragUp * triBumpAmp * 0.85,
           -(microGrad.y * bumpAmp + cragSideZ * triBumpAmp + sandRippleGrad.y + playaRidgeGrad.y + sastrugiGrad.y)
         ));
-        float calCloseBoost = evalClassicBiomes ? wJungle * junCliffMask * (0.28 + 0.32 * junWetWall) : 0.0;
-        float closeSlopeBoost = mix(0.68, 0.85, clamp(cliffWeight * 0.75 + uVolcanicFactor * 0.45, 0.0, 1.0)) + calCloseBoost;
+        float calCloseBoost = evalClassicBiomes ? wJungle * junCliffMask * (0.34 + 0.32 * junWetWall) : 0.0;
+        float desCloseBoost = evalClassicBiomes ? wDesert * desCliffMask * 0.36 : 0.0;
+        float closeSlopeBoost = mix(0.68, 0.88, clamp(cliffWeight * 0.75 + uVolcanicFactor * 0.45, 0.0, 1.0)) + calCloseBoost + desCloseBoost;
         float closeMicroBump = closeSlopeBoost * (1.0 - saltPlayaMask * 0.85) * (1.0 - obsidianGlossMask * 0.30);
         if (distToCam < 120.0 && closeMicroBump > 0.002) {
-          float closeMicroFreq = evalClassicBiomes && wJungle > 0.1 && junCliffMask > 0.1 && distToCam < 80.0 ? 3.4 : 2.6;
+          bool closeSteepRock = evalClassicBiomes && distToCam < 90.0 && ((wJungle > 0.1 && junCliffMask > 0.1) || (wDesert > 0.1 && desCliffMask > 0.1));
+          float closeMicroFreq = closeSteepRock ? 3.8 : 2.6;
           N = pmTriplanarPerturbNormal(vWorldPos, N, closeMicroFreq, closeMicroBump, 4.0, distToCam, 36.0, 120.0);
         }
 

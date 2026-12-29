@@ -645,7 +645,7 @@ export function stepJourneymanTools(
       state.rangefinderLabel = label;
 
       setAimForward(state.ikAimTarget, input.eyePos, ax, ay, az, clamp(bestDist, 2.0, 250.0));
-      state.ikAimWeight = clamp(0.85 * Math.max(state.equipBlend, 0.25), 0, 1);
+      state.ikAimWeight = clamp(Math.max(0.82, 0.85 * state.equipBlend), 0, 1);
       out.rangefinderDistM = bestDist;
       out.rangefinderHasLock = locked;
       out.rangefinderTargetLabel = label;
@@ -675,7 +675,7 @@ export function stepJourneymanTools(
           state.ikAimTarget.x = state._anchorQuery.anchorPos.x;
           state.ikAimTarget.y = state._anchorQuery.anchorPos.y;
           state.ikAimTarget.z = state._anchorQuery.anchorPos.z;
-          state.ikAimWeight = 0.78;
+          state.ikAimWeight = 0.86;
           out.activePrompt = `GRAPPLE · ${state._anchorQuery.anchor.label}`;
 
           if (input.primaryPressed && input.stamina >= GRAPPLE_STAMINA_COST * 0.5) {
@@ -693,7 +693,7 @@ export function stepJourneymanTools(
           }
         } else {
           setAimForward(state.ikAimTarget, input.eyePos, ax, ay, az, 6.0);
-          state.ikAimWeight = 0.45 * state.equipBlend;
+          state.ikAimWeight = Math.max(0.82, 0.85 * state.equipBlend);
           out.activePrompt = 'AIM AT ANCHOR';
         }
       } else if (state.grapplePhase === 'casting') {
@@ -794,7 +794,7 @@ export function stepJourneymanTools(
         }
       } else {
         setAimForward(state.ikAimTarget, input.eyePos, ax, ay, az, 5.0);
-        state.ikAimWeight = 0.35 * state.equipBlend;
+        state.ikAimWeight = Math.max(0.82, 0.82 * state.equipBlend);
         out.activePrompt = 'GRAPPLE RECOIL';
       }
 
@@ -836,7 +836,7 @@ export function stepJourneymanTools(
         state.ikAimTarget.x = craftPos.x + weldJitter;
         state.ikAimTarget.y = craftPos.y + 0.65;
         state.ikAimTarget.z = craftPos.z;
-        state.ikAimWeight = input.primaryHeld && !alreadyDone ? 0.96 : 0.65 * state.equipBlend;
+        state.ikAimWeight = input.primaryHeld && !alreadyDone ? 0.96 : 0.84;
 
         if (alreadyDone) {
           out.activePrompt = 'CRAFT REPAIRED';
@@ -863,12 +863,12 @@ export function stepJourneymanTools(
         state.repairPhase = 'complete';
         state.repairProgress = 1;
         setAimForward(state.ikAimTarget, input.eyePos, ax, ay, az, 2.2);
-        state.ikAimWeight = 0.35 * state.equipBlend;
+        state.ikAimWeight = Math.max(0.82, 0.82 * state.equipBlend);
         out.activePrompt = 'HULL AT 100%';
       } else {
         state.repairPhase = 'idle';
         setAimForward(state.ikAimTarget, input.eyePos, ax, ay, az, 2.2);
-        state.ikAimWeight = 0.35 * state.equipBlend;
+        state.ikAimWeight = Math.max(0.82, 0.82 * state.equipBlend);
         out.activePrompt = 'APPROACH CRAFT TO REPAIR';
       }
 

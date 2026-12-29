@@ -7435,9 +7435,7 @@ export function buildScenicLandmarksAndLife(
     const birds = buildLivingBirdFlocks(landmarks, terrain, climate, env, disposables, timeUniforms);
     if (birds) group.add(birds);
 
-    const marine = buildUnderwaterMarineLife(terrain, climate, env, disposables, timeUniforms);
-    if (marine) group.add(marine);
-
+    // Duplicate underwater marine pass disabled; livingEcosystems.ts owns the sole marine silhouette layer.
     const spindrift = buildAlpineSpindriftPlumes(landmarks, terrain, climate, env, disposables, timeUniforms);
     if (spindrift) group.add(spindrift);
   }

@@ -21,6 +21,7 @@ import {
 } from '../src/render/speederScene';
 import { getClimatePreset } from '../src/sim/climate';
 import { vec3 } from '../src/sim/math';
+import { SWELLS, SWELL_EPOCH, oceanGravity, surfaceAt } from '../src/sim/swell';
 import {
   TerrainField,
   getClimateIdForBiome,
@@ -109,6 +110,115 @@ describe('livingEcosystems', () => {
       expect(frag, `${label} must route through evalAerialVolumetricFog`).toContain(
         'evalAerialVolumetricFog('
       );
+    }
+  });
+
+  it('renders dark-indigo anatomical marine silhouettes without cyan rims and keeps 0/18 Pelagia pods under swells with clear heroPod sightlines', () => {
+    // No bright cyan lagoonRim or additive edgeRim halo
+    expect(ECO_MARINE_FRAG).not.toContain('lagoonRim');
+    expect(ECO_MARINE_FRAG).not.toContain('edgeRim');
+    expect(ECO_MARINE_FRAG).toContain('innerCaustic * sunPen * 0.08');
+    expect(ECO_MARINE_VERT).toContain('aSwellScale > 0.005 ? 1.10 : 0.24');
+
+    const { terrain, climate } = makeWorldFixtures('saturnia_spires');
+    const eco = createLivingEcosystems({ biome: 'saturnia_spires', terrain, climate });
+    try {
+      expect(eco.counts.marine).toBe(18);
+      const geo = eco.marineMesh!.geometry;
+      const aSwim = geo.getAttribute('aSwim') as THREE.BufferAttribute;
+      const aKin = geo.getAttribute('aSwimKin') as THREE.BufferAttribute;
+      const aSwell = geo.getAttribute('aSwellScale') as THREE.BufferAttribute;
+
+      // Verify all 5 heroPod lagoon lanes have depth >= 6m and unobstructed sightlines from Pelagia cockpit
+      const cam = { x: 96.5, y: 87.5, z: -45.8 };
+      for (let i = 0; i < 5; i++) {
+        const cx = aSwim.getX(i);
+        const cz = aSwim.getZ(i);
+        const wY = terrain.waterHeightAt(cx, cz);
+        const depth = wY - terrain.heightAt(cx, cz);
+        expect(depth, `heroPod[${i}] depth`).toBeGreaterThanOrEqual(6);
+        const dx = cx - cam.x;
+        const dy = wY - cam.y;
+        const dz = cz - cam.z;
+        for (let step = 1; step < 20; step++) {
+          const t = step / 20;
+          expect(
+            terrain.heightAt(cam.x + dx * t, cam.z + dz * t),
+            `heroPod[${i}] sightline clear at t=${t.toFixed(2)}`
+          ).toBeLessThan(cam.y + dy * t);
+        }
+      }
+
+      // Verify 0/18 pods dip below depthWrite ocean swells across full body corners & wave timestamps
+      const g = oceanGravity(terrain);
+      const dom = SWELLS[0];
+      const pktW = dom.length * 7;
+      const pktRate = (Math.PI * 2) / pktW;
+      const pktOff = 0.16 * pktW;
+      const evalLift = (px: number, pz: number, t: number, sw: number) => {
+        if (sw <= 0.005) return 0;
+        const wt = t + SWELL_EPOCH;
+        const groupSpd = Math.sqrt(g * dom.length * 0.15915494) * dom.speed * 0.5;
+        const pktPhase = pktRate * (px * dom.dx + pz * dom.dz - pktOff - groupSpd * wt);
+        const u = Math.max(0, Math.min(1, (-Math.cos(pktPhase) + 0.35) / 1.2));
+        const pkt = u * u * (3 - 2 * u);
+        let dispY = 0;
+        for (const w of SWELLS) {
+          const kw = (Math.PI * 2) / w.length;
+          const om = Math.sqrt(g * kw) * w.speed;
+          const dirX = w.dx !== 0 ? w.dx : 0.72;
+          const dirZ = w.dx !== 0 ? w.dz : 0.69;
+          const amp = w.dx !== 0 ? sw : sw * 0.45;
+          dispY += (w.steep / kw) * amp * pkt * Math.sin(kw * (px * dirX + pz * dirZ) - om * wt);
+        }
+        return dispY;
+      };
+
+      let clippedPods = 0;
+      for (let i = 0; i < aSwim.count; i++) {
+        const cx = aSwim.getX(i);
+        const baseY = aSwim.getY(i);
+        const cz = aSwim.getZ(i);
+        const rx = aSwim.getW(i);
+        const rz = rx * 0.78;
+        const sc = aKin.getZ(i);
+        const sw = aSwell.getX(i);
+        const clearance = sw > 0.005 ? 1.1 : 0.24;
+        let clipped = false;
+        for (let t = 0; t <= 40 && !clipped; t += 5) {
+          for (let sIdx = 0; sIdx < 16 && !clipped; sIdx++) {
+            const ang = (sIdx / 16) * Math.PI * 2;
+            const cosA = Math.cos(ang);
+            const sinA = Math.sin(ang);
+            const ox = cx + cosA * rx;
+            const oz = cz + sinA * rz;
+            const tx = -sinA * rx;
+            const tz = cosA * rz;
+            const inv = 1 / Math.hypot(tx, tz);
+            const fX = tx * inv;
+            const fZ = tz * inv;
+            const sX = -fZ;
+            const sZ = fX;
+            for (const lx of [-0.5, 0, 0.5]) {
+              for (const lz of [-0.5, 0, 0.5]) {
+                const px = ox + sX * lx * sc + fX * lz * sc;
+                const pz = oz + sZ * lx * sc + fZ * lz * sc;
+                const surfH = surfaceAt(terrain, px, pz, t).height;
+                const marineY = baseY + evalLift(px, pz, t, sw) + clearance;
+                if (marineY < surfH) {
+                  clipped = true;
+                  break;
+                }
+              }
+              if (clipped) break;
+            }
+          }
+        }
+        if (clipped) clippedPods++;
+      }
+      expect(clippedPods).toBe(0);
+    } finally {
+      eco.dispose();
     }
   });
 

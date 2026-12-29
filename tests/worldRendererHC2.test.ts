@@ -2523,4 +2523,230 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(mirrorMat.uniforms.uReentryVeil.value).toBe(1);
     expect(setVhfSpy).toHaveBeenLastCalledWith(null);
   });
+
+  it('Wave 9B D10: checks cockpit shadow casters iteratively with pre-allocated stacks (zero traverse closures) and handles Object.create mocks', () => {
+    const layer1 = new THREE.Layers();
+    layer1.set(1);
+
+    const makeMesh = (castShadow: boolean, layer: number, visible = true) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+      m.castShadow = castShadow;
+      m.layers.set(layer);
+      m.visible = visible;
+      return m;
+    };
+
+    const nestedRoot = new THREE.Group();
+    const midGroup = new THREE.Group();
+    const deepCaster = makeMesh(true, 1, true);
+    midGroup.add(deepCaster);
+    nestedRoot.add(midGroup);
+
+    const hiddenBranch = new THREE.Group();
+    const hiddenGroup = new THREE.Group();
+    hiddenGroup.visible = false;
+    hiddenGroup.add(makeMesh(true, 1, true));
+    hiddenBranch.add(hiddenGroup);
+
+    const wrongLayerBranch = new THREE.Group();
+    wrongLayerBranch.add(makeMesh(true, 0, true));
+
+    const hasVisibleCasterFn = (WorldRenderer.prototype as unknown as {
+      hasVisibleCaster: (node: THREE.Object3D, layers: THREE.Layers) => boolean;
+    }).hasVisibleCaster;
+
+    // Bare Object.create mock without casterCheckStack works cleanly
+    const bareMock = Object.create(WorldRenderer.prototype) as Record<string, unknown>;
+    expect(hasVisibleCasterFn.call(bareMock, nestedRoot, layer1)).toBe(true);
+    expect(hasVisibleCasterFn.call(bareMock, hiddenBranch, layer1)).toBe(false);
+    expect(hasVisibleCasterFn.call(bareMock, wrongLayerBranch, layer1)).toBe(false);
+    expect(hasVisibleCasterFn.call(bareMock, makeMesh(false, 1, true), layer1)).toBe(false);
+
+    // Pre-allocated stack is reused and cleared after both true and false returns
+    const rig = makeHC2RendererRig('HIGH');
+    const casterCheckStack: THREE.Object3D[] = [];
+    const cockpitShadowWalkStack: THREE.Object3D[] = [];
+    Object.assign(rig.raw, {
+      casterCheckStack,
+      cockpitShadowWalkStack,
+      cockpitShadowHiddenScratch: [],
+      lastShadowKind: 'sun',
+      lastRtSlot: 'planarReflRT',
+      mirrorHasRendered: true,
+      mirrorFrameCounter: 1,
+      shadowForceRefresh: false,
+      cockpitShadowForceRefresh: true,
+    });
+    expect(hasVisibleCasterFn.call(rig.raw, nestedRoot, layer1)).toBe(true);
+    expect(casterCheckStack.length).toBe(0);
+    expect(hasVisibleCasterFn.call(rig.raw, hiddenBranch, layer1)).toBe(false);
+    expect(casterCheckStack.length).toBe(0);
+
+    // Full cockpit shadow pass never calls Object3D.traverse and preserves/hides exact meshes
+    const cockpitRoot = rig.cockpitRoot;
+    const traverseSpy = vi.spyOn(cockpitRoot, 'traverse');
+    const parentWithCaster = makeMesh(false, 1, true);
+    const childGroup = new THREE.Group();
+    const deepVisibleCaster = makeMesh(true, 1, true);
+    const siblingNonCaster = makeMesh(false, 1, true);
+    childGroup.add(deepVisibleCaster, siblingNonCaster);
+    parentWithCaster.add(childGroup);
+
+    const parentWithHiddenCaster = makeMesh(false, 1, true);
+    const concealedGroup = new THREE.Group();
+    concealedGroup.visible = false;
+    concealedGroup.add(makeMesh(true, 1, true));
+    parentWithHiddenCaster.add(concealedGroup);
+
+    const layer0NonCaster = makeMesh(false, 0, true);
+    const alreadyHidden = makeMesh(false, 1, false);
+    cockpitRoot.add(parentWithCaster, parentWithHiddenCaster, layer0NonCaster, alreadyHidden);
+
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    rig.sunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.cockpitSunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+
+    const rendererMock = rig.raw.renderer as {
+      getRenderTarget: () => unknown;
+      render: ReturnType<typeof vi.fn>;
+    };
+    const shadowSnap: Record<string, boolean> = {};
+    rendererMock.render.mockImplementation(() => {
+      if (rendererMock.getRenderTarget() !== rig.raw.shadowScratchRT) return;
+      shadowSnap.parentWithCaster = parentWithCaster.visible;
+      shadowSnap.deepVisibleCaster = deepVisibleCaster.visible;
+      shadowSnap.siblingNonCaster = siblingNonCaster.visible;
+      shadowSnap.parentWithHiddenCaster = parentWithHiddenCaster.visible;
+      shadowSnap.layer0NonCaster = layer0NonCaster.visible;
+      shadowSnap.alreadyHidden = alreadyHidden.visible;
+    });
+
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(traverseSpy).not.toHaveBeenCalled();
+    expect(shadowSnap).toEqual({
+      parentWithCaster: true,
+      deepVisibleCaster: true,
+      siblingNonCaster: false,
+      parentWithHiddenCaster: false,
+      layer0NonCaster: true,
+      alreadyHidden: false,
+    });
+    expect(siblingNonCaster.visible).toBe(true);
+    expect(parentWithHiddenCaster.visible).toBe(true);
+    expect(alreadyHidden.visible).toBe(false);
+    expect(casterCheckStack.length).toBe(0);
+    expect(cockpitShadowWalkStack.length).toBe(0);
+    expect(rig.raw.casterCheckStack).toBe(casterCheckStack);
+    expect(rig.raw.cockpitShadowWalkStack).toBe(cockpitShadowWalkStack);
+  });
+
+  it('Wave 9B D10: releases composer RTs after 120 consecutive PERF frames and lazily re-allocates on promotion', () => {
+    const rig = makeHC2RendererRig('HIGH');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    signals.playerAgl = 60;
+
+    const highPassDispose = vi.fn();
+    const bloomPass = {
+      strength: 0.24,
+      enabled: true,
+      setSize: vi.fn(),
+      dispose: vi.fn(),
+      materialHighPassFilter: { dispose: highPassDispose },
+    };
+    const outputPass = { dispose: vi.fn() };
+    const composerDispose = vi.fn();
+    rig.raw.bloomPass = bloomPass;
+    rig.raw.composer = {
+      render: rig.composerRender,
+      setPixelRatio: vi.fn(),
+      setSize: vi.fn(),
+      reset: vi.fn(),
+      passes: [bloomPass, outputPass],
+      dispose: composerDispose,
+    };
+    rig.raw.activeComposerSamples = 4;
+
+    // Steady PERF dwell for 119 frames keeps composer alive; promoting early resets counter with zero dispose
+    rig.wr.setQualityTier('PERF');
+    for (let i = 0; i < 119; i++) {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    }
+    expect(composerDispose).not.toHaveBeenCalled();
+    expect(bloomPass.dispose).not.toHaveBeenCalled();
+    expect(rig.raw.composer).not.toBeNull();
+    expect(rig.raw.perfDwellFrames).toBe(119);
+
+    rig.wr.setQualityTier('BALANCED');
+    expect(rig.raw.perfDwellFrames).toBe(0);
+    expect(composerDispose).not.toHaveBeenCalled();
+
+    // Full 120-frame PERF dwell releases composer, bloomPass (+ materialHighPassFilter), and extra passes once
+    rig.wr.setQualityTier('PERF');
+    for (let i = 0; i < 119; i++) {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    }
+    expect(composerDispose).not.toHaveBeenCalled();
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(bloomPass.dispose).toHaveBeenCalledTimes(1);
+    expect(highPassDispose).toHaveBeenCalledTimes(1);
+    expect(outputPass.dispose).toHaveBeenCalledTimes(1);
+    expect(composerDispose).toHaveBeenCalledTimes(1);
+    expect(rig.raw.composer).toBeNull();
+    expect(rig.raw.bloomPass).toBeNull();
+    expect(rig.raw.activeComposerSamples).toBe(0);
+    expect(rig.raw.perfDwellFrames).toBe(0);
+
+    // Continued steady-state PERF frames perform zero extra disposals or allocations
+    for (let i = 0; i < 10; i++) {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    }
+    expect(composerDispose).toHaveBeenCalledTimes(1);
+    expect(rig.raw.composer).toBeNull();
+
+    // Promoting back to BALANCED lazily re-allocates a fresh EffectComposer + UnrealBloomPass + OutputPass
+    rig.wr.setQualityTier('BALANCED');
+    const rebuiltComposer = rig.raw.composer as {
+      renderTarget1: THREE.WebGLRenderTarget;
+      renderTarget2: THREE.WebGLRenderTarget;
+      passes: Array<{ dispose?: () => void }>;
+      dispose: () => void;
+    } | null;
+    const rebuiltBloom = rig.raw.bloomPass as {
+      enabled: boolean;
+      renderTargetBright: THREE.WebGLRenderTarget;
+      materialHighPassFilter: { dispose: () => void };
+      dispose: () => void;
+    } | null;
+    expect(rebuiltComposer).not.toBeNull();
+    expect(rebuiltBloom).not.toBeNull();
+    expect(rebuiltBloom!.enabled).toBe(true);
+    expect(rebuiltComposer!.renderTarget2.samples).toBe(0);
+    expect(rig.raw.activeComposerSamples).toBe(0);
+
+    const rt1DisposeSpy = vi.spyOn(rebuiltComposer!.renderTarget1, 'dispose');
+    const rt2DisposeSpy = vi.spyOn(rebuiltComposer!.renderTarget2, 'dispose');
+    const rebuiltBloomDisposeSpy = vi.spyOn(rebuiltBloom!, 'dispose');
+    const rebuiltHighPassSpy = vi.spyOn(rebuiltBloom!.materialHighPassFilter, 'dispose');
+    const rebuiltBrightSpy = vi.spyOn(rebuiltBloom!.renderTargetBright, 'dispose');
+    const rebuiltComposerDisposeSpy = vi.spyOn(rebuiltComposer!, 'dispose');
+
+    // Second 120-frame PERF dwell releases the re-allocated composer cleanly (proves counter & cleanup reset)
+    rig.wr.setQualityTier('PERF');
+    for (let i = 0; i < 120; i++) {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    }
+    expect(rebuiltBloomDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(rebuiltHighPassSpy).toHaveBeenCalledTimes(1);
+    expect(rebuiltBrightSpy).toHaveBeenCalledTimes(1);
+    expect(rt1DisposeSpy).toHaveBeenCalledTimes(1);
+    expect(rt2DisposeSpy).toHaveBeenCalledTimes(1);
+    expect(rebuiltComposerDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(rig.raw.composer).toBeNull();
+    expect(rig.raw.bloomPass).toBeNull();
+
+    // Subsequent releaseComposer() / dispose() call is completely idempotent (no double-dispose)
+    (WorldRenderer.prototype as unknown as { releaseComposer: () => void }).releaseComposer.call(rig.raw);
+    expect(rebuiltComposerDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(rebuiltBloomDisposeSpy).toHaveBeenCalledTimes(1);
+  });
 });

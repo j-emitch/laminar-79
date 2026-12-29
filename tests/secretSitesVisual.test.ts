@@ -185,10 +185,11 @@ describe('secretSitesVisual', () => {
         }
       });
 
-      // Verify animated kinetic tells move cleanly with finite matrices
+      // Verify animated kinetic tells move cleanly with finite matrices and never frustum-cull dynamically orbiting tells
       expect(handle.tellInstancedMesh).not.toBeNull();
       const inst = handle.tellInstancedMesh!;
       expect(inst.count).toBeGreaterThan(0);
+      expect(inst.frustumCulled, `${world} tellInstancedMesh frustumCulled`).toBe(false);
 
       handle.update(0, new THREE.Vector3(0, 120, 0));
       inst.getMatrixAt(0, mat4);
@@ -486,25 +487,116 @@ describe('secretSitesVisual', () => {
     expect(maxRingY).toBeLessThanOrEqual(27.0);
     pelagia.dispose();
 
-    // aurelia_glacier_chime preserves >= 2.25m clearance from sec_cal_chime_ledge (x = -737)
+    // aurelia_glacier_chime preserves >= 2.25m clearance from sec_cal_chime_ledge (x = -737),
+    // grounds its continuous basalt plinth from >= site.pos.y down past site.pos.y - 0.85 across the dais footprint,
+    // and embeds all 4 corner quartz shards <= site.pos.y - 1.30 into the 140.20m crown pad.
     const aurelia = buildSecretSitesVisual('calibration', { terrain: makeTerrain('calibration') });
     const chime = aurelia.sites.find((s) => s.id === 'aurelia_glacier_chime')!;
     const aStatic = aurelia.group.children.find((c) => c.name.endsWith('_static'))!;
     aurelia.group.updateMatrixWorld(true);
     let maxAboveGroundX = -Infinity;
+    let plinthSpanMinX = Infinity;
+    let plinthSpanMaxX = -Infinity;
+    let plinthSpanMinZ = Infinity;
+    let plinthSpanMaxZ = -Infinity;
+    let plinthSpanMinY = Infinity;
+    let plinthSpanMaxY = -Infinity;
+    let bridgingTriCount = 0;
+    const shardCenters: Array<[number, number]> = [
+      [chime.pos.x - 1.8 - 1.3, chime.pos.z - 8.8],
+      [chime.pos.x - 1.8 - 2.1, chime.pos.z + 8.6],
+      [chime.pos.x - 1.8 - 1.1, chime.pos.z + 9.2],
+      [chime.pos.x - 1.8 - 2.2, chime.pos.z - 9.0],
+    ];
+    const shardMinYs = [Infinity, Infinity, Infinity, Infinity];
     const tmp = new THREE.Vector3();
+    const vA = new THREE.Vector3();
+    const vB = new THREE.Vector3();
+    const vC = new THREE.Vector3();
+    let stoneMeshFound = false;
+    let crystalMeshFound = false;
     aStatic.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      const isStone = typeof mat.roughness === 'number' && mat.roughness > 0.7;
+      const isCrystal =
+        typeof mat.roughness === 'number' && mat.roughness < 0.25 && mat.metalness < 0.3;
+      if (isStone) stoneMeshFound = true;
+      if (isCrystal) crystalMeshFound = true;
       const pos = mesh.geometry.getAttribute('position');
+      const idx = mesh.geometry.getIndex();
       for (let i = 0; i < pos.count; i++) {
         tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mesh.matrixWorld);
         if (Math.hypot(tmp.x - chime.pos.x, tmp.z - chime.pos.z) <= 30 && tmp.y >= chime.pos.y) {
           if (tmp.x > maxAboveGroundX) maxAboveGroundX = tmp.x;
         }
+        // Track deepest vertex near each corner quartz shard footprint
+        if (isCrystal) {
+          for (let s = 0; s < shardCenters.length; s++) {
+            const [sx, sz] = shardCenters[s];
+            if (Math.hypot(tmp.x - sx, tmp.z - sz) <= 1.8 && tmp.y < shardMinYs[s]) {
+              shardMinYs[s] = tmp.y;
+            }
+          }
+        }
+      }
+      // Verify continuous stone plinth triangles spanning straight across the old [y-0.80, y] air gap
+      const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+      if (isStone) {
+        for (let t = 0; t < triCount; t++) {
+          const i0 = idx ? idx.getX(t * 3) : t * 3;
+          const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+          vA.set(pos.getX(i0), pos.getY(i0), pos.getZ(i0)).applyMatrix4(mesh.matrixWorld);
+          vB.set(pos.getX(i1), pos.getY(i1), pos.getZ(i1)).applyMatrix4(mesh.matrixWorld);
+          vC.set(pos.getX(i2), pos.getY(i2), pos.getZ(i2)).applyMatrix4(mesh.matrixWorld);
+          const cxTri = (vA.x + vB.x + vC.x) / 3;
+          const czTri = (vA.z + vB.z + vC.z) / 3;
+          if (Math.hypot(cxTri - chime.pos.x, czTri - chime.pos.z) > 20) continue;
+          const triMinY = Math.min(vA.y, vB.y, vC.y);
+          const triMaxY = Math.max(vA.y, vB.y, vC.y);
+          if (triMinY <= chime.pos.y - 0.85 && triMaxY >= chime.pos.y) {
+            bridgingTriCount++;
+            plinthSpanMinX = Math.min(plinthSpanMinX, vA.x, vB.x, vC.x);
+            plinthSpanMaxX = Math.max(plinthSpanMaxX, vA.x, vB.x, vC.x);
+            plinthSpanMinZ = Math.min(plinthSpanMinZ, vA.z, vB.z, vC.z);
+            plinthSpanMaxZ = Math.max(plinthSpanMaxZ, vA.z, vB.z, vC.z);
+            plinthSpanMinY = Math.min(plinthSpanMinY, triMinY);
+            plinthSpanMaxY = Math.max(plinthSpanMaxY, triMaxY);
+          }
+        }
       }
     });
+    expect(stoneMeshFound).toBe(true);
+    expect(crystalMeshFound).toBe(true);
     expect(-737 - maxAboveGroundX).toBeGreaterThanOrEqual(2.25);
+    expect(bridgingTriCount, 'continuous plinth triangles crossing crown-pad gap').toBeGreaterThan(0);
+    expect(plinthSpanMaxY, 'plinth top overlaps dais >= site.pos.y').toBeGreaterThanOrEqual(chime.pos.y);
+    expect(plinthSpanMinY, 'plinth reaches skirtBottomY').toBeLessThanOrEqual(chime.skirtBottomY + 0.25);
+    expect(plinthSpanMaxX - plinthSpanMinX, 'plinth covers dais widthX').toBeGreaterThanOrEqual(4.74);
+    expect(plinthSpanMaxZ - plinthSpanMinZ, 'plinth covers dais lengthZ').toBeGreaterThanOrEqual(17.40);
+    expect(-737 - plinthSpanMaxX, 'plinth clears sec_cal_chime_ledge >= 2.25m').toBeGreaterThanOrEqual(2.25);
+    for (let s = 0; s < shardMinYs.length; s++) {
+      expect(shardMinYs[s], `chime corner shard ${s} embedded <= pos.y - 1.30`).toBeLessThanOrEqual(chime.pos.y - 1.30);
+    }
+
+    // aurelia_wind_bell_saddle aurora_pillar uses deep teal-indigo tint readable against bright daytime sky
+    const aVol = aurelia.group.children.find((c) => c.name.endsWith('_volumetric_tells')) as THREE.Mesh;
+    expect(aVol).toBeDefined();
+    const vCol = aVol.geometry.getAttribute('color');
+    const vMeta = aVol.geometry.getAttribute('aTellMeta');
+    let auroraVerts = 0;
+    const expectedAurora = new THREE.Color(0x12789e);
+    for (let i = 0; i < vCol.count; i++) {
+      if (vMeta.getX(i) < 0.5) {
+        auroraVerts++;
+        expect(vCol.getX(i)).toBeCloseTo(expectedAurora.r, 2);
+        expect(vCol.getY(i)).toBeCloseTo(expectedAurora.g, 2);
+        expect(vCol.getZ(i)).toBeCloseTo(expectedAurora.b, 2);
+      }
+    }
+    expect(auroraVerts).toBeGreaterThan(0);
     aurelia.dispose();
   });
 });

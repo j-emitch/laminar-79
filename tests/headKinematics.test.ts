@@ -62,6 +62,19 @@ describe('Item 6 — Inertial Pilot Head-Kinematics & Head-Tracked Binaural Spat
     }
     expect(state.camY).toBeLessThan(BASE_HEAD_Y - 0.025);
 
+    // 5.5–5.9G reentry -> downward sag clamped to avoid clipping overhead compass / ICE / LAW switches
+    const reentryG = makeHeadInput({
+      gLoad: 5.9,
+      longAccelG: -1.5,
+      reentryHeatFactor: 0.9,
+      reentrySurgeG: 4.5,
+    });
+    for (let i = 0; i < 90; i++) {
+      stepPilotHeadKinematics(state, reentryG);
+    }
+    expect(state.camY).toBeGreaterThanOrEqual(BASE_HEAD_Y - 0.032);
+    expect(state.offsetY).toBeGreaterThanOrEqual(-0.032);
+
     // -0.8G push-over -> floats pilot upward against shoulder straps
     const negG = makeHeadInput({ gLoad: -0.8 });
     for (let i = 0; i < 60; i++) {

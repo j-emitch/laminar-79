@@ -823,6 +823,7 @@ export function createStardustExterior(
   );
   windshieldGeo.computeVertexNormals();
   const windshieldMesh = new THREE.Mesh(windshieldGeo, prismaticGlassMat);
+  windshieldMesh.name = 'stardust_canopy_glass';
   windshieldMesh.renderOrder = 3;
 
   hullStaticGroup.add(
@@ -1058,11 +1059,18 @@ export function createStardustExterior(
   }
 
   // Batch static hull once (preserving baked vertex AO colors & shadow flags)
-  batchStaticSubtree(hullStaticGroup, {
+  const hullBatch = batchStaticSubtree(hullStaticGroup, {
     preserveVertexColors: true,
     disposableGeometries: ownedGeos,
     sharedCacheGeometries: ownedGeos,
   });
+  if (isRival) {
+    for (let i = 0; i < hullBatch.createdMeshes.length; i++) {
+      if (hullBatch.createdMeshes[i].material === prismaticGlassMat) {
+        hullBatch.createdMeshes[i].name = 'stardust_canopy_glass';
+      }
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // 3. Dorsal Prismatic Boarding Hatch (twin gull-wing doors, 0° -> 68°)
@@ -1075,6 +1083,7 @@ export function createStardustExterior(
 
     const glassGeo = registerGeo(ownedGeos, createPrismaticHatchGlassGeometry(side));
     const glassMesh = new THREE.Mesh(glassGeo, prismaticGlassMat);
+    glassMesh.name = side < 0 ? 'stardust_hatch_glass_port' : 'stardust_hatch_glass_starboard';
     glassMesh.renderOrder = 3;
     pivot.add(glassMesh);
 

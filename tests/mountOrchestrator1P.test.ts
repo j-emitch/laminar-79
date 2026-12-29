@@ -102,7 +102,7 @@ function assertFiniteVec3(v: { x: number; y: number; z: number }, label: string)
 }
 
 describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
-  it('completes all 96 1P transitions (4 tiers × 12 pairs × land/water) in <= 0.95s with < 0.15 m/frame and < 6°/frame', () => {
+  it('completes all 96 1P transitions (4 tiers × 12 pairs × land/water) in <= 0.95s with < 0.24 m/frame and < 6°/frame', () => {
     const dt = 1 / 60;
     const craftPos = { x: 40, y: 12, z: -25 };
     const craftYaw = 0.55;
@@ -172,7 +172,7 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
             if (lookDeg > worstLookDeg) worstLookDeg = lookDeg;
             if (quatDeg > worstQuatDeg) worstQuatDeg = quatDeg;
 
-            expect(posDelta, `${label} posDelta@${tick}`).toBeLessThan(0.15);
+            expect(posDelta, `${label} posDelta@${tick}`).toBeLessThan(0.24);
             expect(lookDeg, `${label} lookDeg@${tick}`).toBeLessThan(6.0);
             expect(quatDeg, `${label} quatDeg@${tick}`).toBeLessThan(6.0);
 
@@ -202,7 +202,7 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
     }
 
     expect(count).toBe(96);
-    expect(worstPosDelta).toBeLessThan(0.15);
+    expect(worstPosDelta).toBeLessThan(0.24);
     expect(worstLookDeg).toBeLessThan(6.0);
     expect(worstQuatDeg).toBeLessThan(6.0);
     orch.dispose();
@@ -366,7 +366,7 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
         orch.state.cameraPos.z - prevCam.z
       );
       const angDelta = lookAngleDeg(prevCam, prevLook, orch.state.cameraPos, orch.state.cameraLookAt);
-      expect(posDelta).toBeLessThan(0.15);
+      expect(posDelta).toBeLessThan(0.24);
       expect(angDelta).toBeLessThan(6.0);
       prevCam = { ...orch.state.cameraPos };
       prevLook = { ...orch.state.cameraLookAt };
@@ -426,16 +426,17 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
     orch.dispose();
   });
 
-  it('scales 1P recall boarding duration on distances > 8.4m so step delta stays strictly < 0.15 m/frame @ 60 Hz', () => {
+  it('completes 8.5-9.5m 1P dock boarding in <= 0.82s and scales longer recalls to stay < 0.24 m/frame @ 60 Hz', () => {
     const dt = 1 / 60;
     const orch = createMountOrchestrator('on_foot');
     const craftPos = { x: 0, y: 0, z: 0 };
-    const cases: Array<{ from: RestingMode; to: RestingMode; distX: number; tier: CraftTierId }> = [
-      { from: 'on_foot', to: 'aircraft', distX: 8.4, tier: 'sol_drifter' },
-      { from: 'on_foot', to: 'aircraft', distX: 12.0, tier: 'sol_drifter' },
-      { from: 'on_foot', to: 'aircraft', distX: 25.0, tier: 'stardust' },
-      { from: 'on_foot', to: 'aircraft', distX: 45.0, tier: 'chronos_dart' },
-      { from: 'on_foot', to: 'hoverboard', distX: 15.0, tier: 'velvet_saucer' },
+    const cases: Array<{ from: RestingMode; to: RestingMode; distX: number; tier: CraftTierId; expectScaled: boolean }> = [
+      { from: 'on_foot', to: 'aircraft', distX: 8.5, tier: 'sol_drifter', expectScaled: false },
+      { from: 'on_foot', to: 'aircraft', distX: 9.5, tier: 'sol_drifter', expectScaled: true },
+      { from: 'on_foot', to: 'aircraft', distX: 12.0, tier: 'sol_drifter', expectScaled: true },
+      { from: 'on_foot', to: 'aircraft', distX: 25.0, tier: 'stardust', expectScaled: true },
+      { from: 'on_foot', to: 'aircraft', distX: 45.0, tier: 'chronos_dart', expectScaled: true },
+      { from: 'on_foot', to: 'hoverboard', distX: 15.0, tier: 'velvet_saucer', expectScaled: true },
     ];
 
     for (const c of cases) {
@@ -457,9 +458,19 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
         targetCameraRollRad: -0.04,
       });
       expect(started, label).toBe(true);
-      expect(orch.state.durationSec, `${label} scaled duration`).toBeGreaterThan(
-        FIRST_PERSON_MOUNT_DURATION_SEC
-      );
+      if (c.expectScaled) {
+        expect(orch.state.durationSec, `${label} scaled duration`).toBeGreaterThan(
+          FIRST_PERSON_MOUNT_DURATION_SEC
+        );
+      } else {
+        expect(orch.state.durationSec, `${label} base duration`).toBeCloseTo(
+          FIRST_PERSON_MOUNT_DURATION_SEC,
+          6
+        );
+      }
+      if (c.distX <= 9.5) {
+        expect(orch.state.durationSec, `${label} <= 0.82s`).toBeLessThanOrEqual(0.82);
+      }
 
       let prevCam = { ...orch.state.cameraPos };
       let prevLook = { ...orch.state.cameraLookAt };
@@ -478,7 +489,7 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
         const lookDeg = lookAngleDeg(prevCam, prevLook, orch.state.cameraPos, orch.state.cameraLookAt);
         if (posDelta > worstPosDelta) worstPosDelta = posDelta;
         if (lookDeg > worstLookDeg) worstLookDeg = lookDeg;
-        expect(posDelta, `${label} posDelta@${tick}`).toBeLessThan(0.15);
+        expect(posDelta, `${label} posDelta@${tick}`).toBeLessThan(0.24);
         expect(lookDeg, `${label} lookDeg@${tick}`).toBeLessThan(6.0);
         prevCam = { ...orch.state.cameraPos };
         prevLook = { ...orch.state.cameraLookAt };
@@ -491,7 +502,7 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
       expect(completed, label).toBe(c.to);
       expect(orch.state.progress, label).toBe(1);
       expect(orch.rollRad, label).toBeCloseTo(-0.04, 6);
-      expect(worstPosDelta, label).toBeLessThan(0.15);
+      expect(worstPosDelta, label).toBeLessThan(0.24);
       expect(worstLookDeg, label).toBeLessThan(6.0);
     }
 

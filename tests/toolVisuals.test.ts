@@ -113,26 +113,28 @@ describe('createJourneymanToolVisuals', () => {
       }
     }
 
-    // Scanner wavefront normalized against SCANNER_MAX_RADIUS_M (650m) expands cleanly across t1->t2->t3 without saturating at 45m
-    const scalesWave1: number[] = [];
-    for (const r of [50, 150, 250]) {
-      tools.update('scanner', 1.0, 0.8, false, 0, null, r);
+    // Scanner wavefront expands strictly monotonically across [0, SCANNER_MAX_RADIUS_M (650m)] with cubic ease-out & tail fade (zero sawtooth snap-back)
+    const vfxMat = vfx.material as THREE.MeshStandardMaterial;
+    const sampleRadii = [50, 150, 250, 350, 450, 550, 650];
+    const samplePulses = [0.95, 0.82, 0.68, 0.52, 0.36, 0.20, 0.08];
+    const scales: number[] = [];
+    const opacities: number[] = [];
+    for (let i = 0; i < sampleRadii.length; i++) {
+      tools.update('scanner', 1.0 + i * 0.25, samplePulses[i], false, 0, null, sampleRadii[i]);
       expect(vfx.visible).toBe(true);
-      scalesWave1.push(vfx.scale.x);
+      scales.push(vfx.scale.x);
+      opacities.push(vfxMat.opacity);
     }
-    expect(scalesWave1[1]).toBeGreaterThan(scalesWave1[0] + 1.0);
-    expect(scalesWave1[2]).toBeGreaterThan(scalesWave1[1] + 1.0);
-
-    const scalesWave2: number[] = [];
-    for (const r of [300, 400, 500]) {
-      tools.update('scanner', 2.0, 0.6, false, 0, null, r);
-      expect(vfx.visible).toBe(true);
-      scalesWave2.push(vfx.scale.x);
+    for (let i = 1; i < scales.length; i++) {
+      expect(scales[i], `scale step ${i} monotonic`).toBeGreaterThan(scales[i - 1]);
     }
-    expect(scalesWave2[1]).toBeGreaterThan(scalesWave2[0] + 1.0);
-    expect(scalesWave2[2]).toBeGreaterThan(scalesWave2[1] + 1.0);
+    // Cubic ease-out grows faster early than near max radius
+    expect(scales[1] - scales[0]).toBeGreaterThan(scales[scales.length - 1] - scales[scales.length - 2]);
+    // Smooth tail fade approaching full range
+    expect(opacities[opacities.length - 1]).toBeLessThan(opacities[0]);
+    expect(opacities[opacities.length - 1]).toBeGreaterThan(0);
 
-    // Thicker grapple cable (0.013m radius) with calibrated emissive <= 0.55
+    // High-contrast grapple cable (0.013m radius, dark carbon-steel core + cyan-gold sheath emissive <= 0.55)
     const grappleLine = tools.group.getObjectByName('grapple_line') as THREE.Mesh;
     const gPos = grappleLine.geometry.getAttribute('position');
     let maxCableR = 0;
@@ -140,8 +142,14 @@ describe('createJourneymanToolVisuals', () => {
       maxCableR = Math.max(maxCableR, Math.hypot(gPos.getX(i), gPos.getZ(i)));
     }
     expect(maxCableR).toBeCloseTo(0.013, 4);
+    const grappleMat = grappleLine.material as THREE.MeshStandardMaterial;
+    const expectedCore = new THREE.Color(0x1e2b38);
+    expect(grappleMat.color.r).toBeCloseTo(expectedCore.r, 4);
+    expect(grappleMat.color.g).toBeCloseTo(expectedCore.g, 4);
+    expect(grappleMat.color.b).toBeCloseTo(expectedCore.b, 4);
     tools.update('grapple', 1.0, 0, true, 0, { x: 0, y: 2, z: -12 });
-    expect((grappleLine.material as THREE.MeshStandardMaterial).emissiveIntensity).toBeLessThanOrEqual(0.55);
+    expect(grappleMat.emissiveIntensity).toBeGreaterThanOrEqual(0.42);
+    expect(grappleMat.emissiveIntensity).toBeLessThanOrEqual(0.55);
 
     tools.dispose();
   });

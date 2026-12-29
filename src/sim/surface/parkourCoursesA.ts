@@ -820,7 +820,7 @@ const GRAND_HARMONIC_DEF: ParkourCourseDef = {
   gravityMs2: 12.6,
   startXZ: [340, 10],
   startYaw: 0,
-  finishXZ: [340, -204],
+  finishXZ: [340, -216],
   finishRadius: 6.5,
   pureFlowAccentHex: '#ff9e1b',
   slideTargetSpeedMs: 14.5,
@@ -966,6 +966,20 @@ const GRAND_HARMONIC_DEF: ParkourCourseDef = {
       materialTag: 'stone',
       cueColorHex: '#ffd166',
       label: 'Helios Finish Terrace',
+    },
+    {
+      id: 'gh_playa_wallrun',
+      kind: 'wall',
+      biomeTag: 'hyperion_trench',
+      x: 343.0,
+      z: -202.0,
+      yaw: 0,
+      width: 1.0,
+      depth: 16.0,
+      height: 5.0,
+      materialTag: 'stone',
+      cueColorHex: '#ff9e1b',
+      label: 'Playa Sandstone Wall-Run',
     },
   ],
 };
@@ -1186,6 +1200,7 @@ export function buildGrandHarmonicCourse(terrain?: TerrainField): ParkourCourse 
   const block1 = byId.get('gh_vault_block_1')!;
   const spring2 = byId.get('gh_spring_playa_2')!;
   const ledge3 = byId.get('gh_punch_ledge_3')!;
+  const playaWall = byId.get('gh_playa_wallrun')!;
 
   const waypoints: ParkourWaypoint[] = [
     wpOnTerrain(tf, 340, -6, 'slide', 3.2),
@@ -1204,6 +1219,7 @@ export function buildGrandHarmonicCourse(terrain?: TerrainField): ParkourCourse 
     wpOnTerrain(tf, 340, -156, 'vault', 2.8, block1.id),
     wpOnPiece(spring2, 'springboard', 0, 0, 2.8),
     wpOnPiece(ledge3, 'run', 0, 0, 5.2),
+    wpOnTerrain(tf, 342.0, -199.0, 'wall_run', 2.8, playaWall.id, 1),
   ];
 
   return finalizeCourseBase(GRAND_HARMONIC_DEF, tf, pieces, waypoints);

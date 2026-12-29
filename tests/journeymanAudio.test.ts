@@ -13,6 +13,7 @@ import {
 import { DiscoSynthAudio } from '../src/audio/discoSynth';
 import { ALL_SURFACE_MATERIALS } from '../src/sim/vehicleMode';
 import { FrameGovernor } from '../src/perf/frameGovernor';
+import { triggerHapticPulse, type HapticPulseKind } from '../src/perf/haptics';
 
 interface ParamCall {
   op: 'set' | 'target' | 'lin' | 'exp' | 'cancel';
@@ -897,7 +898,7 @@ describe('JourneymanAudioEngine (D9)', () => {
     expect(engine.getTelemetry().underwaterBubbleGain).toBe(MIN_AUDIO_GAIN);
   });
 
-  it('13. Triggers distinct interactable cues (bronze tidal_bell chord + chimes) with onended cleanup and DiscoSynth forwarding', () => {
+  it('13. Triggers distinct interactable cues (bronze tidal_bell chord + bespoke world voices) with onended cleanup and DiscoSynth forwarding', () => {
     const mock = createMockAudioContext();
     const engine = new JourneymanAudioEngine(mock.ctx);
     const kinds: readonly InteractableCueKind[] = [
@@ -905,6 +906,10 @@ describe('JourneymanAudioEngine (D9)', () => {
       'alpine_windsock',
       'solar_relay',
       'biome_cairn',
+      'gravity_monolith',
+      'aurora_beacon_tuner',
+      'biolum_flora',
+      'ice_core_beacon',
       'generic',
     ];
     const signatures = new Set<string>();
@@ -918,8 +923,25 @@ describe('JourneymanAudioEngine (D9)', () => {
       expect(sources.length).toBeGreaterThanOrEqual(3);
       expect(engine.getTelemetry().lastInteractableCueKind).toBe(kind);
 
-      if (kind === 'tidal_bell') {
+      if (kind === 'tidal_bell' || kind === 'aurora_beacon_tuner') {
         expect(oscs.length).toBe(4);
+      } else if (kind === 'gravity_monolith') {
+        // Deep low-G harmonic swell: fundamental <= 60 Hz
+        const minFreq = Math.min(...oscs.map((o) => o.frequency?.calls[0]?.value ?? o.frequency?.value ?? 999));
+        expect(oscs.length).toBe(3);
+        expect(minFreq).toBeLessThanOrEqual(60);
+      } else if (kind === 'biolum_flora') {
+        // Liquid resonant chime includes an upward pitch-bend droplet
+        const firstOsc = oscs[0];
+        const fStart = firstOsc.frequency!.calls.find((c) => c.op === 'set')!.value;
+        const fEnd = firstOsc.frequency!.calls.find((c) => c.op === 'exp')!.value;
+        expect(oscs.length).toBe(3);
+        expect(fEnd).toBeGreaterThan(fStart);
+      } else if (kind === 'ice_core_beacon') {
+        // Glacial crystal ping: high pure crystalline partials >= 1 kHz
+        const minFreq = Math.min(...oscs.map((o) => o.frequency?.calls[0]?.value ?? o.frequency?.value ?? 0));
+        expect(oscs.length).toBe(3);
+        expect(minFreq).toBeGreaterThanOrEqual(1000);
       }
 
       const freqs = oscs.map((o) => Math.round(o.frequency?.calls[0]?.value ?? o.frequency?.value ?? 0));
@@ -935,8 +957,8 @@ describe('JourneymanAudioEngine (D9)', () => {
       }
     }
 
-    expect(signatures.size).toBe(5);
-    expect(engine.getTelemetry().interactableCueCount).toBe(5);
+    expect(signatures.size).toBe(9);
+    expect(engine.getTelemetry().interactableCueCount).toBe(9);
 
     // Safe under null AudioContext and forwarded via DiscoSynthAudio
     const nullEngine = new JourneymanAudioEngine(null);
@@ -1174,6 +1196,243 @@ describe('JourneymanAudioEngine (D9)', () => {
         delete (globalThis as { window?: unknown }).window;
       } else {
         (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  it('17. setParamTarget preserves previous AudioParam.value when setTargetAtTime does not mutate it (no zipper snap)', () => {
+    const createNonMutatingMockCtx = (withSetTarget: boolean) => {
+      const nodes: Array<{
+        kind: string;
+        gain?: { value: number; calls: Array<{ value: number; time: number; tau: number }>; setTargetAtTime?: (v: number, t: number, tau: number) => void };
+        frequency?: { value: number; calls: Array<{ value: number; time: number; tau: number }>; setTargetAtTime?: (v: number, t: number, tau: number) => void };
+        Q?: { value: number; calls: Array<{ value: number; time: number; tau: number }>; setTargetAtTime?: (v: number, t: number, tau: number) => void };
+        pan?: { value: number; calls: Array<{ value: number; time: number; tau: number }>; setTargetAtTime?: (v: number, t: number, tau: number) => void };
+      }> = [];
+      const makeParam = (initial: number) => {
+        const calls: Array<{ value: number; time: number; tau: number }> = [];
+        const param: {
+          value: number;
+          calls: Array<{ value: number; time: number; tau: number }>;
+          setTargetAtTime?: (v: number, t: number, tau: number) => void;
+          setValueAtTime: (v: number) => void;
+          linearRampToValueAtTime: () => void;
+          exponentialRampToValueAtTime: () => void;
+          cancelScheduledValues: () => void;
+        } = {
+          value: initial,
+          calls,
+          setValueAtTime(v: number) {
+            this.value = v;
+          },
+          linearRampToValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+          cancelScheduledValues() {},
+        };
+        if (withSetTarget) {
+          // Real Web Audio spec: setTargetAtTime schedules smoothing WITHOUT synchronously snapping .value.
+          param.setTargetAtTime = (v: number, t: number, tau: number) => {
+            calls.push({ value: v, time: t, tau });
+          };
+        }
+        return param;
+      };
+      const makeNode = (kind: string, extra: Record<string, unknown> = {}) => {
+        const node = {
+          kind,
+          connect: (d: unknown) => d,
+          disconnect: () => {},
+          ...extra,
+        };
+        nodes.push(node as (typeof nodes)[number]);
+        return node;
+      };
+      const ctx = {
+        state: 'running',
+        sampleRate: 48000,
+        currentTime: 5.0,
+        destination: makeNode('destination'),
+        createGain: () => makeNode('gain', { gain: makeParam(1) }),
+        createBiquadFilter: () =>
+          makeNode('biquad', { type: 'lowpass', frequency: makeParam(800), Q: makeParam(1) }),
+        createOscillator: () =>
+          makeNode('oscillator', { type: 'sine', frequency: makeParam(440), start: () => {}, stop: () => {} }),
+        createBuffer: (ch: number, len: number, sr: number) => {
+          const data = Array.from({ length: ch }, () => new Float32Array(len));
+          return { numberOfChannels: ch, length: len, sampleRate: sr, duration: len / sr, getChannelData: (c: number) => data[c] };
+        },
+        createBufferSource: () =>
+          makeNode('bufferSource', { buffer: null, loop: false, start: () => {}, stop: () => {} }),
+        createStereoPanner: () => makeNode('panner', { pan: makeParam(0) }),
+      } as unknown as AudioContext;
+      return { ctx, nodes };
+    };
+
+    const smoothMock = createNonMutatingMockCtx(true);
+    const smoothEngine = new JourneymanAudioEngine(smoothMock.ctx);
+    const masterGain = smoothMock.nodes.find((n) => n.kind === 'gain')!;
+    const windFilter = smoothMock.nodes.find((n) => n.kind === 'biquad')!;
+    const initMaster = masterGain.gain!.value;
+    const initWindFreq = windFilter.frequency!.value;
+
+    smoothEngine.setMasterGain(0.3);
+    expect(masterGain.gain!.calls).toHaveLength(1);
+    expect(masterGain.gain!.calls[0].value).toBeCloseTo(0.3, 6);
+    expect(masterGain.gain!.value).toBe(initMaster);
+
+    smoothEngine.update({ speedMs: 18, flowFactor: 1.0, cavernFactor: 0.8 }, 1 / 60);
+    expect(windFilter.frequency!.calls.length).toBeGreaterThan(0);
+    expect(windFilter.frequency!.calls[0].value).toBeGreaterThan(1500);
+    expect(windFilter.frequency!.value).toBe(initWindFreq);
+    smoothEngine.dispose();
+
+    // Fallback when setTargetAtTime is absent assigns .value directly.
+    const fallbackMock = createNonMutatingMockCtx(false);
+    const fallbackEngine = new JourneymanAudioEngine(fallbackMock.ctx);
+    const fbMaster = fallbackMock.nodes.find((n) => n.kind === 'gain')!;
+    fallbackEngine.setMasterGain(0.25);
+    expect(fbMaster.gain!.value).toBeCloseTo(0.25, 6);
+    fallbackEngine.dispose();
+  });
+
+  it('18. Routes non-headset JourneymanAudioEngine buses through glocMuffleFilter while keeping headset cues on dry headsetBus', () => {
+    const mock = createMockAudioContext();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const synth = new DiscoSynthAudio();
+    try {
+      (globalThis as { window?: unknown }).window = {
+        AudioContext: function MockAudioContext() {
+          return mock.ctx;
+        },
+      };
+      synth.unlock();
+
+      // Exactly one compressor exists (DiscoSynthAudio's own; dual-bus Journeyman skips duplicate).
+      const compressors = mock.nodes.filter((n) => n.kind === 'compressor');
+      expect(compressors).toHaveLength(1);
+
+      const glocMuffleFilter = mock.nodes.find((n) => n.kind === 'biquad')!;
+      const headsetBus = mock.nodes.filter((n) => n.kind === 'gain')[3];
+      expect(glocMuffleFilter).toBeDefined();
+      expect(headsetBus).toBeDefined();
+
+      // World/on-foot one-shots must reach glocMuffleFilter and NOT reach headsetBus.
+      const stepStart = mock.nodes.length;
+      synth.triggerFootstep('rock', 0.9, false, true);
+      const stepSources = mock.nodes.slice(stepStart).filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator');
+      expect(stepSources.length).toBeGreaterThanOrEqual(2);
+      for (const s of stepSources) {
+        expect(mock.canReach(s, glocMuffleFilter)).toBe(true);
+        expect(mock.canReach(s, headsetBus)).toBe(false);
+      }
+
+      const cueStart = mock.nodes.length;
+      synth.triggerInteractableCue('gravity_monolith');
+      const cueSources = mock.nodes.slice(cueStart).filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator');
+      expect(cueSources.length).toBe(4);
+      for (const s of cueSources) {
+        expect(mock.canReach(s, glocMuffleFilter)).toBe(true);
+        expect(mock.canReach(s, headsetBus)).toBe(false);
+      }
+
+      // Headset VHF carrier pop must route strictly through headsetBus and bypass glocMuffleFilter.
+      const vhfStart = mock.nodes.length;
+      synth.triggerVhfCarrierPop(0.9);
+      const vhfSources = mock.nodes.slice(vhfStart).filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator');
+      expect(vhfSources).toHaveLength(3);
+      for (const s of vhfSources) {
+        expect(mock.canReach(s, headsetBus)).toBe(true);
+        expect(mock.canReach(s, glocMuffleFilter)).toBe(false);
+      }
+
+      // Standalone dual-bus attachContext mirrors setMuted / setMasterGain onto both buses
+      // and clears headset override when re-attached with a single destination.
+      const dualMock = createMockAudioContext();
+      const dryDest = dualMock.ctx.createGain() as unknown as MockAudioNode;
+      const hsDest = dualMock.ctx.createGain() as unknown as MockAudioNode;
+      dryDest.connect(dualMock.ctx.destination as unknown as MockAudioNode);
+      hsDest.connect(dualMock.ctx.destination as unknown as MockAudioNode);
+      const standalone = new JourneymanAudioEngine(null);
+      standalone.attachContext(dualMock.ctx, dryDest as unknown as AudioNode, hsDest as unknown as AudioNode);
+      expect(dualMock.nodes.filter((n) => n.kind === 'compressor')).toHaveLength(0);
+
+      const jmMaster = dualMock.nodes.find((n) => n.kind === 'gain' && n.connections.includes(dryDest))!;
+      const jmHeadset = dualMock.nodes.find((n) => n.kind === 'gain' && n.connections.includes(hsDest))!;
+      expect(jmMaster).toBeDefined();
+      expect(jmHeadset).toBeDefined();
+
+      standalone.setMasterGain(0.4);
+      expect(jmMaster.gain!.value).toBeCloseTo(0.4, 5);
+      expect(jmHeadset.gain!.value).toBeCloseTo(0.4, 5);
+
+      standalone.setMuted(true);
+      expect(jmMaster.gain!.value).toBeCloseTo(MIN_AUDIO_GAIN, 6);
+      expect(jmHeadset.gain!.value).toBeCloseTo(MIN_AUDIO_GAIN, 6);
+
+      standalone.attachContext(dualMock.ctx, dryDest as unknown as AudioNode);
+      expect(dualMock.nodes.filter((n) => n.kind === 'compressor')).toHaveLength(1);
+      standalone.dispose();
+    } finally {
+      synth.dispose();
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  it('19. Supports wall_kick, speeder_trick, whip_carve, and touchdown with frozen zero-GC haptic recipes', () => {
+    const newKinds: readonly HapticPulseKind[] = [
+      'wall_kick',
+      'speeder_trick',
+      'whip_carve',
+      'touchdown',
+    ];
+    const vibrateCalls: unknown[] = [];
+    const effectCalls: Array<{ type: string; params: object }> = [];
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        vibrate: (pattern: unknown) => {
+          vibrateCalls.push(pattern);
+          return true;
+        },
+        getGamepads: () => [
+          {
+            vibrationActuator: {
+              playEffect: (type: string, params: object) => {
+                effectCalls.push({ type, params });
+              },
+            },
+          },
+        ],
+      },
+    });
+
+    try {
+      for (const kind of newKinds) {
+        const vStart = vibrateCalls.length;
+        const eStart = effectCalls.length;
+        triggerHapticPulse(kind);
+        triggerHapticPulse(kind);
+        expect(vibrateCalls.length).toBe(vStart + 2);
+        expect(effectCalls.length).toBe(eStart + 2);
+        // Same static frozen references reused across calls (zero hot-loop allocations)
+        expect(vibrateCalls[vStart]).toBe(vibrateCalls[vStart + 1]);
+        expect(effectCalls[eStart].params).toBe(effectCalls[eStart + 1].params);
+        expect(Object.isFrozen(effectCalls[eStart].params)).toBe(true);
+        if (Array.isArray(vibrateCalls[vStart])) {
+          expect(Object.isFrozen(vibrateCalls[vStart])).toBe(true);
+        }
+      }
+    } finally {
+      if (prevNavigator) {
+        Object.defineProperty(globalThis, 'navigator', prevNavigator);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
       }
     }
   });

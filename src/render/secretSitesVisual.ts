@@ -395,11 +395,12 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
     float maxAlpha = 0.70;
 
     if (kind < 0.5) {
-      // Aurora pillar: delicate vertical striations with gentle drift
-      float band = 0.55 + 0.45 * sin(vUv.x * 16.0 + uTime * 0.9 + phase + secretNoise2(vec2(vUv.x * 4.0, vUv.y * 2.0 - uTime * 0.22)) * 2.4);
-      float taper = pow(max(1.0 - vUv.y, 1e-4), 0.85);
-      mask = edgeX * smoothstep(0.0, 0.12, vUv.y) * taper * band * 0.52;
-      lum = 0.82;
+      // Aurora pillar: rich high-contrast vertical striations readable against bright daytime sky
+      float band = 0.62 + 0.38 * sin(vUv.x * 16.0 + uTime * 0.9 + phase + secretNoise2(vec2(vUv.x * 4.0, vUv.y * 2.0 - uTime * 0.22)) * 2.4);
+      float taper = pow(max(1.0 - vUv.y, 1e-4), 0.65);
+      mask = edgeX * smoothstep(0.0, 0.10, vUv.y) * taper * band * 0.88;
+      lum = 0.78;
+      maxAlpha = 0.78;
     } else if (kind < 1.5) {
       // Vapor plume: softly rising billowing mist wisps
       float n1 = secretNoise2(vec2(vUv.x * 3.8 + phase * 0.3, vUv.y * 4.2 - uTime * 0.55));
@@ -452,7 +453,12 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
     float fogTrans = clamp(exp(-optDepth * 0.55), 0.25, 1.0);
     float finalAlpha = clamp(mask * alphaScale * fade * fogTrans, 0.0, maxAlpha);
     if (finalAlpha < 0.008) discard;
-    vec3 col = clamp(vTint * lum * cap * fogTrans, vec3(0.0), vec3(0.90));
+    vec3 baseTint = vTint;
+    if (kind < 0.5) {
+      float ribbonShift = smoothstep(0.18, 0.85, vUv.y) * 0.60 + 0.14 * (0.5 + 0.5 * sin(vUv.x * 10.0 - uTime * 0.6 + phase));
+      baseTint = mix(vTint, vec3(0.16, 0.03, 0.72), clamp(ribbonShift, 0.0, 0.70));
+    }
+    vec3 col = clamp(baseTint * lum * cap * fogTrans, vec3(0.0), vec3(0.90));
     gl_FragColor = vec4(col, finalAlpha);
   }
 `;
@@ -980,11 +986,11 @@ function addTellVisuals(
     case 'aurora_pillar': {
       const tint =
         site.worldId === 'roche_slingshot'
-          ? 0xa58cff
+          ? 0x6b28d9
           : site.worldId === 'borealis_fjord'
-            ? 0x5be0c1
-            : 0x82d8e8;
-      addCrossedRibbonPillar(ctx, x, topY - 2, z, 18, 72, tint, 0.0, phase, 3.2, 0.68, siteIdx);
+            ? 0x0e8a7e
+            : 0x12789e;
+      addCrossedRibbonPillar(ctx, x, topY - 2, z, 18, 72, tint, 0.0, phase, 3.2, 0.88, siteIdx);
       addMoteCluster(ctx, x, topY, z, 9, 'aurora', tint, 4, 16, 4, 26, 0.18, 0.36, 0.65);
       break;
     }
@@ -1082,24 +1088,6 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     // Offset portal slightly west so every above-ground stone/metal/crystal piece clears
     // sec_cal_chime_ledge (x in [-737, -731]) by >= 2.2m while remaining centered over its crown pad.
     const cx = x - 1.8;
-    const skirtTopY = y - 0.8;
-    const skirtHeight = Math.max(SECRET_SITES_MIN_SKIRT_DEPTH_M, skirtTopY - skirtBottomY);
-    addStaticPart(
-      ctx,
-      'stone',
-      new THREE.CylinderGeometry(4.4, 9.6, skirtHeight, 8, 1),
-      cx,
-      skirtTopY - skirtHeight * 0.5,
-      z,
-      ctx.palette.stoneSkirt,
-      ctx.palette.stonePrimary,
-      0,
-      Math.PI / 8,
-      0,
-      0.56,
-      0.92
-    );
-
     // Carved stepped basalt sanctuary dais & chamfered altar curb elongated along Z
     // (widest trim stays <= cx + 2.48, preserving >= 2.25m clearance from sec_cal_chime_ledge).
     const makeChamferedSlabGeo = (w: number, h: number, d: number, bevel: number): THREE.BufferGeometry => {
@@ -1124,6 +1112,60 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
       geo.center();
       return geo;
     };
+
+    // Continuous rectangular stepped chamfered basalt foundation plinth spanning y+0.15 down into skirtBottomY
+    // (widthX = 4.76m -> maxX = cx + 2.38 = -739.42, preserving >= 2.25m clearance to sec_cal_chime_ledge; zero air gap).
+    const plinthTopY = y + 0.15;
+    const plinthHeight = Math.max(SECRET_SITES_MIN_SKIRT_DEPTH_M, plinthTopY - skirtBottomY);
+    addStaticPart(
+      ctx,
+      'stone',
+      makeChamferedSlabGeo(4.76, plinthHeight, 17.6, 0.09),
+      cx,
+      plinthTopY - plinthHeight * 0.5,
+      z,
+      ctx.palette.stoneSkirt,
+      ctx.palette.stonePrimary,
+      0,
+      0,
+      0,
+      0.54,
+      0.90
+    );
+    // Stepped basalt ground-line collar wrapping crown pad (y-1.25..y-0.12; maxX = -739.37 -> >= 2.25m clearance)
+    addStaticPart(
+      ctx,
+      'stone',
+      makeChamferedSlabGeo(4.86, 1.13, 17.68, 0.06),
+      cx,
+      y - 0.685,
+      z,
+      ctx.palette.stoneSkirt,
+      ctx.palette.stonePrimary,
+      0,
+      0,
+      0,
+      0.48,
+      0.86
+    );
+    // Flared bedrock skirt seated strictly below y-0.85 into skirtBottomY
+    const skirtTopY = y - 0.85;
+    const skirtHeight = Math.max(SECRET_SITES_MIN_SKIRT_DEPTH_M, skirtTopY - skirtBottomY);
+    addStaticPart(
+      ctx,
+      'stone',
+      new THREE.CylinderGeometry(4.4, 9.6, skirtHeight, 8, 1),
+      cx,
+      skirtTopY - skirtHeight * 0.5,
+      z,
+      ctx.palette.stoneSkirt,
+      ctx.palette.stonePrimary,
+      0,
+      Math.PI / 8,
+      0,
+      0.56,
+      0.92
+    );
 
     // Lower basalt step core + chamfered plinth, mid-riser molding, nosing cap, pilasters & bronze fillet
     addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.8, 1.8, 17.6, 0.09), cx, y + 0.9, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0, 0.58, 0.95);
@@ -1208,16 +1250,29 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
       }
     }
 
-    // Cold glacial quartz shards wedged along the stepped basalt podium corners (strictly <= x - 2.6 - 1.2)
+    // Cold glacial quartz shards embedded >= 0.5m into the 140.20m crown pad (every bottom rim vertex <= y - 1.30)
     const shardOffsets: ReadonlyArray<readonly [number, number, number, number]> = [
-      [-1.3, -8.8, 0.22, 5.4],
-      [-2.1, 8.6, -0.24, 6.8],
-      [-1.1, 9.2, 0.18, 4.6],
-      [-2.2, -9.0, -0.18, 6.0],
+      [-1.3, -8.8, 0.22, 6.8],
+      [-2.1, 8.6, -0.24, 8.0],
+      [-1.1, 9.2, 0.18, 6.2],
+      [-2.2, -9.0, -0.18, 7.4],
     ];
+    const shardBaseY = y - 2.15;
     for (let i = 0; i < shardOffsets.length; i++) {
       const [ox, oz, tilt, sh] = shardOffsets[i];
-      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.15, sh, 5), cx + ox, y + 2.8, z + oz, ctx.palette.stonePrimary, ctx.palette.crystalPrimary, tilt, i * 1.35, -0.16);
+      addStaticPart(
+        ctx,
+        'crystal',
+        new THREE.ConeGeometry(1.15, sh, 5),
+        cx + ox,
+        shardBaseY + sh * 0.5,
+        z + oz,
+        ctx.palette.stonePrimary,
+        ctx.palette.crystalPrimary,
+        tilt,
+        i * 1.35,
+        -0.16
+      );
     }
     return y + 27.6;
   },
@@ -2184,6 +2239,7 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
     if (tellInstancedMesh.instanceColor) tellInstancedMesh.instanceColor.needsUpdate = true;
     updateMoteMatrices(tellInstancedMesh, ctx.motes, 0);
     tellInstancedMesh.computeBoundingSphere();
+    tellInstancedMesh.frustumCulled = false;
     group.add(tellInstancedMesh);
   }
 

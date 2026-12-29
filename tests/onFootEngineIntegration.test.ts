@@ -21,6 +21,7 @@ import {
   UNIFIED_CHAIN_WINDOW_SEC,
   type SkillSequenceInput,
 } from '../src/sim/skillSequences';
+import { CRAFT_SPECS } from '../src/sim/craftSpecs';
 import { createEmptySpeederControl } from '../src/sim/vehicleMode';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1714,6 +1715,215 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(p.aero.downwashSpeedMs).toBe(0);
     expect(p.aero.condensationIntensity).toBe(0);
     expect(p.aero.airspeed).toBe(0);
+  });
+
+  it('keeps 30s wave-phase elevated-deck deploy + crouch grounded on surfaceKind=dock (0/301 misses) and speeder pier support synced', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', false);
+    const course = sim.getParkourCourse()!;
+    const deck = course.pieces.find((p) => p.id === 'cal_deck_start')!;
+    expect(deck).toBeDefined();
+
+    // Direct belowTol check preserves maxAboveM as arg 4 and widens downward capture via arg 5
+    expect(sim.findSupportingParkourPieceAt(deck.x, deck.deckY - 1.65, deck.z + 8)).toBeNull();
+    expect(sim.findSupportingParkourPieceAt(deck.x, deck.deckY - 1.65, deck.z + 8, undefined, 2.0)?.id).toBe(deck.id);
+
+    let misses = 0;
+    for (let i = 0; i <= 300; i++) {
+      const phaseSec = i * 0.1;
+      const troughOffset = 0.85 + 1.05 * (0.5 + 0.5 * Math.sin(phaseSec * 1.1)); // 0.85..1.90 m below deckY
+      sim.deployOnFoot({
+        pos: { x: deck.x, y: deck.deckY - troughOffset, z: deck.z + 8 },
+        yaw: 0,
+        vel: { x: 0, y: 0, z: 0 },
+        initialInput: { crouchOrSlide: true, forward: false, back: false, left: false, right: false, jump: false, sprint: false },
+      });
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const ofs = sim.getOnFootState();
+      if (ofs.surfaceKind !== 'dock' || !ofs.grounded || Math.abs(ofs.pos.y - deck.deckY) > 0.08) {
+        misses += 1;
+      }
+    }
+    expect(misses).toBe(0);
+
+    // Speeder deploy and step over elevated parkour pier report surfaceKind='dock' & isOverWater=false
+    sim.deploySpeeder('hoverboard', { x: deck.x, y: deck.deckY - 1.4, z: deck.z + 8 }, 0);
+    expect(sim.getHoverboardState().surfaceKind).toBe('dock');
+    expect(sim.getHoverboardState().isOverWater).toBe(false);
+    sim.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
+    expect(sim.getHoverboardState().surfaceKind).toBe('dock');
+    expect(sim.getHoverboardState().isOverWater).toBe(false);
+
+    sim.deploySpeeder('windsurf', { x: deck.x, y: deck.deckY - 1.4, z: deck.z + 8 }, 0);
+    expect(sim.getWindsurfState().surfaceKind).toBe('dock');
+    expect(sim.getWindsurfState().isOverWater).toBe(false);
+    sim.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
+    expect(sim.getWindsurfState().surfaceKind).toBe('dock');
+    expect(sim.getWindsurfState().isOverWater).toBe(false);
+  });
+
+  it('retains >=85% horizontal velocity and preserves flow chains across all 12/12 mode-pair kinetic hot-swaps', () => {
+    type PlayableMode = 'aircraft' | 'hoverboard' | 'windsurf' | 'on_foot';
+    const modes: readonly PlayableMode[] = ['aircraft', 'hoverboard', 'windsurf', 'on_foot'];
+    const pairs: Array<[PlayableMode, PlayableMode]> = [];
+    for (const from of modes) {
+      for (const to of modes) {
+        if (from !== to) pairs.push([from, to]);
+      }
+    }
+    expect(pairs).toHaveLength(12);
+
+    const anchor = { x: 0, y: 120, z: 0 };
+    const srcVel = { x: 0, y: 0, z: -20 };
+
+    for (const [from, to] of pairs) {
+      const sim = createSimForWorld('calibration', true);
+      const p = sim.getPlayer()!;
+      const groundY = sim.terrain.heightAt(anchor.x, anchor.z);
+      const pos = { x: anchor.x, y: groundY + 1.0, z: anchor.z };
+
+      // Seed source mode with 20 m/s forward velocity and (for speeders) active trick combo
+      if (from === 'aircraft') {
+        p.pos = { ...pos };
+        p.vel = { ...srcVel };
+        p.quat = qFromAxisAngle({ x: 0, y: 1, z: 0 }, 0);
+        sim.setVehicleMode('aircraft');
+      } else if (from === 'hoverboard') {
+        sim.deploySpeeder('hoverboard', pos, 0);
+        const hb = sim.getHoverboardState();
+        hb.vel.x = srcVel.x;
+        hb.vel.y = 0;
+        hb.vel.z = srcVel.z;
+        hb.trickCombo = 3;
+        hb.trickTimer = 3.5;
+        hb.trickLabel = 'CARVE SLINGSHOT';
+      } else if (from === 'windsurf') {
+        sim.deploySpeeder('windsurf', pos, 0);
+        const ws = sim.getWindsurfState();
+        ws.vel.x = srcVel.x;
+        ws.vel.y = 0;
+        ws.vel.z = srcVel.z;
+        ws.trickCombo = 3;
+        ws.trickTimer = 3.5;
+        ws.trickLabel = 'FOIL JIBE';
+      } else {
+        sim.deployOnFoot({ pos, yaw: 0, vel: { ...srcVel } });
+      }
+
+      const prevRank = p.aero.flowChainRank ?? 0;
+      const actualSrcHoriz =
+        from === 'aircraft'
+          ? Math.hypot(p.vel.x, p.vel.z)
+          : from === 'hoverboard'
+            ? Math.hypot(sim.getHoverboardState().vel.x, sim.getHoverboardState().vel.z)
+            : from === 'windsurf'
+              ? Math.hypot(sim.getWindsurfState().vel.x, sim.getWindsurfState().vel.z)
+              : Math.hypot(sim.getOnFootState().vel.x, sim.getOnFootState().vel.z);
+
+      // Execute target transition
+      let outHoriz = 0;
+      if (to === 'on_foot') {
+        sim.deployOnFoot();
+        const ofs = sim.getOnFootState();
+        outHoriz = Math.hypot(ofs.vel.x, ofs.vel.z);
+      } else if (to === 'aircraft') {
+        sim.hotBoardAircraft();
+        outHoriz = Math.hypot(p.vel.x, p.vel.z);
+      } else if (from === 'on_foot') {
+        sim.exitOnFootToSpeeder(to);
+        const st = to === 'hoverboard' ? sim.getHoverboardState() : sim.getWindsurfState();
+        outHoriz = Math.hypot(st.vel.x, st.vel.z);
+      } else {
+        const curVel =
+          from === 'aircraft'
+            ? p.vel
+            : from === 'hoverboard'
+              ? sim.getHoverboardState().vel
+              : sim.getWindsurfState().vel;
+        sim.deploySpeeder(to, pos, 0, { vel: { ...curVel }, fromMode: from, preserveFlow: true });
+        const st = to === 'hoverboard' ? sim.getHoverboardState() : sim.getWindsurfState();
+        outHoriz = Math.hypot(st.vel.x, st.vel.z);
+        if (from === 'hoverboard' || from === 'windsurf') {
+          expect(st.trickCombo, `${from}->${to} trickCombo`).toBeGreaterThanOrEqual(3);
+          expect(st.trickTimer, `${from}->${to} trickTimer`).toBeGreaterThanOrEqual(6.0);
+          expect(st.trickLabel, `${from}->${to} trickLabel`).toBeTruthy();
+        }
+      }
+
+      expect(sim.getVehicleMode(), `${from}->${to} mode`).toBe(to);
+      expect(outHoriz, `${from}->${to} retained speed`).toBeGreaterThanOrEqual(actualSrcHoriz * 0.85);
+      expect(p.aero.flowChainRank ?? 0, `${from}->${to} chainRank`).toBeGreaterThanOrEqual(Math.max(1, prevRank));
+      expect(p.aero.flowChainTimer ?? 0, `${from}->${to} chainTimer`).toBeGreaterThanOrEqual(6.0);
+    }
+
+    // Clamping, opposite-heading projection, and preserveFlow=false checks
+    const clampSim = createSimForWorld('calibration', true);
+    clampSim.deploySpeeder('hoverboard', { x: 0, y: 120, z: 0 }, 0, {
+      vel: { x: 0, y: 0, z: -80 },
+      fromMode: 'aircraft',
+      preserveFlow: true,
+    });
+    expect(Math.hypot(clampSim.getHoverboardState().vel.x, clampSim.getHoverboardState().vel.z)).toBeCloseTo(38, 4);
+
+    clampSim.deploySpeeder('windsurf', { x: 0, y: 120, z: 0 }, 0, {
+      vel: { x: 0, y: 0, z: 25 },
+      fromMode: 'aircraft',
+      preserveFlow: true,
+    });
+    expect(clampSim.getWindsurfState().vel.z).toBeCloseTo(-22.5, 4);
+
+    clampSim.deploySpeeder('windsurf', { x: 0, y: 120, z: 0 }, 0, {
+      vel: { x: 0, y: 0, z: -80 },
+      fromMode: 'aircraft',
+      preserveFlow: true,
+    });
+    expect(Math.hypot(clampSim.getWindsurfState().vel.x, clampSim.getWindsurfState().vel.z)).toBeCloseTo(34, 4);
+
+    clampSim.deploySpeeder('hoverboard', { x: 0, y: 120, z: 0 }, 0, {
+      vel: { x: 0, y: 0, z: -25 },
+      fromMode: 'aircraft',
+      preserveFlow: false,
+    });
+    expect(Math.hypot(clampSim.getHoverboardState().vel.x, clampSim.getHoverboardState().vel.z)).toBe(0);
+    expect(clampSim.getHoverboardState().trickCombo).toBe(0);
+  });
+
+  it('syncs player mass, wingArea, wingspan, cloned inertia, and aeroModel in setPlayerCraftTier', () => {
+    const sim = new FluidSimEngine(1979);
+    const enc = region('calibration');
+    sim.initWorld({
+      ...enc,
+      encounterId: 'calibration',
+      expedition: true,
+      spawns: [
+        {
+          id: 'player',
+          name: 'SOL-79',
+          isPlayer: true,
+          tier: 'sol_drifter',
+          upgrades: { ...createDefaultDossier().upgrades },
+          pos: { x: 0, y: 120, z: 0 },
+          vel: { x: 0, y: 0, z: -48 },
+          autoTrim: true,
+        },
+      ],
+    });
+    const p = sim.getPlayer()!;
+    const spec = CRAFT_SPECS.chronos_dart;
+    expect(p.tier).toBe('sol_drifter');
+    expect(p.mass).toBe(CRAFT_SPECS.sol_drifter.mass);
+
+    sim.setPlayerCraftTier('chronos_dart');
+    expect(p.tier).toBe('chronos_dart');
+    expect(p.mass).toBe(spec.mass);
+    expect(p.wingArea).toBe(spec.wingArea);
+    expect(p.wingspan).toBe(spec.wingspan);
+    expect(p.inertia).toEqual(spec.inertia);
+    expect(p.inertia).not.toBe(spec.inertia);
+    // Confirm trim and aero model rebuilt cleanly (step stays finite, non-NaN)
+    sim.step({ player: createEmptyRawKeys() }, FIXED_DT);
+    expect(Number.isFinite(p.aero.gLoad)).toBe(true);
+    expect(Number.isFinite(p.aero.cl)).toBe(true);
   });
 
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {

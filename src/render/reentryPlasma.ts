@@ -3,9 +3,9 @@
  * and pulsing cockpit glow light system (`ReentryPlasmaVisual`).
  *
  * Draw budget (strictly <= 4 total drawables, <= 4 scene-graph children):
- * - 1 additive inner white-amber compression nose shell (`Mesh`)
- * - 1 additive outer orange-violet ionization slipstream sheath (`Mesh`)
- * - 1 instanced incandescent ember streak mesh (`InstancedMesh`)
+ * - 1 chroma-preserving `NormalBlending` inner burnt-vermilion/amber compression nose shell (`Mesh`)
+ * - 1 chroma-preserving `NormalBlending` outer vermilion/electric-violet ionization slipstream sheath (`Mesh`)
+ * - 1 additive instanced incandescent ember streak mesh (`InstancedMesh`)
  * - 1 cockpit fill `PointLight` (non-drawable illumination)
  *
  * Design guarantees:
@@ -157,24 +157,29 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
-    float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.85);
-    // Tight peripheral canopy-frame wrap; zero milky center wash while boosting vermilion-amber bow rim.
-    float rimWrap = smoothstep(0.24, 0.82, fresnel);
-    float rimGate = mix(0.01 + 0.99 * rimWrap, 0.035 + 0.965 * rimWrap, noseHot * 0.36);
+    float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.65);
+    // Pull grazing rim slightly inward into the 84-deg 1P windshield periphery while keeping center clear.
+    float rimWrap = smoothstep(0.14, 0.70, fresnel);
+    float rimGate = mix(0.004 + 0.996 * rimWrap, 0.020 + 0.980 * rimWrap, noseHot * 0.34);
 
-    float rfPulse = 1.0 + uBlackout * (0.28 * sin(vUv.y * 44.0 - uTime * 52.0));
-    float energy = (0.95 + 0.92 * hotCore) * (0.82 + 0.36 * uFlicker) * rfPulse;
+    float rfPulse = 1.0 + uBlackout * (0.24 * sin(vUv.y * 44.0 - uTime * 52.0));
+    float energy = (0.86 + 0.34 * hotCore) * (0.88 + 0.24 * uFlicker) * rfPulse;
 
-    float coreMix = clamp(hotCore * 0.68 + noseHot * 0.32 * heatNorm + fresnel * 0.22 * machScale, 0.0, 1.0);
-    vec3 hotAmber = mix(uCoreColor, vec3(1.0, 0.72, 0.30), hotCore * 0.34 * heatNorm);
+    float coreMix = clamp(hotCore * 0.62 + noseHot * 0.28 * heatNorm + fresnel * 0.16 * machScale, 0.0, 1.0);
+    vec3 vividAmber = mix(uCoreColor * 0.92, vec3(1.0, 0.44, 0.05), hotCore * 0.35 * heatNorm);
+    vec3 shockCol = mix(uMidColor * 0.88, vividAmber, coreMix);
+    vec3 rimBacking = vec3(0.34, 0.042, 0.008) * (0.72 + 0.28 * heatNorm);
     float leadRim = (1.0 - smoothstep(0.14, 0.50, vUv.y)) * rimWrap;
-    vec3 col = mix(uMidColor * 1.14, hotAmber, coreMix);
-    col += vec3(0.46, 0.11, 0.015) * leadRim * (0.45 + 0.55 * heatNorm);
-    col *= (1.12 + 0.72 * heatNorm + 0.26 * machScale) * energy;
+    vec3 col = mix(rimBacking, shockCol, clamp(ribbon * 0.88 + hotCore * 0.28, 0.0, 1.0));
+    col = mix(col, vec3(0.68, 0.14, 0.012), leadRim * 0.32 * (1.0 - hotCore));
+    // Clamp into ACES Filmic high-chroma range so daylight clouds never bleach shock rim to pale peach.
+    col *= (0.76 + 0.34 * heatNorm + 0.10 * machScale) * energy;
+    col = min(col, vec3(1.22, 0.72, 0.42 + 0.56 * uBlackout));
 
-    float heatGate = smoothstep(0.03, 0.32, heatNorm);
-    float alpha = tipFade * tailFade * rimGate * ribbon * heatGate * (0.44 + 0.46 * heatNorm);
-    alpha = clamp(alpha, 0.0, 0.88);
+    float heatGate = smoothstep(0.03, 0.30, heatNorm);
+    float backingCover = rimWrap * (0.42 + 0.36 * ribbon);
+    float alpha = tipFade * tailFade * rimGate * max(ribbon * 0.96, backingCover) * heatGate * (0.56 + 0.36 * heatNorm);
+    alpha = clamp(alpha, 0.0, 0.90);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -256,28 +261,38 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
     // Leading vermilion-amber bow lip transitions swiftly into electric violet ionization wake.
     float tipFade = smoothstep(0.02, 0.18, vUv.y);
     float tailFade = 1.0 - smoothstep(0.44, 1.0, vUv.y);
-    float wakeMix = smoothstep(0.10, 0.54, vUv.y + uBlackout * 0.22);
+    float wakeMix = smoothstep(0.10, 0.52, vUv.y + uBlackout * 0.24);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
-    float limb = pow(max(1.0 - ndotv, 1e-4), 1.80);
-    float limbMask = smoothstep(0.18, 0.78, limb);
+    float limb = pow(max(1.0 - ndotv, 1e-4), 1.60);
+    float limbMask = smoothstep(0.12, 0.68, limb);
 
-    vec3 leadBoost = uLeadingColor * (1.28 + 0.24 * heatNorm);
-    vec3 wakeBoost = uWakeColor * (1.22 + 0.32 * uBlackout);
-    vec3 col = mix(leadBoost, wakeBoost, wakeMix);
-    float leadEdge = (1.0 - wakeMix) * limbMask;
-    col += vec3(0.55, 0.14, 0.02) * leadEdge * (0.35 + 0.65 * heatNorm);
-    float ionWeight = 0.26 + 0.92 * uBlackout;
-    float ionArcWave = sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0 + curl * 1.4) * 0.5 + 0.5;
-    float ionArc = ionWeight * smoothstep(0.58, 0.94, ionArcWave);
-    col += vec3(0.62, 0.14, 1.38) * ionArc * wakeMix * (0.72 + 0.48 * uBlackout);
-    col *= (1.04 + 0.64 * heatNorm + 0.22 * uFlicker + 0.18 * machFactor);
+    vec3 leadBacking = vec3(0.32, 0.038, 0.008) * (0.76 + 0.24 * heatNorm);
+    vec3 wakeBacking = vec3(0.16, 0.028, 0.36) * (0.78 + 0.38 * uBlackout);
+    vec3 backingCol = mix(leadBacking, wakeBacking, wakeMix);
 
-    float heatGate = smoothstep(0.03, 0.34, heatNorm);
-    float alpha = tipFade * tailFade * limbMask * wisp * heatGate * (0.42 + 0.46 * heatNorm + 0.18 * uBlackout);
-    alpha = clamp(alpha, 0.0, 0.88);
+    vec3 leadShock = uLeadingColor * (0.88 + 0.20 * heatNorm);
+    vec3 wakeViolet = mix(uWakeColor * (0.86 + 0.28 * uBlackout), vec3(0.46, 0.07, 1.05), 0.35 * uBlackout);
+    vec3 bandCol = mix(leadShock, wakeViolet, wakeMix);
+
+    // Vivid twin electric-violet ionization filaments crackling during VHF blackout.
+    float ionWeight = 0.22 + 0.96 * uBlackout;
+    float ionArcA = sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0 + curl * 1.4) * 0.5 + 0.5;
+    float ionArcB = sin(vUv.x * 62.83185 - uTime * 34.0 + vUv.y * 22.0 - curl * 1.9) * 0.5 + 0.5;
+    float ionArc = ionWeight * max(smoothstep(0.60, 0.95, ionArcA), smoothstep(0.70, 0.97, ionArcB) * (0.45 + 0.55 * uBlackout));
+
+    vec3 col = mix(backingCol, bandCol, clamp(wisp * 0.85 + limbMask * 0.22, 0.0, 1.0));
+    col = mix(col, vec3(0.56, 0.12, 1.18), clamp(ionArc * wakeMix * (0.55 + 0.45 * uBlackout), 0.0, 0.92));
+    col *= (0.78 + 0.32 * heatNorm + 0.14 * uFlicker + 0.10 * machFactor);
+    // Keep colors inside ACES Filmic high-chroma shoulder so daylight clouds stay richly saturated.
+    col = min(col, vec3(1.14, 0.56, 1.24));
+
+    float heatGate = smoothstep(0.03, 0.32, heatNorm);
+    float arcCover = ionArc * wakeMix * 0.68;
+    float alpha = tipFade * tailFade * limbMask * max(wisp, max(0.32, arcCover)) * heatGate * (0.52 + 0.34 * heatNorm + 0.16 * uBlackout);
+    alpha = clamp(alpha, 0.0, 0.90);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -585,7 +600,7 @@ export class ReentryPlasmaVisual {
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
     });
     this.innerShellMesh = new THREE.Mesh(this.innerGeo, this.innerMaterial);
     this.innerShellMesh.name = 'ReentryInnerBowShock';
@@ -595,7 +610,7 @@ export class ReentryPlasmaVisual {
     this.innerShellMesh.frustumCulled = false;
     this.innerShellMesh.visible = false;
 
-    // 2. Outer orange-violet ionization slipstream sheath
+    // 2. Outer vermilion-to-violet ionization slipstream sheath
     this.outerGeo = createBowShockShellGeometry(28, 14, 0.26, 0.38);
     this.outerMaterial = new THREE.ShaderMaterial({
       vertexShader: REENTRY_OUTER_SHELL_VERT,
@@ -612,7 +627,7 @@ export class ReentryPlasmaVisual {
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
     });
     this.outerShellMesh = new THREE.Mesh(this.outerGeo, this.outerMaterial);
     this.outerShellMesh.name = 'ReentryOuterIonSheath';
@@ -823,16 +838,16 @@ export class ReentryPlasmaVisual {
     }
 
     // Shock cone opening angle -> physical shell radius & axial elongation.
-    // Blunt-flared radius keeps both shells strictly >= 1.65m from centerline for all z > -2.5
-    // (even after vertex displacement and -0.06m vertical offset) while narrowing with Mach.
+    // Blunt-flared radius pulls the rim slightly into the 84-deg 1P windshield periphery while
+    // keeping both shells strictly >= 1.70m from centerline for all z > -2.5.
     const tanCone = Math.tan(coneAngleRad);
-    const innerRadius = 2.55 + 2.2 * tanCone;
-    const innerLength = 5.4 + 0.9 * heat + 0.08 * clamp(mach, 0, 14);
-    this.innerShellMesh.scale.set(innerRadius, innerRadius * 0.86, innerLength);
+    const innerRadius = 2.52 + 2.0 * tanCone;
+    const innerLength = 5.2 + 0.85 * heat + 0.08 * clamp(mach, 0, 14);
+    this.innerShellMesh.scale.set(innerRadius, innerRadius * 0.92, innerLength);
 
-    const outerRadius = innerRadius * (1.38 + 0.08 * blackoutFactor);
-    const outerLength = 8.4 + 2.8 * heat + 0.26 * clamp(mach, 0, 14);
-    this.outerShellMesh.scale.set(outerRadius, outerRadius * 0.9, outerLength);
+    const outerRadius = innerRadius * (1.20 + 0.06 * blackoutFactor);
+    const outerLength = 7.8 + 2.4 * heat + 0.22 * clamp(mach, 0, 14);
+    this.outerShellMesh.scale.set(outerRadius, outerRadius * 0.92, outerLength);
 
     // Update shader uniforms without redundant dirty flags.
     const innerUniforms = this.innerMaterial.uniforms;

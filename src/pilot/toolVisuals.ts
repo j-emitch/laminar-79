@@ -750,13 +750,14 @@ export function createJourneymanToolVisuals(
     envMapIntensity: 0.4,
     toneMapped: true,
   });
+  const grappleCyanColor = new THREE.Color(0x38e8ff);
   const grappleLineMat = new THREE.MeshStandardMaterial({
-    color: 0xc2d0de,
-    emissive: initialAccentHex,
-    emissiveIntensity: 0.34,
-    metalness: 0.78,
-    roughness: Math.max(MIN_ROUGHNESS, 0.35),
-    envMapIntensity: 0.92,
+    color: 0x1e2b38,
+    emissive: 0x38e8ff,
+    emissiveIntensity: 0.42,
+    metalness: 0.48,
+    roughness: Math.max(MIN_ROUGHNESS, 0.44),
+    envMapIntensity: 0.55,
     toneMapped: true,
   });
 
@@ -1090,21 +1091,25 @@ export function createJourneymanToolVisuals(
       emissiveLevel = 0.2 + idleWave * 0.1 + pulse * (0.2 + sweepWave * 0.05);
       rotZ = pulse * 0.014 * Math.sin(safeTime * 6.0);
 
-      // Expanding 3D scanner pulse wave ring normalized to SCANNER_MAX_RADIUS_M (650 m) with 2.5 repeating wavefronts
+      // Expanding 3D scanner pulse wave ring normalized monotonically to SCANNER_MAX_RADIUS_M (650 m)
       if (pulse > 0.02 && vfxRanges.scanner.count > 0) {
         showVfx = true;
         applyDrawRange(vfxMesh, vfxRanges.scanner);
         let expandNorm: number;
+        let tailFade: number;
         if (safePulseRadius > 0) {
           const norm = clamp(safePulseRadius / SCANNER_MAX_RADIUS_M, 0, 1);
-          const wave = norm * 2.5;
-          const frac = wave - Math.floor(wave);
-          expandNorm = 0.08 + frac * 0.92;
+          const inv = 1.0 - norm;
+          expandNorm = 1.0 - inv * inv * inv; // smooth monotonic cubic ease-out (zero sawtooth snap-back)
+          tailFade = 1.0 - norm * norm;
         } else {
-          expandNorm = 1.0 - pulse;
+          const raw = 1.0 - pulse;
+          const inv = 1.0 - raw;
+          expandNorm = 1.0 - inv * inv * inv;
+          tailFade = pulse;
         }
-        const ringScale = 0.85 + expandNorm * 4.6;
-        const travelZ = -0.25 - expandNorm * 2.1;
+        const ringScale = 0.85 + expandNorm * 5.2;
+        const travelZ = -0.25 - expandNorm * 2.6;
         if (pilotForwardQuat) {
           // Project pilot forward onto the horizontal XZ plane (zero pitch/roll tilt)
           tmpFwdVec.set(0, 0, -1).applyQuaternion(pilotForwardQuat);
@@ -1130,7 +1135,7 @@ export function createJourneymanToolVisuals(
         vfxMat.color.copy(scanCyanColor);
         vfxMat.emissive.copy(scanCyanColor);
         vfxMat.emissiveIntensity = clamp(0.18 + pulse * 0.34, 0, MAX_EMISSIVE);
-        vfxMat.opacity = clamp(pulse * 0.78, 0.04, 0.78);
+        vfxMat.opacity = clamp(Math.pow(Math.max(pulse, 0), 0.78) * (0.28 + 0.72 * tailFade) * 0.82, 0.0, 0.78);
       }
     } else if (toolKind === 'rangefinder') {
       const glint = 0.5 + 0.5 * Math.sin(safeTime * 3.1);
@@ -1213,29 +1218,30 @@ export function createJourneymanToolVisuals(
           grappleLineMesh.quaternion.setFromUnitVectors(UP_AXIS, tmpCableDir);
           grappleLineMesh.scale.set(1, dist, 1);
           grappleLineMesh.visible = true;
-          grappleLineMat.emissive.copy(tmpColor);
+          const tensionPulse = 0.5 + 0.5 * Math.sin(safeTime * 11.0);
+          grappleLineMat.emissive.copy(grappleCyanColor).lerp(latchGoldColor, 0.25 + 0.30 * tensionPulse);
           grappleLineMat.emissiveIntensity = clamp(
-            0.34 + 0.16 * (0.5 + 0.5 * Math.sin(safeTime * 11.0)),
+            0.42 + 0.08 * tensionPulse,
             0,
             GRAPPLE_MAX_EMISSIVE
           );
         } else {
           grappleLineMesh.visible = false;
           grappleLineMesh.scale.set(1, 1, 1);
-          grappleLineMat.emissive.copy(accentColor);
-          grappleLineMat.emissiveIntensity = 0.28;
+          grappleLineMat.emissive.copy(grappleCyanColor);
+          grappleLineMat.emissiveIntensity = 0.42;
         }
       } else {
         grappleLineMesh.visible = false;
         grappleLineMesh.scale.set(1, 1, 1);
-        grappleLineMat.emissive.copy(accentColor);
-        grappleLineMat.emissiveIntensity = 0.28;
+        grappleLineMat.emissive.copy(grappleCyanColor);
+        grappleLineMat.emissiveIntensity = 0.42;
       }
     } else {
       grappleLineMesh.visible = false;
       grappleLineMesh.scale.set(1, 1, 1);
-      grappleLineMat.emissive.copy(accentColor);
-      grappleLineMat.emissiveIntensity = 0.28;
+      grappleLineMat.emissive.copy(grappleCyanColor);
+      grappleLineMat.emissiveIntensity = 0.42;
     }
   }
 

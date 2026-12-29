@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JevTelemetrySnapshot } from '../src/ai/jevClient';
@@ -1626,5 +1627,200 @@ describe('Round 10 regressions', () => {
     hud.clearTransientCameraToast();
     expect(radioEl.classList.contains('visible')).toBe(true);
     expect(radioTextEl.textContent).toContain('VECTOR // 045° 12KM');
+  });
+
+  it('11. FlightHud.updateOnFootHud shows AIR during vine_swing and gates .hud-breath-bar at submersionM > 1.5', () => {
+    const onFootStripEl = new FakeElement('div');
+    const onFootVerbFlashEl = new FakeElement('div');
+    const onFootInteractEl = new FakeElement('div');
+    const onFootInteractKeyEl = new FakeElement('span');
+    const onFootInteractTextEl = new FakeElement('span');
+    const onFootToolPromptEl = new FakeElement('div');
+    const onFootBreathBarEl = new FakeElement('div');
+    onFootBreathBarEl.hidden = true;
+    const onFootBreathFillEl = new FakeElement('div');
+    const onFootBreathPctEl = new FakeElement('span');
+    const onFootModeTagEl = new FakeElement('span');
+    const onFootSurfaceEl = new FakeElement('span');
+    const onFootToolBadgeEl = new FakeElement('span');
+    const onFootSpeedEl = new FakeElement('span');
+    const onFootChainEl = new FakeElement('span');
+    const onFootFlowFillEl = new FakeElement('div');
+    const onFootStaminaPctEl = new FakeElement('span');
+    const onFootStaminaFillEl = new FakeElement('div');
+    const onFootThermalLabelEl = new FakeElement('span');
+    const onFootThermalPctEl = new FakeElement('span');
+    const onFootThermalFillEl = new FakeElement('div');
+    const onFootScannerLabelEl = new FakeElement('span');
+    const onFootScannerPulseFillEl = new FakeElement('div');
+    const scanArcAheadEl = new FakeElement('path');
+    const scanArcRightEl = new FakeElement('path');
+    const scanArcBehindEl = new FakeElement('path');
+    const scanArcLeftEl = new FakeElement('path');
+    const rangefinderReticleEl = new FakeElement('div');
+    const rangefinderLabelEl = new FakeElement('span');
+
+    const hud = Object.create(FlightHud.prototype) as FlightHud & Record<string, unknown>;
+    Object.assign(hud, {
+      onFootStripEl,
+      onFootVerbFlashEl,
+      onFootInteractEl,
+      onFootInteractKeyEl,
+      onFootInteractTextEl,
+      onFootToolPromptEl,
+      onFootBreathBarEl,
+      onFootBreathFillEl,
+      onFootBreathPctEl,
+      onFootModeTagEl,
+      onFootSurfaceEl,
+      onFootToolBadgeEl,
+      onFootSpeedEl,
+      onFootChainEl,
+      onFootFlowFillEl,
+      onFootStaminaPctEl,
+      onFootStaminaFillEl,
+      onFootThermalLabelEl,
+      onFootThermalPctEl,
+      onFootThermalFillEl,
+      onFootScannerLabelEl,
+      onFootScannerPulseFillEl,
+      scanArcAheadEl,
+      scanArcRightEl,
+      scanArcBehindEl,
+      scanArcLeftEl,
+      rangefinderReticleEl,
+      rangefinderLabelEl,
+      onFootHudVisible: false,
+      lastSpeederVis: false,
+      lastOnFootVis: false,
+      lastOnFootVerbVis: false,
+      lastOnFootVerbText: '',
+      lastOnFootVerbTone: '',
+      lastOnFootInteractVis: false,
+      lastOnFootInteractKeyVis: true,
+      lastOnFootInteractTone: '',
+      lastOnFootInteractText: '',
+      lastOnFootToolPromptVis: false,
+      lastOnFootToolPromptText: '',
+      lastOnFootBreathVis: false,
+      lastOnFootBreathPct: -1,
+      lastOnFootBreathLow: false,
+      lastOnFootModeTag: '',
+      lastOnFootSurface: '',
+      lastOnFootToolLabel: '',
+      lastOnFootSpeedStr: '',
+      lastOnFootChainRank: -1,
+      lastOnFootFlowPct: -1,
+      lastOnFootStaminaPct: -1,
+      lastOnFootStaminaColor: '',
+      lastOnFootThermalLabel: '',
+      lastOnFootThermalPct: -1,
+      lastOnFootThermalColor: '',
+      lastOnFootScanCone: '',
+      lastOnFootScanStrong: false,
+      lastOnFootScanPulsePct: -1,
+      lastRangefinderVis: false,
+      lastRangefinderLabel: '',
+      lastRangefinderLocked: false,
+      setSpeederModeActive: vi.fn(),
+      setWrongModeHint: vi.fn(),
+      setPureFlow: vi.fn(),
+      setScanArcState: vi.fn(),
+    });
+
+    // vine_swing must display AIR even when aglM <= 1.5 and breath bar stays hidden <= 1.5m submerged.
+    hud.updateOnFootHud({
+      mode: 'on_foot',
+      grounded: false,
+      aglM: 0.9,
+      parkourVerb: 'vine_swing',
+      surfaceKind: 'grass',
+      submersionM: 1.5,
+      breathPct: 80,
+    });
+    expect(onFootSurfaceEl.textContent).toBe('AIR');
+    expect(onFootSurfaceEl.style.color).toBe('#a8d8ff');
+    expect(onFootBreathBarEl.hidden).toBe(true);
+
+    // Deep dive (> 1.5m) shows O2 bar and applies is-low warning at <= 30%.
+    hud.updateOnFootHud({
+      mode: 'on_foot',
+      grounded: false,
+      swimming: true,
+      aglM: 0,
+      surfaceKind: 'water',
+      submersionM: 2.6,
+      breathPct: 72,
+    });
+    expect(onFootBreathBarEl.hidden).toBe(false);
+    expect(onFootBreathPctEl.textContent).toBe('72%');
+    expect(onFootBreathFillEl.style.width).toBe('72%');
+    expect(onFootBreathBarEl.classList.contains('is-low')).toBe(false);
+
+    hud.updateOnFootHud({
+      mode: 'on_foot',
+      grounded: false,
+      swimming: true,
+      aglM: 0,
+      surfaceKind: 'water',
+      submersionM: 3.1,
+      breathPct: 28,
+    });
+    expect(onFootBreathPctEl.textContent).toBe('28%');
+    expect(onFootBreathBarEl.classList.contains('is-low')).toBe(true);
+
+    // Exiting on-foot mode hides .hud-breath-bar.
+    hud.updateOnFootHud(null);
+    expect(onFootBreathBarEl.hidden).toBe(true);
+  });
+
+  it('12. Wave 9B main.ts integration wires audio isolation, hot-swaps, cues, POI rangefinder lock, telemetry, and zero-GC loop', () => {
+    const mainSrc = readFileSync('src/main.ts', 'utf8');
+
+    // Aircraft mode zeros jAudio wind/flow/reentry double-stacking while keeping space/scanner cues.
+    expect(mainSrc).toContain('jAudio.speedMs = 0;');
+    expect(mainSrc).toContain('jAudio.flowFactor = 0;');
+    expect(mainSrc).toContain('jAudio.reentryHeatFactor = 0;');
+    expect(mainSrc).toContain('jAudio.inVacuum = karmanFrac >= 0.96;');
+    expect(mainSrc).toContain('jAudio.isVhfBlackout = vhfBlackoutActive;');
+
+    // 12/12 speeder hot-swap options + unified skill sequence chimes & haptics.
+    expect(mainSrc).toContain('this.sim.deploySpeeder(completedMode, this.speederTargetPosScratch, this.speederTargetYaw, hs);');
+    expect(mainSrc).toContain('this.pollUnifiedSkillSequenceAudio();');
+    for (const h of ['kinetic_transfer', 'wall_kick', 'speeder_trick', 'whip_carve', 'touchdown']) {
+      expect(mainSrc).toContain(`triggerHapticPulse('${h}')`);
+    }
+
+    // Raised 1P idle stance includes repair/grapple/rangefinder.
+    expect(mainSrc).toContain("ofs.activeTool === 'repair'");
+    expect(mainSrc).toContain("ofs.activeTool === 'grapple'");
+    expect(mainSrc).toContain("ofs.activeTool === 'rangefinder'");
+
+    // Wading ripple stamp uses waterHeight and flat up normal; bespoke interactable cues mapped.
+    expect(mainSrc).toContain('fp.y = isWaterStamp && ofs.waterHeight > -900 ? ofs.waterHeight : ofs.pos.y;');
+    expect(mainSrc).toContain('fp.ny = isWaterStamp ? 1 : ofs.lastSurfaceNormal.y;');
+    for (const cue of ['gravity_monolith', 'aurora_beacon_tuner', 'biolum_flora', 'ice_core_beacon']) {
+      expect(mainSrc).toContain(`triggerInteractableCue?.('${cue}')`);
+    }
+
+    // Rangefinder POI spotting, wave-trough dock deploy, craft tier sync, and telemetry fields.
+    expect(mainSrc).toContain('toolOut.rangefinderHasLock && toolOut.rangefinderTargetLabel');
+    expect(mainSrc).toContain('app.sim.findSupportingParkourPieceAt(footX, footHintY, footZ, 2.0, 2.0)');
+    expect(mainSrc).toContain('app.sim.getSupportDeckTopY()');
+    expect(mainSrc).toContain('app.sim.setPlayerCraftTier(tier);');
+    expect(mainSrc).toContain('getCraftHalfSpan()');
+    expect(mainSrc).toContain('wetBootSteps: isOnFoot ? ofs.wetBootSteps : 0,');
+    expect(mainSrc).not.toContain('Math.max(rendererRcsCount, jAudioTel?.rcsPuffCount ?? 0)');
+
+    // Zero-GC 120 Hz loop & AbortController listener cleanup.
+    expect(mainSrc).toContain('this.eventsAbort.abort();');
+    expect(mainSrc).toContain('requestAnimationFrame(this.boundLoop)');
+    expect(mainSrc).not.toContain('requestAnimationFrame((t) => this.loop(t))');
+    expect(mainSrc).toContain('private readonly inputsScratch: Record<string, RawKeyState> = {};');
+    expect(mainSrc).toContain('computeAiVirtualKeys(aiParams)');
+    expect(mainSrc).not.toContain('enemies.forEach((enemy, idx) =>');
+
+    // No #if defined(NUM_*_LIGHTS) regressions in owned files.
+    expect(mainSrc).not.toMatch(/#if defined\(NUM_.*_LIGHTS\)/);
   });
 });

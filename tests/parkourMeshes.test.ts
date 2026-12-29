@@ -986,7 +986,7 @@ describe('parkourMeshes', () => {
       return new THREE.Vector3(0, -1, 0).applyMatrix4(mat);
     };
 
-    // 1) Slender 10-sided braided liana (r in [0.036, 0.050] m) with muted bark/moss shading.
+    // 1) Slender 10-sided braided liana (r in [0.020, 0.025] m) with muted bark/moss shading.
     const rPos = ropeMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
     const ropeMat = ropeMesh.material as THREE.MeshStandardMaterial;
     let maxGrabTopR = 0;
@@ -1009,11 +1009,11 @@ describe('parkourMeshes', () => {
       if (Math.abs(y + 1.0) < 1e-4 && r > maxGrabBotR) maxGrabBotR = r;
     }
     expect(topRingAngles.size).toBe(10);
-    expect(minSideR).toBeGreaterThanOrEqual(0.036 - 1e-4);
-    expect(maxSideR).toBeLessThanOrEqual(0.050 + 1e-4);
-    expect(maxGrabTopR).toBeGreaterThanOrEqual(0.036);
-    expect(maxGrabTopR).toBeLessThanOrEqual(0.050 + 1e-4);
-    expect(maxGrabBotR).toBeLessThanOrEqual(0.050 + 1e-4);
+    expect(minSideR).toBeGreaterThanOrEqual(0.020 - 1e-4);
+    expect(maxSideR).toBeLessThanOrEqual(0.025 + 1e-4);
+    expect(maxGrabTopR).toBeGreaterThanOrEqual(0.020);
+    expect(maxGrabTopR).toBeLessThanOrEqual(0.025 + 1e-4);
+    expect(maxGrabBotR).toBeLessThanOrEqual(0.025 + 1e-4);
     expect(ropeMat.roughness).toBeGreaterThanOrEqual(0.90);
     expect(ropeMat.emissiveIntensity).toBeLessThanOrEqual(0.22);
 

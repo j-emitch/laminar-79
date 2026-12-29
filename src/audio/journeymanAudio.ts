@@ -17,6 +17,10 @@ export type InteractableCueKind =
   | 'alpine_windsock'
   | 'solar_relay'
   | 'biome_cairn'
+  | 'gravity_monolith'
+  | 'aurora_beacon_tuner'
+  | 'biolum_flora'
+  | 'ice_core_beacon'
   | 'generic';
 
 export interface SurfaceFootstepRecipe {
@@ -423,6 +427,7 @@ function setParamTarget(param: AudioParam | null | undefined, value: number, now
     tau > 0
   ) {
     param.setTargetAtTime(value, now, tau);
+    return;
   }
   param.value = value;
 }
@@ -496,6 +501,8 @@ export class JourneymanAudioEngine {
   private ctx: AudioContext | null = null;
   private ownsContext = false;
   private destinationOverride: AudioNode | null = null;
+  private headsetDestinationOverride: AudioNode | null = null;
+  private dualBusMode = false;
   private initialized = false;
   private disposed = false;
   private muted = false;
@@ -655,6 +662,9 @@ export class JourneymanAudioEngine {
     if (this.ctx && this.masterGain) {
       const target = this.muted ? MIN_AUDIO_GAIN : Math.max(MIN_AUDIO_GAIN, this.masterGainLevel);
       setParamTarget(this.masterGain.gain, target, this.now(), 0.025);
+      if (this.dualBusMode && this.headsetDryBus) {
+        setParamTarget(this.headsetDryBus.gain, target, this.now(), 0.025);
+      }
     }
     if (this.muted) {
       this.telemetry.slideGain = MIN_AUDIO_GAIN;
@@ -676,21 +686,35 @@ export class JourneymanAudioEngine {
     if (!Number.isFinite(gain)) return;
     this.masterGainLevel = clamp(gain, 0, 1);
     if (this.ctx && this.masterGain && !this.muted) {
-      setParamTarget(this.masterGain.gain, Math.max(MIN_AUDIO_GAIN, this.masterGainLevel), this.now(), 0.025);
+      const target = Math.max(MIN_AUDIO_GAIN, this.masterGainLevel);
+      setParamTarget(this.masterGain.gain, target, this.now(), 0.025);
+      if (this.dualBusMode && this.headsetDryBus) {
+        setParamTarget(this.headsetDryBus.gain, target, this.now(), 0.025);
+      }
     }
   }
 
   /**
    * Attaches a live or mock AudioContext and initializes the persistent audio graph.
+   * When `headsetDest` is distinct from `dryDest`, world ambience/foley routes through `dryDest`
+   * (e.g. DiscoSynth `glocMuffleFilter`) while sealed headset cues (VHF, scanner, vacuum hum,
+   * RCS) route directly to `headsetDest` without duplicate compression or gain staging.
    * Passing `null` safely detaches and switches back to silent no-op mode.
    */
-  public attachContext(ctx: AudioContext | null, destination?: AudioNode): void {
+  public attachContext(
+    ctx: AudioContext | null,
+    dryDest?: AudioNode,
+    headsetDest?: AudioNode
+  ): void {
     if (this.initialized) {
       this.teardownGraph(this.ownsContext);
     }
     this.disposed = false;
     this.ownsContext = false;
-    this.destinationOverride = destination ?? this.destinationOverride;
+    if (dryDest !== undefined) {
+      this.destinationOverride = dryDest;
+    }
+    this.headsetDestinationOverride = headsetDest ?? null;
     this.ctx = ctx;
     if (!ctx) {
       this.telemetry.ready = false;
@@ -1416,7 +1440,8 @@ export class JourneymanAudioEngine {
 
   /**
    * Triggers a world interactable audio cue (`tidal_bell` bronze bell harmonic chord,
-   * distinct chimes/transponders for `alpine_windsock`, `solar_relay`, `biome_cairn`, `generic`).
+   * distinct chimes/transponders for `alpine_windsock`, `solar_relay`, `biome_cairn`,
+   * `gravity_monolith`, `aurora_beacon_tuner`, `biolum_flora`, `ice_core_beacon`, `generic`).
    * All ephemeral one-shot nodes automatically disconnect on `onended`.
    */
   public triggerInteractableCue(kind: InteractableCueKind): void {
@@ -1424,7 +1449,11 @@ export class JourneymanAudioEngine {
       kind === 'tidal_bell' ||
       kind === 'alpine_windsock' ||
       kind === 'solar_relay' ||
-      kind === 'biome_cairn'
+      kind === 'biome_cairn' ||
+      kind === 'gravity_monolith' ||
+      kind === 'aurora_beacon_tuner' ||
+      kind === 'biolum_flora' ||
+      kind === 'ice_core_beacon'
         ? kind
         : 'generic';
 
@@ -1467,6 +1496,39 @@ export class JourneymanAudioEngine {
         this.playNoiseBurst(ctx, dest, this.brownBuf, 'bandpass', 540, 2.4, 0.28, 0.002, 0.075, now, 0, 0.42);
         this.playToneEnv(ctx, dest, 'triangle', 392.0, 390.5, 0.24, 0.006, 0.72, now, -0.05, 0.48);
         this.playToneEnv(ctx, dest, 'sine', 587.33, 585.5, 0.16, 0.008, 0.58, now + 0.035, 0.05, 0.48);
+        break;
+      }
+      case 'gravity_monolith': {
+        // Low-G harmonic swell: deep descending gravity rumble + blooming fifth/octave stack
+        this.playNoiseSweep(ctx, dest, this.brownBuf, 'lowpass', 180, 62, 1.35, 0.26, 0.18, 1.35, now, 0.68);
+        this.playToneEnv(ctx, dest, 'sine', 55.0, 52.0, 0.36, 0.20, 1.65, now, 0, 0.62);
+        this.playToneEnv(ctx, dest, 'triangle', 82.41, 79.8, 0.22, 0.26, 1.55, now + 0.04, -0.12, 0.66);
+        this.playToneEnv(ctx, dest, 'sine', 110.0, 108.5, 0.16, 0.30, 1.40, now + 0.08, 0.12, 0.68);
+        break;
+      }
+      case 'aurora_beacon_tuner': {
+        // Shimmering crystalline fifths + airy upper-atmosphere shimmer sweep
+        this.playNoiseSweep(ctx, dest, this.pinkBuf, 'highpass', 1800, 4200, 1.8, 0.13, 0.06, 0.68, now, 0.58);
+        this.playToneEnv(ctx, dest, 'sine', 587.33, 587.33, 0.16, 0.015, 0.95, now, -0.18, 0.60);
+        this.playToneEnv(ctx, dest, 'sine', 880.0, 880.0, 0.15, 0.025, 1.05, now + 0.055, 0.18, 0.62);
+        this.playToneEnv(ctx, dest, 'triangle', 1318.51, 1318.51, 0.11, 0.03, 1.15, now + 0.11, -0.08, 0.66);
+        this.playToneEnv(ctx, dest, 'sine', 1975.53, 1975.53, 0.08, 0.04, 0.90, now + 0.165, 0.08, 0.70);
+        break;
+      }
+      case 'biolum_flora': {
+        // Liquid resonant chime: rising bubble resonance + glowing droplet harmonics
+        this.playNoiseSweep(ctx, dest, this.pinkBuf, 'bandpass', 420, 1180, 2.8, 0.20, 0.012, 0.26, now, 0.48);
+        this.playToneEnv(ctx, dest, 'sine', 330.0, 660.0, 0.22, 0.008, 0.22, now, -0.08, 0.52);
+        this.playToneEnv(ctx, dest, 'sine', 493.88, 496.5, 0.18, 0.014, 0.78, now + 0.03, 0.06, 0.56);
+        this.playToneEnv(ctx, dest, 'sine', 739.99, 748.0, 0.12, 0.016, 0.62, now + 0.075, -0.06, 0.58);
+        break;
+      }
+      case 'ice_core_beacon': {
+        // Glacial crystal ping: frosted crackle micro-transient + pure high crystal partials
+        this.playNoiseBurst(ctx, dest, this.crackleBuf, 'highpass', 3600, 3.8, 0.18, 0.001, 0.045, now, 0, 0.52);
+        this.playToneEnv(ctx, dest, 'sine', 1046.5, 1044.0, 0.22, 0.002, 1.25, now, 0, 0.68);
+        this.playToneEnv(ctx, dest, 'sine', 2098.0, 2092.0, 0.14, 0.002, 0.95, now, -0.10, 0.70);
+        this.playToneEnv(ctx, dest, 'triangle', 3135.96, 3128.0, 0.09, 0.0015, 0.64, now + 0.018, 0.10, 0.72);
         break;
       }
       case 'generic':
@@ -1782,11 +1844,16 @@ export class JourneymanAudioEngine {
 
   private initGraph(ctx: AudioContext): void {
     const dest = this.destinationOverride ?? ctx.destination;
+    const headsetDest = this.headsetDestinationOverride;
+    const dualBus = headsetDest !== null && headsetDest !== dest;
+    this.dualBusMode = dualBus;
     const now = this.now();
 
-    // Optional master dynamics compressor prevents clipping during layered impacts & booms
+    // Optional master dynamics compressor prevents clipping during layered impacts & booms.
+    // Skip in dual-bus mode so dry/world audio routed to glocMuffleFilter and dry headset cues
+    // routed to headsetBus remain strictly isolated without duplicate compression.
     let masterDest: AudioNode = dest;
-    if (typeof ctx.createDynamicsCompressor === 'function') {
+    if (!dualBus && typeof ctx.createDynamicsCompressor === 'function') {
       const comp = ctx.createDynamicsCompressor();
       comp.threshold.value = -12;
       comp.knee.value = 16;
@@ -1807,10 +1874,15 @@ export class JourneymanAudioEngine {
     dryBus.gain.value = 1.0;
     this.dryBus = dryBus;
 
-    // Sealed headset/suit dry bus (strictly bypasses cavernConvolver and underwater muffle)
+    // Sealed headset/suit dry bus (strictly bypasses cavernConvolver and underwater/G-LOC muffle)
     const headsetDryBus = ctx.createGain();
-    headsetDryBus.gain.value = 1.0;
-    headsetDryBus.connect(master);
+    if (dualBus) {
+      headsetDryBus.gain.value = this.muted ? MIN_AUDIO_GAIN : Math.max(MIN_AUDIO_GAIN, this.masterGainLevel);
+      headsetDryBus.connect(headsetDest);
+    } else {
+      headsetDryBus.gain.value = 1.0;
+      headsetDryBus.connect(master);
+    }
     this.headsetDryBus = headsetDryBus;
 
     // Generate shared procedural buffers once
@@ -2147,6 +2219,7 @@ export class JourneymanAudioEngine {
     this.headsetDryBus = null;
     this.masterGain = null;
     this.compressor = null;
+    this.dualBusMode = false;
 
     this.whiteBuf = null;
     this.pinkBuf = null;

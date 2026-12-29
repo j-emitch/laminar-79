@@ -313,7 +313,7 @@ export function stepPilotHeadKinematics(
   const effort = Number.isFinite(input.exertion) ? clamp(input.exertion!, 0, 1) : 0;
   const targetOffY = breath * (0.0012 + 0.0022 * effort) - 0.003 * effort +
     (gDelta >= 0
-      ? -clamp(gDelta * 0.0095, 0, 0.044)
+      ? -clamp(gDelta * 0.0095, 0, 0.028)
       : clamp(-gDelta * 0.016, 0, 0.034));
 
   //    - Longitudinal headrest press (+Z back into headrest on +accel & Whip-Carve kickback,
@@ -351,7 +351,7 @@ export function stepPilotHeadKinematics(
       state.velY += ay * h;
       state.velZ += az * h;
       state.offsetX = clamp(state.offsetX + state.velX * h, -0.056, 0.056);
-      state.offsetY = clamp(state.offsetY + state.velY * h, -0.052, 0.042);
+      state.offsetY = clamp(state.offsetY + state.velY * h, -0.032, 0.042);
       state.offsetZ = clamp(state.offsetZ + state.velZ * h, -0.044, 0.052);
     }
   } else {

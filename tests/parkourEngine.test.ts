@@ -988,7 +988,8 @@ describe('parkourEngine — GR1 P0/P1 regression fixes', () => {
       flatGround,
       dryWater,
     );
-    const s = createParkourState(0, 7.5 - 4.0 - CAPSULE_STANDING_HEIGHT * 0.72, 3.7, 0);
+    const vineAnchorY = vine.obb.cy - vine.obb.hy + 0.04;
+    const s = createParkourState(0, vineAnchorY - 4.0 - CAPSULE_STANDING_HEIGHT * 0.72, 4.05, 0);
     s.grounded = false;
     s.mode = 'air';
     s.coyoteTimer = 0;
@@ -996,7 +997,7 @@ describe('parkourEngine — GR1 P0/P1 regression fixes', () => {
     s.vz = -10.0;
     const o = createParkourOutput();
 
-    // Tap Space briefly before entering latch radius (dist ~5.45m > 5.4m) so upBufferTimer stays armed after release
+    // Tap Space briefly before entering latch radius (dist ~5.69m > 5.4m) so upBufferTimer stays armed after release
     stepParkour(s, o, makeInput({ upPressed: true, upHeld: true }), [vine], flatGround, dryWater);
     expect(o.vineAttachedThisTick).toBe(false);
 
@@ -1090,7 +1091,7 @@ describe('parkourEngine — GR1 P0/P1 regression fixes', () => {
 });
 
 describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
-  it('emits wall-side hand IK locked <= 2.5cm off the wall face on both left and right wall runs', () => {
+  it('emits wall-side hand IK locked 6.2cm off the wall face on both left and right wall runs', () => {
     const wall = resolveCoursePiece(
       {
         id: 'ik_wall',
@@ -1121,7 +1122,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       expect(oLeft.wallSideSign).toBe(-1);
       expect(oLeft.contactLockL).toBe(1);
       expect(oLeft.contactLockR).toBe(0);
-      expect(Math.abs(oLeft.handTargetLZ - southFaceZ)).toBeLessThanOrEqual(0.025);
+      expect(oLeft.handTargetLZ - southFaceZ).toBeCloseTo(0.062, 4);
     }
 
     // Running West (-X) along south face => wall is on RIGHT (-Z), wallSideSign = +1
@@ -1137,7 +1138,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       expect(oRight.wallSideSign).toBe(1);
       expect(oRight.contactLockL).toBe(0);
       expect(oRight.contactLockR).toBe(1);
-      expect(Math.abs(oRight.handTargetRZ - southFaceZ)).toBeLessThanOrEqual(0.025);
+      expect(oRight.handTargetRZ - southFaceZ).toBeCloseTo(0.062, 4);
     }
   });
 
@@ -1191,7 +1192,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(oBlock.contactLockR).toBe(1);
   });
 
-  it('advances wall-run bracing hand lead to 0.48m at y + 1.44m (<= 2.5cm off wall face)', () => {
+  it('advances wall-run bracing hand lead to 0.48m at y + 1.44m (6.2cm off wall face)', () => {
     const wall = resolveCoursePiece(
       {
         id: 'ik_wall_lead',
@@ -1219,11 +1220,11 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       expect(o.mode).toBe('wall_run');
       expect(o.handTargetLX - o.x).toBeCloseTo(0.48, 3);
       expect(o.handTargetLY - o.y).toBeCloseTo(1.44, 3);
-      expect(Math.abs(o.handTargetLZ - southFaceZ)).toBeLessThanOrEqual(0.025);
+      expect(o.handTargetLZ - southFaceZ).toBeCloseTo(0.062, 4);
     }
   });
 
-  it('offsets swinging pilot aft of vine (-0.46m fwd, -1.66m y) and places hand targets on live rope within clavicle-protracted reach', () => {
+  it('unifies vine anchor Y (slabBottomY + 0.04), hangs pilot at (-0.45m fwd, -1.66m y), and places front-braid hands inside reach', () => {
     const vine = resolveCoursePiece(
       {
         id: 'ik_vine',
@@ -1240,13 +1241,15 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       flatGround,
       dryWater,
     );
-    const s = createParkourState(0, 7.5 - 4.0 - 1.62, 0.8, 0);
+    const expectedAnchorY = vine.obb.cy - vine.obb.hy + 0.04;
+    const s = createParkourState(0, expectedAnchorY - 4.0 - 1.62, 0.8, 0);
     s.grounded = false;
     s.mode = 'air';
     s.vz = -1.0;
     const o = createParkourOutput();
     stepParkour(s, o, makeInput({ upHeld: true, upPressed: true }), [vine], flatGround, dryWater);
     expect(o.mode).toBe('vine_swing');
+    expect(s.vineAnchorY).toBeCloseTo(expectedAnchorY, 6);
     expect(o.contactLockL).toBe(1);
     expect(o.contactLockR).toBe(1);
     expect(o.activeVinePieceId).toBe('ik_vine');
@@ -1262,13 +1265,10 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       const ropeEndY = s.vineAnchorY - L * cosT;
       const ropeEndZ = s.vineAnchorZ + s.vineDirZ * (L * sinT);
 
-      // Pilot sits 0.46m aft of ropeEnd (so 1P eye at -0.125m Z sees vine ~0.335m ahead, safely clear of near plane)
-      expect(ropeEndZ - o.z).toBeCloseTo(-0.46, 4);
+      // Pilot sits 0.45m aft of ropeEnd (matches #802 feasible Euclidean geometry)
+      expect(ropeEndZ - o.z).toBeCloseTo(-0.45, 4);
       expect(ropeEndX - o.x).toBeCloseTo(0, 4);
       expect(o.y).toBeCloseTo(ropeEndY - 1.66, 4);
-      const eyeToVineAhead = (o.z - 0.125) - ropeEndZ;
-      expect(eyeToVineAhead).toBeGreaterThanOrEqual(0.28);
-      expect(eyeToVineAhead).toBeLessThanOrEqual(0.38);
 
       // Unit rope tangent pointing up toward anchor
       const dx = s.vineAnchorX - ropeEndX;
@@ -1279,23 +1279,20 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       const uy = dy / dLen;
       const uz = dz / dLen;
 
-      // Exact live rope placement (-0.06m / +0.04m tangent, ±0.030m lateral)
-      expect(o.handTargetLX - ropeEndX).toBeCloseTo(-ux * 0.06 - 0.030, 4);
-      expect(o.handTargetRX - ropeEndX).toBeCloseTo(ux * 0.04 + 0.030, 4);
+      // Exact front-braid live rope placement (-0.06m / +0.04m tangent, -0.022m vineDir, ±0.026m lateral)
+      expect(o.handTargetLX - ropeEndX).toBeCloseTo(-ux * 0.06 - s.vineDirX * 0.022 - 0.026, 4);
+      expect(o.handTargetRX - ropeEndX).toBeCloseTo(ux * 0.04 - s.vineDirX * 0.022 + 0.026, 4);
       expect(o.handTargetLY - o.y).toBeCloseTo(1.66 - uy * 0.06, 4);
       expect(o.handTargetRY - o.y).toBeCloseTo(1.66 + uy * 0.04, 4);
+      expect(o.handTargetLZ - ropeEndZ).toBeCloseTo(-uz * 0.06 - s.vineDirZ * 0.022, 4);
+      expect(o.handTargetRZ - ropeEndZ).toBeCloseTo(uz * 0.04 - s.vineDirZ * 0.022, 4);
       expect(o.handTargetRY).toBeGreaterThan(o.handTargetLY);
 
-      // Perpendicular distance from each hand target to live rope chord equals 0.030m lateral grip offset
-      const perpDist = (hx: number, hy: number, hz: number) => {
-        const vx = hx - ropeEndX;
-        const vy = hy - ropeEndY;
-        const vz = hz - ropeEndZ;
-        const proj = vx * ux + vy * uy + vz * uz;
-        return Math.hypot(vx - proj * ux, vy - proj * uy, vz - proj * uz);
-      };
-      expect(perpDist(o.handTargetLX, o.handTargetLY, o.handTargetLZ)).toBeCloseTo(0.030, 4);
-      expect(perpDist(o.handTargetRX, o.handTargetRY, o.handTargetRZ)).toBeCloseTo(0.030, 4);
+      // Hands stay strictly 2.2cm closer to camera than the rope centerline along -vineDir
+      const frontL = ((o.handTargetLX - (ropeEndX - ux * 0.06)) * -s.vineDirX) + ((o.handTargetLZ - (ropeEndZ - uz * 0.06)) * -s.vineDirZ);
+      const frontR = ((o.handTargetRX - (ropeEndX + ux * 0.04)) * -s.vineDirX) + ((o.handTargetRZ - (ropeEndZ + uz * 0.04)) * -s.vineDirZ);
+      expect(frontL).toBeCloseTo(0.022, 4);
+      expect(frontR).toBeCloseTo(0.022, 4);
 
       // Both hands remain comfortably inside clavicle-protracted arm reach (0.135 + 0.305 + 0.275 = 0.715m) from rest shoulders (±0.232, y + 1.359, 0)
       const reachL = Math.hypot(o.handTargetLX - (o.x - 0.232), o.handTargetLY - (o.y + 1.359), o.handTargetLZ - o.z);
@@ -1599,6 +1596,39 @@ describe('journeymanTools repair range and repairActive guard', () => {
         0.016,
       );
       expect(out.repairActive, `dist=${c.dist} held=${c.held} integrity=${c.integrity}`).toBe(c.expected);
+    }
+  });
+
+  it('keeps ikAimWeight >= 0.82 whenever repair, grapple, or rangefinder is equipped (including idle)', () => {
+    for (const tool of ['repair', 'grapple', 'rangefinder'] as const) {
+      const state = createJourneymanToolState();
+      const out = createJourneymanToolOutput();
+      stepJourneymanTools(
+        state,
+        out,
+        makeRangefinderInput({
+          requestedTool: tool,
+          primaryHeld: false,
+          craftPos: { x: 0, y: 20, z: -2.5 },
+          craftIntegrity: 1.0,
+        }),
+        0.016,
+      );
+      expect(out.ikAimWeight, `${tool} idle equip frame 1`).toBeGreaterThanOrEqual(0.82);
+      for (let i = 0; i < 30; i++) {
+        stepJourneymanTools(
+          state,
+          out,
+          makeRangefinderInput({
+            requestedTool: tool,
+            primaryHeld: false,
+            craftPos: { x: 0, y: 20, z: -12.0 },
+            craftIntegrity: 0.7,
+          }),
+          0.016,
+        );
+      }
+      expect(out.ikAimWeight, `${tool} idle out-of-range`).toBeGreaterThanOrEqual(0.82);
     }
   });
 });

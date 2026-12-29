@@ -63,6 +63,10 @@ export interface OnFootHudData {
   toolPrompt?: string;
   grounded?: boolean;
   aglM?: number;
+  /** Eye submersion depth below water surface (m); shows compact .hud-breath-bar when > 1.5m. */
+  submersionM?: number;
+  /** Underwater O2 percentage (0..100). */
+  breathPct?: number;
   /** Passive Harmonic Resonance Scanner readout (bearing cone & strength only — zero distance/coords). */
   scanner?: Readonly<HarmonicScannerOutput> | null;
   scannerActive?: boolean;
@@ -834,6 +838,9 @@ export class FlightHud {
   private readonly onFootInteractKeyEl: HTMLElement;
   private readonly onFootInteractTextEl: HTMLElement;
   private readonly onFootToolPromptEl: HTMLElement;
+  private readonly onFootBreathBarEl: HTMLElement;
+  private readonly onFootBreathFillEl: HTMLElement;
+  private readonly onFootBreathPctEl: HTMLElement;
   private readonly onFootModeTagEl: HTMLElement;
   private readonly onFootSurfaceEl: HTMLElement;
   private readonly onFootToolBadgeEl: HTMLElement;
@@ -873,6 +880,9 @@ export class FlightHud {
   private lastOnFootInteractTone: '' | 'warn' | 'hazard' = '';
   private lastOnFootInteractText = '';
   private lastOnFootToolPromptVis = false;
+  private lastOnFootBreathVis = false;
+  private lastOnFootBreathPct = -1;
+  private lastOnFootBreathLow = false;
   private lastOnFootToolPromptText = '';
   private lastOnFootModeTag = '';
   private lastOnFootSurface = '';
@@ -1263,6 +1273,13 @@ export class FlightHud {
           <span class="onfoot-keycap" id="hud-onfoot-interact-key" aria-hidden="true">E</span>
           <span id="hud-onfoot-interact-text"></span>
         </div>
+        <div class="hud-breath-bar" id="hud-breath-bar" hidden aria-label="Underwater Oxygen">
+          <span class="hud-breath-label">O2</span>
+          <div class="hud-breath-track" aria-hidden="true">
+            <div class="hud-breath-fill" id="hud-breath-fill" style="width:100%;"></div>
+          </div>
+          <span class="hud-breath-pct" id="hud-breath-pct">100%</span>
+        </div>
         <div class="onfoot-panel" id="hud-onfoot-panel">
           <div class="onfoot-col onfoot-col-sep">
             <div class="onfoot-meta-row">
@@ -1325,6 +1342,9 @@ export class FlightHud {
     this.onFootInteractKeyEl = root.querySelector('#hud-onfoot-interact-key')!;
     this.onFootInteractTextEl = root.querySelector('#hud-onfoot-interact-text')!;
     this.onFootToolPromptEl = root.querySelector('#hud-onfoot-tool-prompt')!;
+    this.onFootBreathBarEl = root.querySelector('#hud-breath-bar')!;
+    this.onFootBreathFillEl = root.querySelector('#hud-breath-fill')!;
+    this.onFootBreathPctEl = root.querySelector('#hud-breath-pct')!;
     this.onFootModeTagEl = root.querySelector('#hud-onfoot-mode-tag')!;
     this.onFootSurfaceEl = root.querySelector('#hud-onfoot-surface')!;
     this.onFootToolBadgeEl = root.querySelector('#hud-onfoot-tool')!;
@@ -2157,6 +2177,10 @@ export class FlightHud {
         this.lastOnFootToolPromptVis = false;
         this.onFootToolPromptEl.hidden = true;
       }
+      if (this.lastOnFootBreathVis) {
+        this.lastOnFootBreathVis = false;
+        this.onFootBreathBarEl.hidden = true;
+      }
       if (this.lastRangefinderVis) {
         this.lastRangefinderVis = false;
         this.rangefinderReticleEl.hidden = true;
@@ -2220,7 +2244,9 @@ export class FlightHud {
     const swimming = Boolean(data.swimming ?? tel?.swimming);
     const wading = Boolean(data.wading ?? tel?.wading);
     const isGrounded = data.grounded ?? tel?.grounded ?? true;
-    const isAirborneHigh = !isGrounded && (data.aglM ?? 0) > 1.5;
+    const rawVerbForSurf = String(data.parkourVerb ?? tel?.parkourVerb ?? 'none');
+    const isAirborneHigh =
+      rawVerbForSurf === 'vine_swing' || (!isGrounded && (data.aglM ?? 0) > 1.5);
     const rawSurf: SurfaceMaterialKind = data.surfaceKind ?? tel?.surfaceKind ?? 'rock';
     const surfKey: SurfaceMaterialKind =
       rawSurf in SURFACE_BADGE_LABELS ? rawSurf : 'rock';
@@ -2244,6 +2270,28 @@ export class FlightHud {
       this.onFootSurfaceEl.textContent = surfLabel;
       this.onFootSurfaceEl.style.color = surfCol;
       this.onFootSurfaceEl.style.borderColor = surfCol;
+    }
+
+    const submersionRaw = data.submersionM ?? 0;
+    const submersionM = Number.isFinite(submersionRaw) ? Math.max(0, submersionRaw) : 0;
+    const showBreath = submersionM > 1.5;
+    if (showBreath !== this.lastOnFootBreathVis) {
+      this.lastOnFootBreathVis = showBreath;
+      this.onFootBreathBarEl.hidden = !showBreath;
+    }
+    if (showBreath) {
+      const rawBreath = data.breathPct ?? 100;
+      const breathPct = Math.round(clamp(Number.isFinite(rawBreath) ? rawBreath : 100, 0, 100));
+      if (breathPct !== this.lastOnFootBreathPct) {
+        this.lastOnFootBreathPct = breathPct;
+        this.onFootBreathPctEl.textContent = `${breathPct}%`;
+        this.onFootBreathFillEl.style.width = `${breathPct}%`;
+      }
+      const isLow = breathPct <= 30;
+      if (isLow !== this.lastOnFootBreathLow) {
+        this.lastOnFootBreathLow = isLow;
+        this.onFootBreathBarEl.classList.toggle('is-low', isLow);
+      }
     }
 
     const activeTool: JourneymanToolKind = data.activeTool ?? tel?.activeTool ?? 'none';

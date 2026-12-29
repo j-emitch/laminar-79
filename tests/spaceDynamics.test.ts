@@ -3,6 +3,7 @@ import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight } from '../src/sim/chorus';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { CRAFT_SPECS } from '../src/sim/craftSpecs';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FLIGHT_WORLDS, flightOf, type FlightWorld } from '../src/sim/flightMastery';
 import { qClone, qFromAxisAngle, qMul } from '../src/sim/math';
@@ -678,6 +679,112 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
           expect(shallowP.aero.glocActive, `SHALLOW tick ${i} gloc`).toBe(false);
         }
       }
+    });
+
+    it('holds STEEP (<5.85G) after setPlayerCraftTier(chronos_dart), SHALLOW (heat=0.35), and real Mach>=1.02 speed for near-sonic collar tests', () => {
+      const rawKeys = createEmptyRawKeys();
+
+      // Start as sol_drifter, hot-switch tier to chronos_dart via setPlayerCraftTier
+      const steepSim = new FluidSimEngine(1979);
+      steepSim.initWorld({
+        ...region('calibration'),
+        encounterId: 'calibration',
+        expedition: true,
+        spawns: [
+          {
+            id: 'player',
+            name: 'SOL-79',
+            isPlayer: true,
+            tier: 'sol_drifter',
+            upgrades: { ...createDefaultDossier().upgrades },
+            pos: { x: 0, y: 120, z: 0 },
+            vel: { x: 0, y: 0, z: -48 },
+            autoTrim: true,
+          },
+        ],
+      });
+      steepSim.setPlayerCraftTier('chronos_dart');
+      expect(steepSim.getPlayer()!.mass).toBe(CRAFT_SPECS.chronos_dart.mass);
+      steepSim.applyReentryTestState({
+        karmanFraction: 0.75,
+        heatFactor: 0.88,
+        machNumber: 5.5,
+        vhfBlackout: true,
+      });
+      const steepP = steepSim.getPlayer()!;
+      let maxSteepG = 0;
+      let minSteepG = Infinity;
+      for (let i = 0; i < 120; i++) {
+        steepSim.step({ player: rawKeys }, FIXED_DT);
+        const seatG = steepP.flight?.pilotG ?? steepP.aero.gLoad;
+        minSteepG = Math.min(minSteepG, seatG);
+        maxSteepG = Math.max(maxSteepG, seatG);
+        expect(steepP.aero.entryCorridor).toBe('STEEP');
+        expect(steepP.aero.glocActive).toBe(false);
+      }
+      expect(minSteepG).toBeGreaterThanOrEqual(4.0);
+      expect(maxSteepG).toBeLessThan(5.85);
+
+      // sol_drifter SHALLOW at heat=0.35
+      const shallowSim = new FluidSimEngine(1979);
+      shallowSim.initWorld({
+        ...region('calibration'),
+        encounterId: 'calibration',
+        expedition: true,
+        spawns: [
+          {
+            id: 'player',
+            name: 'SOL-79',
+            isPlayer: true,
+            tier: 'sol_drifter',
+            upgrades: { ...createDefaultDossier().upgrades },
+            pos: { x: 0, y: 120, z: 0 },
+            vel: { x: 0, y: 0, z: -48 },
+            autoTrim: true,
+          },
+        ],
+      });
+      shallowSim.applyReentryTestState({
+        karmanFraction: 0.72,
+        heatFactor: 0.35,
+        machNumber: 4.5,
+        speedDir: { x: 0, y: -4 / 132, z: -1 },
+      });
+      const shallowP = shallowSim.getPlayer()!;
+      const vy0 = shallowP.vel.y;
+      let minShallowG = Infinity;
+      let maxShallowG = 0;
+      for (let i = 1; i <= 60; i++) {
+        shallowSim.step({ player: rawKeys }, FIXED_DT);
+        if (i >= 10) {
+          const seatG = shallowP.flight?.pilotG ?? shallowP.aero.gLoad;
+          minShallowG = Math.min(minShallowG, seatG);
+          maxShallowG = Math.max(maxShallowG, seatG);
+          expect(shallowP.aero.entryCorridor).toBe('SHALLOW');
+          expect(shallowP.vel.y - vy0).toBeGreaterThan(0);
+          expect(shallowP.aero.glocActive).toBe(false);
+        }
+      }
+      expect(minShallowG).toBeGreaterThanOrEqual(2.2);
+      expect(maxShallowG).toBeLessThanOrEqual(3.1);
+
+      // Near-sonic low-heat collar capture allows real speed up to 360 m/s (M >= 1.02)
+      const machSim = createExpeditionSim('calibration');
+      machSim.applyReentryTestState({
+        karmanFraction: 0.72,
+        heatFactor: 0,
+        machNumber: 1.02,
+      });
+      const mp = machSim.getPlayer()!;
+      expect(mp.aero.airspeed).toBeGreaterThan(330);
+      expect(mp.aero.airspeed).toBeLessThanOrEqual(360);
+      machSim.applyReentryTestState({
+        karmanFraction: 0.72,
+        heatFactor: 0,
+        machNumber: 1.25,
+      });
+      expect(mp.aero.airspeed).toBeLessThanOrEqual(360);
+      expect(mp.aero.airspeed).toBeGreaterThan(350);
     });
   });
 });

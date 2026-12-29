@@ -352,6 +352,12 @@ export interface ReentryTestStateOpts {
   speedDir?: { x: number; y: number; z: number };
 }
 
+export interface SpeederHotSwapOptions {
+  vel: Vec3;
+  fromMode: VehicleMode;
+  preserveFlow: boolean;
+}
+
 function mapParkourMaterialToSurfaceKind(tag: ParkourMaterialTag | undefined): SurfaceMaterialKind {
   switch (tag) {
     case 'ice':
@@ -1930,6 +1936,28 @@ export class FluidSimEngine {
     return this._parkedCraftPos;
   }
 
+  /**
+   * Swap the active player's physical tier specs, aero model, and level-trim solution in place
+   * so tests/live captures (e.g. `chronos_dart` reentry) run with matching mass, inertia, wing
+   * geometry, and aero coefficients without altering callers that omit it.
+   */
+  public setPlayerCraftTier(tier: CraftTierId): void {
+    const player = this.getPlayer();
+    if (!player) return;
+    const specs = CRAFT_SPECS[tier];
+    player.tier = tier;
+    player.mass = specs.mass;
+    player.wingArea = specs.wingArea;
+    player.wingspan = specs.wingspan;
+    player.inertia = { ...specs.inertia };
+    const aeroModel = createAeroModel(tier);
+    this.aeroModels.set(player.id, aeroModel);
+    player.aero.gLoad = this.solveLevelTrim(player, aeroModel);
+    if (player.flight) {
+      stepInertialSupport(player.flight, player.aero.gLoad, 0);
+    }
+  }
+
   public clearReentryTestState(): void {
     this._reentryTestActive = false;
     this._reentryTestHasKarman = false;
@@ -2019,10 +2047,15 @@ export class FluidSimEngine {
       // Decouple visual Mach readout from injecting supersonic q into dense 900 m air:
       // STEEP uses 162 m/s (<= 165 m/s so chronos_dart/velvet_saucer/stardust stay strictly inside 4.0-5.8G with -58 m/s descent),
       // SHALLOW caps at 115 m/s (exact full speedRamp = 1.0 threshold) so cambered Sol-Drifter wing lift holds ~2.5-3.0G (no 3.6-3.7G overshoot),
+      // near-sonic low-heat collar tests (heat <= 0.01, M in [0.90, 1.25]) allow real supersonic speed up to 360 m/s,
       // and other regimes keep 155 m/s.
       const speedCap = isSteepAuto ? 162 : isShallowHeat ? 115 : 155;
       const targetSpeed =
-        mach >= 1.0 ? speedCap : Math.min(rawTargetSpeed, speedCap);
+        (opts.heatFactor ?? 0) <= 0.01 && mach >= 0.90 && mach <= 1.25
+          ? Math.min(rawTargetSpeed, 360)
+          : mach >= 1.0
+            ? speedCap
+            : Math.min(rawTargetSpeed, speedCap);
       if (hasExplicitDir) {
         const sLen = Math.hypot(sd!.x, sd!.y, sd!.z);
         if (sLen > 1e-4) {
@@ -2236,9 +2269,16 @@ export class FluidSimEngine {
 
   /**
    * Snap and activate either amphibious speeder cleanly above land, dock, or open water
-   * without sinking or beach-blocking.
+   * without sinking or beach-blocking. When `hotSwap` is supplied with `preserveFlow: true`,
+   * retains 90% of horizontal velocity (capped at 38 m/s hoverboard / 34 m/s windsurf),
+   * carries active speeder trick combos across swaps, and chains `KINETIC TRANSFER` flow.
    */
-  public deploySpeeder(kind: SpeederKind, pos?: Vec3, yaw?: number): void {
+  public deploySpeeder(
+    kind: SpeederKind,
+    pos?: Vec3,
+    yaw?: number,
+    hotSwap?: SpeederHotSwapOptions
+  ): void {
     const player = this.getPlayer();
     const x =
       pos && Number.isFinite(pos.x)
@@ -2263,6 +2303,16 @@ export class FluidSimEngine {
       }
     }
 
+    const prevSpeeder =
+      hotSwap && (hotSwap.fromMode === 'hoverboard' || hotSwap.fromMode === 'windsurf')
+        ? hotSwap.fromMode === 'hoverboard'
+          ? this.hoverboard
+          : this.windsurf
+        : null;
+    const carryCombo = prevSpeeder ? prevSpeeder.trickCombo : 0;
+    const carryTimer = prevSpeeder ? prevSpeeder.trickTimer : 0;
+    const carryLabel = prevSpeeder ? prevSpeeder.trickLabel : '';
+
     const surf = sampleSurfaceMaterial(
       this.terrain.config.biome,
       this.terrain,
@@ -2273,6 +2323,51 @@ export class FluidSimEngine {
       this.simTime,
       this._surfaceSample
     );
+    const refY =
+      pos && Number.isFinite(pos.y)
+        ? pos.y
+        : hotSwap?.fromMode === 'hoverboard'
+          ? this.hoverboard.pos.y
+          : hotSwap?.fromMode === 'windsurf'
+            ? this.windsurf.pos.y
+            : player && Number.isFinite(player.pos.y)
+              ? player.pos.y
+              : surf.effectiveSurfaceY;
+    const supportDeck = this.findSupportingParkourPieceAt(x, refY, z, undefined, 2.0);
+    if (supportDeck) {
+      const deckTopY = this._supportDeckTopY;
+      surf.kind = mapParkourMaterialToSurfaceKind(supportDeck.materialTag);
+      surf.groundHeight = deckTopY;
+      surf.effectiveSurfaceY = deckTopY;
+      surf.waterHeight = Math.min(surf.waterHeight, deckTopY);
+      surf.isOverWater = false;
+      surf.normal.x = 0;
+      surf.normal.y = 1;
+      surf.normal.z = 0;
+    }
+
+    let outVx = 0;
+    let outVz = 0;
+    let retainedSpeed = 0;
+    if (hotSwap && hotSwap.preserveFlow) {
+      const inVx = Number.isFinite(hotSwap.vel.x) ? hotSwap.vel.x : 0;
+      const inVz = Number.isFinite(hotSwap.vel.z) ? hotSwap.vel.z : 0;
+      const inHoriz = Math.hypot(inVx, inVz);
+      if (inHoriz > 1e-4) {
+        const maxSpeed = kind === 'hoverboard' ? 38 : 34;
+        retainedSpeed = Math.min(inHoriz * 0.90, maxSpeed);
+        const fwdX = -Math.sin(targetYaw);
+        const fwdZ = -Math.cos(targetYaw);
+        const dot = inVx * fwdX + inVz * fwdZ;
+        if (dot >= 0) {
+          outVx = (inVx / inHoriz) * retainedSpeed;
+          outVz = (inVz / inHoriz) * retainedSpeed;
+        } else {
+          outVx = fwdX * retainedSpeed;
+          outVz = fwdZ * retainedSpeed;
+        }
+      }
+    }
 
     if (kind === 'hoverboard') {
       const hoverClearance = surf.isOverWater ? 0.92 : 0.85;
@@ -2280,9 +2375,9 @@ export class FluidSimEngine {
       hb.pos.x = x;
       hb.pos.y = surf.effectiveSurfaceY + hoverClearance;
       hb.pos.z = z;
-      hb.vel.x = 0;
+      hb.vel.x = outVx;
       hb.vel.y = 0;
-      hb.vel.z = 0;
+      hb.vel.z = outVz;
       hb.yaw = targetYaw;
       hb.pitch = 0;
       hb.roll = 0;
@@ -2305,6 +2400,7 @@ export class FluidSimEngine {
       hb.lastRampId = '';
       hb.sprayIntensity = 0;
       this.windsurf.active = false;
+      this.onFootState.active = false;
       this.vehicleMode = 'hoverboard';
       this.prevExteriorMode = 'hoverboard';
       this._lastSpeederTrickLabel = '';
@@ -2315,6 +2411,9 @@ export class FluidSimEngine {
         { x, y: surf.effectiveSurfaceY + waterClearance, z },
         targetYaw
       );
+      ws.vel.x = outVx;
+      ws.vel.y = 0;
+      ws.vel.z = outVz;
       ws.surfaceKind = surf.kind;
       ws.isOverWater = onWater;
       ws.shoreBlend = surf.shoreTransitionBlend;
@@ -2325,9 +2424,28 @@ export class FluidSimEngine {
       ws.active = true;
       this.windsurf = ws;
       this.hoverboard.active = false;
+      this.onFootState.active = false;
       this.vehicleMode = 'windsurf';
       this.prevExteriorMode = 'windsurf';
       this._lastSpeederTrickLabel = '';
+    }
+
+    if (hotSwap && hotSwap.preserveFlow) {
+      this.applyTransferFlowChain(hotSwap.fromMode, kind, retainedSpeed);
+      const seq = player ? this.skillSequences.get(player.id) : undefined;
+      const minRank = seq && seq.chainRank > 0 ? Math.min(5, seq.chainRank) : 0;
+      const minTimer = seq && seq.chainRank > 0 ? seq.chainTimer : 0;
+      const mergedCombo = Math.min(5, Math.max(carryCombo, minRank));
+      const mergedTimer = Math.max(carryTimer, minTimer);
+      if (kind === 'hoverboard') {
+        this.hoverboard.trickCombo = mergedCombo;
+        this.hoverboard.trickTimer = mergedTimer;
+        if (carryCombo > 0 && carryLabel) this.hoverboard.trickLabel = carryLabel;
+      } else {
+        this.windsurf.trickCombo = mergedCombo;
+        this.windsurf.trickTimer = mergedTimer;
+        if (carryCombo > 0 && carryLabel) this.windsurf.trickLabel = carryLabel;
+      }
     }
   }
 
@@ -2476,6 +2594,38 @@ export class FluidSimEngine {
       activeVel = this.windsurf.vel;
       activeCombo = this.windsurf.trickCombo;
       trickTriggered = this.windsurf.trickTriggeredThisTick;
+    }
+
+    const supportDeck = this.findSupportingParkourPieceAt(activePos.x, activePos.y, activePos.z, 1.8, 0.85);
+    if (supportDeck) {
+      const deckTopY = this._supportDeckTopY;
+      const deckKind = mapParkourMaterialToSurfaceKind(supportDeck.materialTag);
+      if (this.vehicleMode === 'hoverboard') {
+        const minDeckY = deckTopY + 0.74;
+        if (this.hoverboard.pos.y <= minDeckY + 0.12) {
+          this.hoverboard.pos.y = minDeckY;
+          if (this.hoverboard.vel.y < 0) this.hoverboard.vel.y = 0;
+          this.hoverboard.hoverHeightM = 0.74;
+          this.hoverboard.grounded = true;
+          this.hoverboard.airtimeSec = 0;
+        }
+        this.hoverboard.surfaceKind = deckKind;
+        this.hoverboard.isOverWater = false;
+        this.hoverboard.shoreBlend = 0;
+      } else {
+        const minDeckY = deckTopY + 0.18;
+        if (this.windsurf.pos.y <= minDeckY + 0.12) {
+          this.windsurf.pos.y = minDeckY;
+          if (this.windsurf.vel.y < 0) this.windsurf.vel.y = 0;
+          this.windsurf.foilDeploy = 0;
+          this.windsurf.landSkateDeploy = 1;
+          this.windsurf.foiling = false;
+          this.windsurf.foilHeightM = 0;
+        }
+        this.windsurf.surfaceKind = deckKind;
+        this.windsurf.isOverWater = false;
+        this.windsurf.shoreBlend = 0;
+      }
     }
 
     const speed = Math.hypot(activeVel.x, activeVel.y, activeVel.z);
@@ -2639,12 +2789,14 @@ export class FluidSimEngine {
     x: number,
     y: number,
     z: number,
-    maxAboveM?: number
+    maxAboveM?: number,
+    belowTol = 0.85
   ): ResolvedParkourPiece | null {
     const pieces = this.parkourPhysicsPieces;
     const hasMaxAbove =
       typeof maxAboveM === 'number' && Number.isFinite(maxAboveM) && maxAboveM > 0.85;
-    const belowTol = 0.85;
+    const safeBelowTol =
+      typeof belowTol === 'number' && Number.isFinite(belowTol) && belowTol > 0 ? belowTol : 0.85;
     const aboveTol = hasMaxAbove ? maxAboveM! : 0.85;
     let bestBelow: ResolvedParkourPiece | null = null;
     let bestBelowDelta = Infinity;
@@ -2660,7 +2812,7 @@ export class FluidSimEngine {
           const sub = p.extraObbs[j];
           const topY = sub.cy + sub.hy;
           const signed = y - topY;
-          if (signed < -belowTol || signed > aboveTol) continue;
+          if (signed < -safeBelowTol || signed > aboveTol) continue;
           if (!isPointInsideParkourObbXZ(x, z, sub, 0.34)) continue;
           const dist = Math.abs(signed);
           if (hasMaxAbove && signed >= -0.15 && dist < bestBelowDelta) {
@@ -2677,7 +2829,7 @@ export class FluidSimEngine {
       } else {
         const topY = p.obb.cy + p.obb.hy;
         const signed = y - topY;
-        if (signed < -belowTol || signed > aboveTol) continue;
+        if (signed < -safeBelowTol || signed > aboveTol) continue;
         if (!isPointInsideParkourObbXZ(x, z, p.obb, 0.34)) continue;
         const dist = Math.abs(signed);
         if (hasMaxAbove && signed >= -0.15 && dist < bestBelowDelta) {
@@ -2863,8 +3015,14 @@ export class FluidSimEngine {
     flight.flowSequenceLabel = seq.lastSequence;
   }
 
-  private applyTransferFlowChain(player: AircraftState | undefined, srcSpeed: number): void {
+  private applyTransferFlowChain(
+    fromMode: VehicleMode,
+    toMode: VehicleMode,
+    srcSpeed: number
+  ): void {
+    const player = this.getPlayer();
     if (!player) return;
+    if (fromMode === toMode && srcSpeed <= 1.0) return;
     const seq = this.getOrCreateSkillSequence(player.id);
     if (srcSpeed > 1.0) {
       recordExternalSequence(seq, 'KINETIC TRANSFER', 'PERFECT', 0.22, 0.22, 0.8, 2.4);
@@ -2962,7 +3120,7 @@ export class FluidSimEngine {
     const supportThinIce = this.applyThinIceSurfaceOverride(srcX, srcY, srcZ, surf);
     const supportDeck = supportThinIce
       ? null
-      : this.findSupportingParkourPieceAt(srcX, srcY, srcZ);
+      : this.findSupportingParkourPieceAt(srcX, srcY, srcZ, undefined, 2.0);
     if (supportDeck) {
       const deckTopY = this._supportDeckTopY;
       surf.kind = mapParkourMaterialToSurfaceKind(supportDeck.materialTag);
@@ -3113,7 +3271,7 @@ export class FluidSimEngine {
       this.setOnFootInput(input.initialInput);
     }
 
-    this.applyTransferFlowChain(player, srcSpeed);
+    this.applyTransferFlowChain(prevMode, 'on_foot', srcSpeed);
   }
 
   /**
@@ -3160,6 +3318,16 @@ export class FluidSimEngine {
       }
     }
 
+    const prevSpeeder =
+      prevMode === 'hoverboard'
+        ? this.hoverboard
+        : prevMode === 'windsurf'
+          ? this.windsurf
+          : null;
+    const carryCombo = prevSpeeder ? prevSpeeder.trickCombo : 0;
+    const carryTimer = prevSpeeder ? prevSpeeder.trickTimer : 0;
+    const carryLabel = prevSpeeder ? prevSpeeder.trickLabel : '';
+
     const srcSpeed = Math.hypot(srcVx, srcVy, srcVz);
     const retention = HOT_SWAP_MOMENTUM_RETENTION;
     this._parkedCraftPos.x = srcX;
@@ -3181,17 +3349,21 @@ export class FluidSimEngine {
       this.windsurf.vel.z = srcVz * retention;
     }
 
-    this.applyTransferFlowChain(player, srcSpeed);
-    if (player) {
-      const seq = this.skillSequences.get(player.id);
-      if (seq && seq.chainRank > 0) {
-        if (kind === 'hoverboard') {
-          this.hoverboard.trickCombo = Math.min(5, seq.chainRank);
-          this.hoverboard.trickTimer = Math.max(this.hoverboard.trickTimer, seq.chainTimer);
-        } else {
-          this.windsurf.trickCombo = Math.min(5, seq.chainRank);
-          this.windsurf.trickTimer = Math.max(this.windsurf.trickTimer, seq.chainTimer);
-        }
+    this.applyTransferFlowChain(prevMode, kind, srcSpeed);
+    const seq = player ? this.skillSequences.get(player.id) : undefined;
+    const minRank = seq && seq.chainRank > 0 ? Math.min(5, seq.chainRank) : 0;
+    const minTimer = seq && seq.chainRank > 0 ? seq.chainTimer : 0;
+    const mergedCombo = Math.min(5, Math.max(carryCombo, minRank));
+    const mergedTimer = Math.max(carryTimer, minTimer);
+    if (mergedCombo > 0 || mergedTimer > 0) {
+      if (kind === 'hoverboard') {
+        this.hoverboard.trickCombo = mergedCombo;
+        this.hoverboard.trickTimer = mergedTimer;
+        if (carryCombo > 0 && carryLabel) this.hoverboard.trickLabel = carryLabel;
+      } else {
+        this.windsurf.trickCombo = mergedCombo;
+        this.windsurf.trickTimer = mergedTimer;
+        if (carryCombo > 0 && carryLabel) this.windsurf.trickLabel = carryLabel;
       }
     }
   }
@@ -3300,7 +3472,7 @@ export class FluidSimEngine {
       player.aero.airspeed = Math.hypot(player.vel.x, player.vel.y, player.vel.z);
       player.aero.terrainProximityWarn = false;
       player.aero.glocActive = false;
-      this.applyTransferFlowChain(player, srcSpeed);
+      this.applyTransferFlowChain(prevMode, 'aircraft', srcSpeed);
     }
   }
 

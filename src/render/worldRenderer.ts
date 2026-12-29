@@ -517,9 +517,11 @@ export class WorldRenderer {
   private extFocusExplicitAgl: number | null = null;
   private extFocusExplicitOverWater: boolean | null = null;
 
+  private static readonly PERF_COMPOSER_RELEASE_FRAMES = 120;
   private isWebGL2 = false;
   private maxMsaaSamples = 0;
   private activeComposerSamples = 0;
+  private perfDwellFrames = 0;
   private lastAppliedQualityTier: QualityTier | null = null;
   private renderFrameIndex = 0;
   private lastRtSlot: 'none' | 'sunShadow' | 'mirrorRT' | 'planarReflRT' = 'none';
@@ -665,6 +667,8 @@ export class WorldRenderer {
   private readonly nearPropVisScratch: boolean[] = [];
   private readonly nearThermalVisScratch: boolean[] = [];
   private readonly cockpitShadowHiddenScratch: THREE.Object3D[] = [];
+  private readonly casterCheckStack: THREE.Object3D[] = [];
+  private readonly cockpitShadowWalkStack: THREE.Object3D[] = [];
   private activeCanopyUniforms: Record<string, THREE.IUniform> | null = null;
   private outerTerrainMeshes: THREE.Mesh[] = [];
   private passageSky?: ReturnType<typeof expeditionSky>;
@@ -1811,6 +1815,58 @@ export class WorldRenderer {
 
     this.composer = composer;
     this.bloomPass = bloomPass;
+  }
+
+  private releaseComposer(): void {
+    const bloom = this.bloomPass;
+    const composer = this.composer;
+    if (bloom) {
+      const highPassMat = (bloom as { materialHighPassFilter?: { dispose?: () => void } }).materialHighPassFilter;
+      if (highPassMat && typeof highPassMat.dispose === 'function') {
+        highPassMat.dispose();
+      }
+      if (typeof bloom.dispose === 'function') {
+        bloom.dispose();
+      }
+    }
+    if (composer) {
+      if (Array.isArray(composer.passes)) {
+        for (let i = 0; i < composer.passes.length; i++) {
+          const pass = composer.passes[i];
+          if (pass !== bloom && typeof (pass as { dispose?: unknown }).dispose === 'function') {
+            (pass as { dispose(): void }).dispose();
+          }
+        }
+      }
+      if (typeof composer.dispose === 'function') {
+        composer.dispose();
+      }
+    }
+    this.bloomPass = null;
+    this.composer = null;
+    this.activeComposerSamples = 0;
+    this.perfDwellFrames = 0;
+  }
+
+  private hasVisibleCaster(node: THREE.Object3D, layer1: THREE.Layers): boolean {
+    const stack = this.casterCheckStack ?? [];
+    stack.length = 0;
+    stack.push(node);
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (!cur.visible) continue;
+      if ((cur as THREE.Mesh).isMesh && cur.castShadow && cur.layers.test(layer1)) {
+        stack.length = 0;
+        return true;
+      }
+      const children = cur.children;
+      if (children) {
+        for (let i = 0; i < children.length; i++) {
+          stack.push(children[i]);
+        }
+      }
+    }
+    return false;
   }
 
   private applyClimateAtmosphere(climate: ClimateConfig, rebuildEnv = true, prepared?: THREE.WebGLRenderTarget): void {
@@ -3583,6 +3639,7 @@ export class WorldRenderer {
       this.shadowForceRefresh = true;
     }
     if (nextTier !== 'PERF') {
+      this.perfDwellFrames = 0;
       const effDpr = this.renderer.getPixelRatio();
       const compW = Math.max(1, Math.round(this.viewportWidth * effDpr));
       const compH = Math.max(1, Math.round(this.viewportHeight * effDpr));
@@ -3606,6 +3663,11 @@ export class WorldRenderer {
         this.composer.setSize(this.viewportWidth, this.viewportHeight);
         this.bloomPass?.setSize(compW, compH);
       }
+    } else if (
+      (this.perfDwellFrames ?? 0) >= WorldRenderer.PERF_COMPOSER_RELEASE_FRAMES &&
+      (this.composer || this.bloomPass)
+    ) {
+      this.releaseComposer();
     }
     if (this.bloomPass) {
       this.bloomPass.enabled = this.frameGovernor.bloomEnabled;
@@ -5817,6 +5879,17 @@ export class WorldRenderer {
     }
 
     const activeTier: QualityTier = this.frameGovernor?.qualityTier ?? 'ULTRA';
+    if (activeTier === 'PERF') {
+      if (this.composer || this.bloomPass) {
+        const nextPerfDwell = (this.perfDwellFrames ?? 0) + 1;
+        this.perfDwellFrames = nextPerfDwell;
+        if (nextPerfDwell >= WorldRenderer.PERF_COMPOSER_RELEASE_FRAMES) {
+          this.releaseComposer();
+        }
+      }
+    } else if ((this.perfDwellFrames ?? 0) !== 0) {
+      this.perfDwellFrames = 0;
+    }
     if (this.lastAppliedQualityTier !== activeTier) {
       this.applyQualityTierSettings(activeTier);
     }
@@ -7775,31 +7848,38 @@ export class WorldRenderer {
             }
           }
           if (this.cloudDeckHandle?.mesh) this.cloudDeckHandle.mesh.visible = false;
-        } else if (
-          this.activeCockpit?.root &&
-          typeof this.activeCockpit.root.traverse === 'function' &&
-          cockpitHidden
-        ) {
+        } else if (this.activeCockpit?.root && cockpitHidden) {
           const layer1 = this.cockpitShadowLayerCam.layers;
-          const hasVisibleCaster = (node: THREE.Object3D): boolean => {
-            if (!node.visible) return false;
-            if ((node as THREE.Mesh).isMesh && node.castShadow && node.layers.test(layer1)) {
-              return true;
+          const walkStack = this.cockpitShadowWalkStack ?? [];
+          walkStack.length = 0;
+          walkStack.push(this.activeCockpit.root);
+          while (walkStack.length > 0) {
+            const obj = walkStack.pop()!;
+            if (!obj.visible) continue;
+            const children = obj.children;
+            if ((obj as THREE.Mesh).isMesh && !obj.castShadow && obj.layers.test(layer1)) {
+              let keepsChildCaster = false;
+              if (children) {
+                for (let i = 0; i < children.length; i++) {
+                  if (this.hasVisibleCaster(children[i], layer1)) {
+                    keepsChildCaster = true;
+                    break;
+                  }
+                }
+              }
+              if (!keepsChildCaster) {
+                cockpitHidden.push(obj);
+                obj.visible = false;
+                continue;
+              }
             }
-            for (let i = 0; i < node.children.length; i++) {
-              if (hasVisibleCaster(node.children[i])) return true;
+            if (children) {
+              for (let i = 0; i < children.length; i++) {
+                walkStack.push(children[i]);
+              }
             }
-            return false;
-          };
-          this.activeCockpit.root.traverse((obj) => {
-            if (!(obj as THREE.Mesh).isMesh || !obj.visible || obj.castShadow) return;
-            if (!obj.layers.test(layer1)) return;
-            for (let i = 0; i < obj.children.length; i++) {
-              if (hasVisibleCaster(obj.children[i])) return;
-            }
-            cockpitHidden.push(obj);
-            obj.visible = false;
-          });
+          }
+          walkStack.length = 0;
         }
         this.renderer.shadowMap.needsUpdate = true;
         this.renderer.render(this.scene, this.cockpitShadowLayerCam);
@@ -8390,15 +8470,7 @@ export class WorldRenderer {
     this.shadowScratchRT.dispose();
     this.shadowDummyMat.dispose();
     disposeSharedPrimitiveCache();
-    this.bloomPass?.dispose();
-    if (this.composer) {
-      for (const pass of this.composer.passes) {
-        if (pass !== this.bloomPass && typeof (pass as { dispose?: unknown }).dispose === 'function') {
-          (pass as { dispose(): void }).dispose();
-        }
-      }
-      this.composer.dispose();
-    }
+    WorldRenderer.prototype.releaseComposer.call(this);
     this.renderer.dispose();
   }
 }
