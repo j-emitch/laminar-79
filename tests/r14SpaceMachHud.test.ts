@@ -258,7 +258,7 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
       expect(mat.blending).toBe(THREE.NormalBlending);
       expect(mat.fragmentShader).toContain('offAxis');
       expect(mat.fragmentShader).toContain('centerClear');
-      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.56)');
+      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.68)');
 
       // Check peak intensity at M 0.99..1.04 sits cleanly inside [0.55, 0.85] without whiteout glare
       const { craft } = createCalibrationSim();
@@ -300,7 +300,7 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
     }
   });
 
-  it('positions .hud-alert-stack at top 28% and .stage-hero at 26% while preserving .crew-flight .hud-radio', () => {
+  it('positions .hud-alert-stack at top 31% and .stage-hero at 31% while preserving .crew-flight .hud-radio', () => {
     const css = fs.readFileSync(path.join(REPO_ROOT, 'src/style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const parseTopPct = (block: string): number | null => {
       const m = block.match(/\btop\s*:\s*([0-9.]+)%/i);
@@ -309,17 +309,17 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
 
     const baseAlert = css.match(/\.hud-alert-stack\s*\{([^}]*)\}/);
     expect(baseAlert, 'base .hud-alert-stack rule must exist').not.toBeNull();
-    expect(parseTopPct(baseAlert![1])).toBe(28);
+    expect(parseTopPct(baseAlert![1])).toBe(31);
 
     const crewAlertMatches = [...css.matchAll(/\.crew-flight\s+\.hud-alert-stack\s*\{([^}]*)\}/g)];
     expect(crewAlertMatches.length).toBeGreaterThanOrEqual(2);
     for (const m of crewAlertMatches) {
-      expect(parseTopPct(m[1])).toBe(28);
+      expect(parseTopPct(m[1])).toBe(31);
     }
 
     const heroRule = css.match(/\.hud-directive-banner\.stage-hero\s*\{([^}]*)\}/);
     expect(heroRule, '.hud-directive-banner.stage-hero rule must exist').not.toBeNull();
-    expect(parseTopPct(heroRule![1])).toBe(26);
+    expect(parseTopPct(heroRule![1])).toBe(31);
 
     const crewRadioMatches = [...css.matchAll(/\.crew-flight\s+\.hud-radio\s*\{([^}]*)\}/g)];
     expect(crewRadioMatches.length).toBeGreaterThanOrEqual(2);

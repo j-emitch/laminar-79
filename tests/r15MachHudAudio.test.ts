@@ -269,8 +269,8 @@ describe('R15 Mach vapor collar, exterior audio bus routing, HUD contrast & Load
       const mat = coneMesh.material as THREE.ShaderMaterial;
       expect(mat.blending).toBe(THREE.NormalBlending);
       expect(mat.fragmentShader).toContain('pow(max(1.0 - ndotv, 1e-4), 0.95) * 0.52 + 0.48');
-      expect(mat.fragmentShader).toContain('uIntensity * (0.48 + 0.26 * lipCore)');
-      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.56)');
+      expect(mat.fragmentShader).toContain('uIntensity * (0.78 + 0.42 * lipCore)');
+      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.68)');
     } finally {
       aero.dispose();
     }
@@ -368,7 +368,7 @@ describe('R15 Mach vapor collar, exterior audio bus routing, HUD contrast & Load
 
     // Verify alertSafeY parity in hud.ts source
     const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/hud.ts'), 'utf8');
-    expect(hudSrc).toContain('heroActive ? Math.max(304, Math.round(h * 0.42)) : Math.max(236, Math.round(h * 0.33))');
+    expect(hudSrc).toContain('heroActive ? Math.max(336, Math.round(h * 0.47)) : Math.max(258, Math.round(h * 0.36))');
   });
 
   it('hoists LoadScope label/plot helpers out of draw() while keeping y=38 top strip and HULL/SEAT valid', () => {

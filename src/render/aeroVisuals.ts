@@ -351,9 +351,9 @@ const MACH_CONE_FRAG = /* glsl */ `
 
     // Seamless azimuthal supersonic vapor wisps & Mach diamond ripples
     float ang = vUv.x * 6.2831853;
-    float streakA = 0.72 + 0.28 * sin(ang * 10.0 + uFlowPhase * 4.0 + vUv.y * 9.0);
-    float streakB = 0.78 + 0.22 * cos(ang * 17.0 - uFlowPhase * 5.5 + vUv.y * 15.0);
-    float diamondWave = 0.74 + 0.26 * sin(vUv.y * (20.0 + uMach * 14.0) - uFlowPhase * 15.0 + sin(ang * 3.0) * 0.9);
+    float streakA = 0.84 + 0.16 * sin(ang * 10.0 + uFlowPhase * 4.0 + vUv.y * 9.0);
+    float streakB = 0.86 + 0.14 * cos(ang * 17.0 - uFlowPhase * 5.5 + vUv.y * 15.0);
+    float diamondWave = 0.86 + 0.14 * sin(vUv.y * (20.0 + uMach * 14.0) - uFlowPhase * 15.0 + sin(ang * 3.0) * 0.9);
     float wisps = streakA * streakB * diamondWave;
 
     // Raised grazing rim floor so sideways wing/pillar glances read clearly while central 24° windscreen stays clear
@@ -366,14 +366,15 @@ const MACH_CONE_FRAG = /* glsl */ `
     float offAxis = length(vViewPos.xy) / max(length(vViewPos), 1e-4);
     float centerClear = smoothstep(0.22, 0.36, offAxis);
 
-    float alpha = axial * wisps * rim * centerClear * uIntensity * (0.48 + 0.26 * lipCore);
+    float alpha = axial * wisps * rim * centerClear * uIntensity * (0.78 + 0.42 * lipCore);
     if (alpha < 0.005) discard;
 
-    // Crisp backlit cool-white condensation veil with subtle cyan shock-edge tint (NormalBlending)
-    vec3 baseCol = mix(vec3(0.88, 0.96, 1.0), uSunTint, 0.18);
-    vec3 shockCol = mix(baseCol, uShockTint, 0.28 + 0.20 * lipCore);
-    vec3 finalCol = min(shockCol * (0.96 + 0.14 * lipCore), vec3(1.0));
-    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.56));
+    // Backlit Prandtl-Glauert vapor contrast (shadowed slate-blue belly + luminous cyan-white shock lip)
+    vec3 shadowCore = mix(vec3(0.36, 0.54, 0.72), uSunTint * 0.55, 0.15);
+    vec3 shockLip = mix(vec3(0.94, 0.99, 1.0), uShockTint, 0.48 + 0.18 * lipCore);
+    float lipMix = smoothstep(0.06, 0.68, lipCore + (1.0 - ndotv) * 0.45);
+    vec3 finalCol = min(mix(shadowCore, shockLip, lipMix) * (0.98 + 0.12 * lipCore), vec3(1.0));
+    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.68));
   }
 `;
 
@@ -1083,7 +1084,8 @@ export class AeroVisualsSystem {
             0.84
           )
         : 0;
-    this.machIntensitySmooth += (targetMachCone - this.machIntensitySmooth) * Math.min(1, safeDt * 6.5);
+    const riseRate = targetMachCone > this.machIntensitySmooth ? 12.0 : 6.5;
+    this.machIntensitySmooth += (targetMachCone - this.machIntensitySmooth) * Math.min(1, safeDt * riseRate);
     const showMach = this.machIntensitySmooth > 0.015;
     this.machConeMesh.visible = showMach;
     if (showMach) {

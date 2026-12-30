@@ -4477,7 +4477,7 @@ export class FlightHud {
     const alertLeft = w * 0.24;
     const alertRight = w * 0.76;
     const alertSafeY =
-      (heroActive ? Math.max(304, Math.round(h * 0.42)) : Math.max(236, Math.round(h * 0.33))) +
+      (heroActive ? Math.max(336, Math.round(h * 0.47)) : Math.max(258, Math.round(h * 0.36))) +
       Math.max(0, m.topExtent - 14);
     if (alertActive && m.x + m.halfW * 0.6 > alertLeft && m.x - m.halfW * 0.6 < alertRight) {
       if (m.y < alertSafeY) {
