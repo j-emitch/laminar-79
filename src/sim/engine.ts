@@ -42,7 +42,7 @@ import {
 } from './propulsion';
 import { CRAFT_SPECS } from './craftSpecs';
 import { ClimateField, getClimatePreset } from './climate';
-import { stepCombatAndHonor } from './combat';
+import { stepCombatAndHonor, type CombatStepOutcome } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
 import { forceWork, kinetic } from './flightEnergy';
 import { createFlight, flightOf, isFlightWorld, type FlightState, type FlightWorld } from './flightMastery';
@@ -465,6 +465,12 @@ function mapParkourVerbToKind(verb: ParkourVerb, wallSideSign: number): ParkourV
   }
 }
 
+const EMPTY_COMBAT_OUTCOME: CombatStepOutcome = {
+  playerResonanceLocking: false,
+  playerHitConfirmed: false,
+  newHonorEvents: [],
+};
+
 export class FluidSimEngine {
   public readonly flowField = new FlowField();
   public readonly terrain = new RegionTerrain();
@@ -796,6 +802,12 @@ export class FluidSimEngine {
     dt: 0,
     simTime: 0,
   };
+  private readonly _contestantsScratch: AircraftState[] = [];
+  private readonly _discHitBridgeScratch: Array<{ ownerId: string; target: AircraftState; wasTargetStalled: boolean }> = [];
+  private readonly _scratchForceWorld: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchNonGravForce: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchVRel: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchTorqueBody: Vec3 = { x: 0, y: 0, z: 0 };
 
   constructor(seed = 1979) {
     this.rng = new SeededRNG(seed);
@@ -4443,7 +4455,15 @@ export class FluidSimEngine {
 
     const pilot = this.getPlayer();
     const formation = pilot?.flight?.chorus;
-    const wing = formation && this.aircraft.find(a => a.id === CHORUS);
+    let wing: AircraftState | undefined;
+    if (formation) {
+      for (let i = 0; i < this.aircraft.length; i++) {
+        if (this.aircraft[i].id === CHORUS) {
+          wing = this.aircraft[i];
+          break;
+        }
+      }
+    }
     const orbital = pilot && wing && orbitalContact(pilot, wing, dt);
     const strike = orbital ?? (pilot && wing && atmosphericContact(pilot, wing, dt));
     if (formation && orbital) {
@@ -4476,8 +4496,21 @@ export class FluidSimEngine {
         continue;
       }
 
-      craft.prevPos = vClone(craft.pos);
-      craft.prevQuat = qClone(craft.quat);
+      if (craft.prevPos && craft.prevPos !== craft.pos) {
+        craft.prevPos.x = craft.pos.x;
+        craft.prevPos.y = craft.pos.y;
+        craft.prevPos.z = craft.pos.z;
+      } else {
+        craft.prevPos = vClone(craft.pos);
+      }
+      if (craft.prevQuat && craft.prevQuat !== craft.quat) {
+        craft.prevQuat.x = craft.quat.x;
+        craft.prevQuat.y = craft.quat.y;
+        craft.prevQuat.z = craft.quat.z;
+        craft.prevQuat.w = craft.quat.w;
+      } else {
+        craft.prevQuat = qClone(craft.quat);
+      }
       craft.discCooldown = Math.max(0, craft.discCooldown - dt);
 
       const rawKeys = inputsByCraftId[craft.id] ?? createEmptyRawKeys();
@@ -4719,30 +4752,43 @@ export class FluidSimEngine {
         playerBlackedOut ? undefined : effectiveRawKeys.jets);
 
       // Decohered craft lose harmony authority and glide down smoothly out of the Current
-      let totalForceWorld = vClone(wrench.forceWorld);
+      const nonGravityForce = this._scratchNonGravForce;
+      nonGravityForce.x = wrench.forceWorld.x;
+      nonGravityForce.y = wrench.forceWorld.y;
+      nonGravityForce.z = wrench.forceWorld.z;
 
       // Alpine Wing Icing Parasitic Drag (+18% max drag penalty when wing ice accumulates)
       const preIcing = clamp(craft._icingFactor ?? 0, 0, 1);
       if (preIcing > 0.001) {
-        const preVRel = vSub(craft.vel, centerFlow.velocity);
+        const preVRel = this._scratchVRel;
+        preVRel.x = craft.vel.x - centerFlow.velocity.x;
+        preVRel.y = craft.vel.y - centerFlow.velocity.y;
+        preVRel.z = craft.vel.z - centerFlow.velocity.z;
         const preAirspeed = vLen(preVRel);
         if (preAirspeed > 2.0) {
           const iceDragMag = wrench.dragTotal * (0.18 * preIcing);
-          totalForceWorld = vAddScaled(totalForceWorld, preVRel, -iceDragMag / preAirspeed);
+          const iceScale = -iceDragMag / preAirspeed;
+          nonGravityForce.x += preVRel.x * iceScale;
+          nonGravityForce.y += preVRel.y * iceScale;
+          nonGravityForce.z += preVRel.z * iceScale;
         }
       }
 
-      const nonGravityForce = totalForceWorld;
-      totalForceWorld = vAddScaled(totalForceWorld, gSample.accel, craft.mass);
+      const totalForceWorld = this._scratchForceWorld;
+      totalForceWorld.x = nonGravityForce.x + gSample.accel.x * craft.mass;
+      totalForceWorld.y = nonGravityForce.y + gSample.accel.y * craft.mass;
+      totalForceWorld.z = nonGravityForce.z + gSample.accel.z * craft.mass;
 
-      let torqueBody = vClone(wrench.torqueBody);
+      const torqueBody = this._scratchTorqueBody;
       if (craft.decohered) {
         // Gentle spiral-out damping so decoherence looks graceful & honorable
-        torqueBody = vec3(
-          -craft.omega.x * 1600 - 450,
-          -craft.omega.y * 1600,
-          -craft.omega.z * 1200 + 800
-        );
+        torqueBody.x = -craft.omega.x * 1600 - 450;
+        torqueBody.y = -craft.omega.y * 1600;
+        torqueBody.z = -craft.omega.z * 1200 + 800;
+      } else {
+        torqueBody.x = wrench.torqueBody.x;
+        torqueBody.y = wrench.torqueBody.y;
+        torqueBody.z = wrench.torqueBody.z;
       }
 
       // Semi-implicit Euler 6DOF integration
@@ -5403,11 +5449,20 @@ export class FluidSimEngine {
 
       const recoveryAccel = wet && !beforeImpact && craft.controls.pitch > -0.08 && craft.omega.x > 0
         ? (craft.vel.y - velocityBefore.y) / dt : 0;
+      let forwardTerrainHazard = false;
+      if (!wet && this.terrain.config.maxRelief > 0 && craft.vel.y < -6) {
+        const checkLen = Math.min(5, forwardTerrainProfile.length);
+        for (let k = 0; k < checkLen; k++) {
+          if (forwardTerrainProfile[k] > 2) {
+            forwardTerrainHazard = true;
+            break;
+          }
+        }
+      }
       const terrainProximityWarn = wet
         ? seabedWarning(agl, craft.vel.y, forwardTerrainProfile, recoveryAccel)
         : agl < 7.8 || (agl < 10 && craft.vel.y <= -6) || (agl < 38 && craft.vel.y < -12) ||
-          (this.terrain.config.maxRelief > 0 && craft.vel.y < -6 &&
-            forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2));
+          forwardTerrainHazard;
 
       const activeWaveDragScale =
         craft.isPlayer && this.vehicleMode === 'aircraft' && expedition && !flight.chorus
@@ -5881,8 +5936,17 @@ export class FluidSimEngine {
     }
 
     // 3. Step fluid-integrated Harmonic Disc projectiles
-    const contestants = this.getPlayer()?.flight?.chorus
-      ? this.aircraft.filter(a => a.id !== CHORUS) : this.aircraft;
+    let contestants: AircraftState[];
+    if (this.getPlayer()?.flight?.chorus) {
+      this._contestantsScratch.length = 0;
+      for (let i = 0; i < this.aircraft.length; i++) {
+        const a = this.aircraft[i];
+        if (a.id !== CHORUS) this._contestantsScratch.push(a);
+      }
+      contestants = this._contestantsScratch;
+    } else {
+      contestants = this.aircraft;
+    }
     const discStep = stepHarmonicDiscs(
       this.projectiles,
       contestants,
@@ -5973,25 +6037,39 @@ export class FluidSimEngine {
       ? crew.answered && crew.wingmate.answerTick === this.tickCount - 1 &&
         crew.wingmate.world === player?.flight?.world
       : this.recentSalute;
-    const combatOutcome =
-      this.vehicleMode === 'aircraft'
-        ? stepCombatAndHonor(
-            contestants,
-            this.encounter,
-            dt,
-            this.simTime,
-            discStep.hits.map((h) => ({
-              ownerId: h.disc.ownerId,
-              target: h.target,
-              wasTargetStalled: h.wasTargetStalled,
-            })),
-            this.honorCooldowns,
-            salute
-          )
-        : { playerResonanceLocking: false, playerHitConfirmed: false, newHonorEvents: [] };
-    // Avoid a second +12 radio call while the Honor cooldown is active.
-    if (crew && this.vehicleMode === 'aircraft') {
-      this.recentSalute = combatOutcome.newHonorEvents.some(event => event.kind === 'wing_rock_salute');
+    let combatOutcome = EMPTY_COMBAT_OUTCOME;
+    if (this.vehicleMode === 'aircraft') {
+      this._discHitBridgeScratch.length = 0;
+      const hits = discStep.hits;
+      for (let i = 0; i < hits.length; i++) {
+        const h = hits[i];
+        this._discHitBridgeScratch.push({
+          ownerId: h.disc.ownerId,
+          target: h.target,
+          wasTargetStalled: h.wasTargetStalled,
+        });
+      }
+      combatOutcome = stepCombatAndHonor(
+        contestants,
+        this.encounter,
+        dt,
+        this.simTime,
+        this._discHitBridgeScratch,
+        this.honorCooldowns,
+        salute
+      );
+      // Avoid a second +12 radio call while the Honor cooldown is active.
+      if (crew) {
+        let saluted = false;
+        const evts = combatOutcome.newHonorEvents;
+        for (let i = 0; i < evts.length; i++) {
+          if (evts[i].kind === 'wing_rock_salute') {
+            saluted = true;
+            break;
+          }
+        }
+        this.recentSalute = saluted;
+      }
     }
     if (combatOutcome.playerHitConfirmed) {
       this.recentHitConfirm = true;
@@ -6005,13 +6083,27 @@ export class FluidSimEngine {
         this.survey?.step(this, player, this.recentTerrainScrape || this.recentWaterSplash || this.scrapingBed.has(player));
         this.passage.step(player, this.atmoProfile);
       } else if (this.encounter.encounterId === 'calibration') {
-        const allRings = this.encounter.calibrationRings.every((r) => r.passed);
-        if (allRings && this.encounter.calibrationRings.length > 0) {
+        const rings = this.encounter.calibrationRings;
+        let allRings = true;
+        for (let i = 0; i < rings.length; i++) {
+          if (!rings[i].passed) {
+            allRings = false;
+            break;
+          }
+        }
+        if (allRings && rings.length > 0) {
           this.encounter.phase = 'victory';
         }
       } else if (this.encounter.encounterId !== 'free_flight') {
         const enemies = this.getEnemies();
-        if (enemies.length > 0 && enemies.every((e) => e.decohered)) {
+        let allDecohered = true;
+        for (let i = 0; i < enemies.length; i++) {
+          if (!enemies[i].decohered) {
+            allDecohered = false;
+            break;
+          }
+        }
+        if (enemies.length > 0 && allDecohered) {
           this.encounter.phase = 'victory';
         }
       }
@@ -6021,10 +6113,17 @@ export class FluidSimEngine {
     let tutorialStep = -1;
     let tutorialFocus: TutorialFocus = null;
     if (this.encounter.encounterId === 'calibration' && this.encounter.phase === 'active') {
-      const idx = this.encounter.calibrationRings.findIndex((r) => !r.passed);
+      const rings = this.encounter.calibrationRings;
+      let idx = -1;
+      for (let i = 0; i < rings.length; i++) {
+        if (!rings[i].passed) {
+          idx = i;
+          break;
+        }
+      }
       if (idx >= 0) {
         tutorialStep = idx;
-        const kind = this.encounter.calibrationRings[idx].kind;
+        const kind = rings[idx].kind;
         if (kind === 'entry') tutorialFocus = this.simTime < 2.0 ? 'fpm' : 'trim';
         else if (kind === 'bank') tutorialFocus = 'roll';
         else if (kind === 'soar') tutorialFocus = 'soar';

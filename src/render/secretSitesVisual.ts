@@ -33,6 +33,13 @@ import { clamp } from '../sim/math';
 import { RegionTerrain } from '../sim/regionTerrain';
 import { getTerrainPreset, type TerrainBiomeId, type TerrainField } from '../sim/terrain';
 import {
+  CONTACT_AO_GLSL,
+  createContactAOUniforms,
+  updateContactOccluders,
+  type ContactAOUniforms,
+  type ContactOccludersInput,
+} from './ambientOcclusion';
+import {
   AERIAL_FOG_GLSL,
   DEFAULT_AERIAL_FOG_MAX_OPACITY,
   DEFAULT_AERIAL_FOG_ONSET_DIST,
@@ -148,6 +155,15 @@ const SECRET_ATMOSPHERE_DEFAULTS: Readonly<Record<FlightWorld, SecretSitesAtmosp
   },
 };
 
+export interface SecretSitesNearShadowUniforms {
+  uNearSunShadowMap: { value: THREE.Texture };
+  uNearSunShadowMatrix: { value: THREE.Matrix4 };
+  uHasNearSunShadow: { value: number };
+  uNearShadowRadius: { value: number };
+  uNearShadowCenter: { value: THREE.Vector3 };
+  uShadowTapCount: { value: number };
+}
+
 export interface SecretSiteBuildOptions {
   /** TerrainField (typically extended RegionTerrain) used to ground foundation skirts. */
   terrain?: TerrainField;
@@ -157,6 +173,10 @@ export interface SecretSiteBuildOptions {
   waterLevel?: number;
   /** Optional overrides for shared aerial fog uniforms. */
   atmosphere?: Partial<SecretSitesAtmosphere>;
+  /** Optional shared 4-slot contact-AO uniform bag from `worldRenderer.ts`. */
+  contactAOUniforms?: ContactAOUniforms;
+  /** Optional shared near-sun CSM shadow uniform bag (`±18m` cascade). */
+  nearShadowUniforms?: Partial<SecretSitesNearShadowUniforms>;
   /** Optional shared disposables list; disposal stays idempotent. */
   disposables?: Array<{ dispose(): void }>;
   /** Whether primary stone and metal silhouettes cast shadows (default true). */
@@ -195,8 +215,18 @@ export interface SecretSitesVisualHandle {
   readonly volumetricMaterial: THREE.ShaderMaterial;
   readonly sunGlintMaterial: THREE.ShaderMaterial | null;
   readonly tellInstancedMesh: THREE.InstancedMesh | null;
+  readonly contactAOUniforms: ContactAOUniforms;
   update(simTime: number, playerPos?: THREE.Vector3): void;
   setDiscoveredMask(discoveredIds: ReadonlySet<string>): void;
+  setContactOccluders(input: ContactOccludersInput): void;
+  setNearSunShadow(
+    shadowMap: THREE.Texture | null,
+    shadowMatrix: THREE.Matrix4,
+    enabled: boolean,
+    center?: { x: number; y: number; z: number } | null,
+    radiusM?: number
+  ): void;
+  setShadowTapCount(taps: number): void;
   getDrawableCount(): number;
   isDisposed(): boolean;
   dispose(): void;
@@ -1250,7 +1280,54 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
       }
     }
 
-    // Cold glacial quartz shards embedded >= 0.5m into the 140.20m crown pad (every bottom rim vertex <= y - 1.30)
+    // Faceted 6-sided terminated quartz/ice crystal shards embedded >= 0.5m into the 140.20m crown pad (every bottom rim vertex <= y - 1.30)
+    const makeHexCrystalPrism = (radius: number, height: number, phase: number): THREE.BufferGeometry => {
+      const sides = 6;
+      const shoulderY = height * 0.70;
+      const botY = -height * 0.5;
+      const tipY = height * 0.5;
+      const tipOffX = Math.cos(phase) * radius * 0.12;
+      const tipOffZ = Math.sin(phase) * radius * 0.12;
+      const pos: number[] = [];
+      const uvs: number[] = [];
+      const basePts: Array<[number, number]> = [];
+      const topPts: Array<[number, number]> = [];
+      for (let i = 0; i < sides; i++) {
+        const ang = (i / sides) * Math.PI * 2;
+        const facetVar = 0.90 + 0.14 * Math.sin(ang * 2.0 + phase);
+        basePts.push([Math.cos(ang) * radius * 0.96 * facetVar, Math.sin(ang) * radius * 0.96 * facetVar]);
+        topPts.push([Math.cos(ang) * radius * 1.06 * facetVar, Math.sin(ang) * radius * 1.06 * facetVar]);
+      }
+      const pushTri = (
+        ax: number, ay: number, az: number, au: number, av: number,
+        bx: number, by: number, bz: number, bu: number, bv: number,
+        cx: number, cy: number, cz: number, cu: number, cv: number
+      ) => {
+        pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        uvs.push(au, av, bu, bv, cu, cv);
+      };
+      for (let i = 0; i < sides; i++) {
+        const j = (i + 1) % sides;
+        const u0 = i / sides;
+        const u1 = (i + 1) / sides;
+        const b0 = basePts[i];
+        const b1 = basePts[j];
+        const t0 = topPts[i];
+        const t1 = topPts[j];
+        // Hexagonal prism body facet
+        pushTri(b0[0], botY, b0[1], u0, 0, t1[0], botY + shoulderY, t1[1], u1, 0.7, b1[0], botY, b1[1], u1, 0);
+        pushTri(b0[0], botY, b0[1], u0, 0, t0[0], botY + shoulderY, t0[1], u0, 0.7, t1[0], botY + shoulderY, t1[1], u1, 0.7);
+        // Faceted quartz pyramidal termination cap
+        pushTri(t0[0], botY + shoulderY, t0[1], u0, 0.7, tipOffX, tipY, tipOffZ, (u0 + u1) * 0.5, 1, t1[0], botY + shoulderY, t1[1], u1, 0.7);
+        // Base cap (buried inside crown pad, outward -Y winding)
+        pushTri(0, botY, 0, 0.5, 0.5, b0[0], botY, b0[1], u0, 0, b1[0], botY, b1[1], u1, 0);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.computeVertexNormals();
+      return geo;
+    };
     const shardOffsets: ReadonlyArray<readonly [number, number, number, number]> = [
       [-1.3, -8.8, 0.22, 6.8],
       [-2.1, 8.6, -0.24, 8.0],
@@ -1263,7 +1340,7 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
       addStaticPart(
         ctx,
         'crystal',
-        new THREE.ConeGeometry(1.15, sh, 5),
+        makeHexCrystalPrism(1.08, sh, i * 1.15),
         cx + ox,
         shardBaseY + sh * 0.5,
         z + oz,
@@ -1772,9 +1849,32 @@ export function buildSecretSitesVisual(
     uDustFactor: { value: atmoCfg?.dustFactor ?? atmoBase.dustFactor },
   };
 
+  const contactAOUniforms = options?.contactAOUniforms ?? createContactAOUniforms();
+  let ownDummyShadowTex: THREE.DataTexture | null = null;
+  const getLocalDummyShadowMap = (): THREE.Texture => {
+    if (!ownDummyShadowTex) {
+      const data = new Uint8Array([255, 255, 255, 255]);
+      ownDummyShadowTex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+      ownDummyShadowTex.needsUpdate = true;
+    }
+    return ownDummyShadowTex;
+  };
+  const nearCfg = options?.nearShadowUniforms;
+  const nearShadowUniforms: SecretSitesNearShadowUniforms = {
+    uNearSunShadowMap: nearCfg?.uNearSunShadowMap ?? { value: getLocalDummyShadowMap() },
+    uNearSunShadowMatrix: nearCfg?.uNearSunShadowMatrix ?? { value: new THREE.Matrix4() },
+    uHasNearSunShadow: nearCfg?.uHasNearSunShadow ?? { value: 0.0 },
+    uNearShadowRadius: nearCfg?.uNearShadowRadius ?? { value: 18.0 },
+    uNearShadowCenter: nearCfg?.uNearShadowCenter ?? { value: new THREE.Vector3() },
+    uShadowTapCount: nearCfg?.uShadowTapCount ?? { value: 9.0 },
+  };
+
   const applySecretSolidFogClipPatch = (mat: THREE.MeshStandardMaterial, matKind: 0 | 1 | 2 | 3): void => {
     mat.customProgramCacheKey = () => `${SECRET_SITES_SOLID_CACHE_KEY}-k${matKind}`;
     mat.onBeforeCompile = (shader) => {
+      const isSolid = matKind !== 3;
+      const useNearShadow = isSolid && shader.fragmentShader.includes('#include <lights_fragment_begin>');
+
       shader.uniforms.uIsPlanarPass = planarClipUniforms.uIsPlanarPass;
       shader.uniforms.uWaterClipY = planarClipUniforms.uWaterClipY;
       shader.uniforms.uSunDir = sharedAtmoUniforms.uSunDir;
@@ -1785,6 +1885,18 @@ export function buildSecretSitesVisual(
       shader.uniforms.uValleyBaseY = sharedAtmoUniforms.uValleyBaseY;
       shader.uniforms.uDustFactor = sharedAtmoUniforms.uDustFactor;
       shader.uniforms.uMatKind = { value: matKind };
+      if (isSolid) {
+        shader.uniforms.uContactOccluders = contactAOUniforms.uContactOccluders;
+        shader.uniforms.uContactFade = contactAOUniforms.uContactFade;
+      }
+      if (useNearShadow) {
+        shader.uniforms.uNearSunShadowMap = nearShadowUniforms.uNearSunShadowMap;
+        shader.uniforms.uNearSunShadowMatrix = nearShadowUniforms.uNearSunShadowMatrix;
+        shader.uniforms.uHasNearSunShadow = nearShadowUniforms.uHasNearSunShadow;
+        shader.uniforms.uNearShadowRadius = nearShadowUniforms.uNearShadowRadius;
+        shader.uniforms.uNearShadowCenter = nearShadowUniforms.uNearShadowCenter;
+        shader.uniforms.uShadowTapCount = nearShadowUniforms.uShadowTapCount;
+      }
 
       const vertPars = /* glsl */ `
 varying vec3 vSecWorldPos;
@@ -1798,6 +1910,64 @@ mat4 secWorldMat = modelMatrix;
 vSecWorldPos = (secWorldMat * vec4(transformed, 1.0)).xyz;
 vSecWorldNorm = normalize(mat3(secWorldMat) * objectNormal);
 `;
+      const nearShadowPars = useNearShadow
+        ? /* glsl */ `
+uniform sampler2D uNearSunShadowMap;
+uniform mat4 uNearSunShadowMatrix;
+uniform float uHasNearSunShadow;
+uniform float uNearShadowRadius;
+uniform vec3 uNearShadowCenter;
+uniform float uShadowTapCount;
+
+const vec4 SEC_SHADOW_UNPACK = vec4(
+  255.0 / 256.0,
+  255.0 / 65536.0,
+  255.0 / 16777216.0,
+  1.0 / 16777216.0
+);
+
+float secEvalNearSunShadow(vec3 worldPos, vec3 worldNormal) {
+  if (uHasNearSunShadow < 0.5) return 1.0;
+  float rad = max(uNearShadowRadius, 4.0);
+  float distXZ = length(worldPos.xz - uNearShadowCenter.xz);
+  if (distXZ >= rad) return 1.0;
+  vec3 sunRaw = -vec3(uNearSunShadowMatrix[0].z, uNearSunShadowMatrix[1].z, uNearSunShadowMatrix[2].z);
+  float sunLen = length(sunRaw);
+  vec3 sunDir = sunLen > 1e-6 ? (sunRaw / sunLen) : vec3(0.0, 1.0, 0.0);
+  vec3 wn = normalize(worldNormal + vec3(0.0, 1e-6, 0.0));
+  float ndl = clamp(dot(wn, sunDir), 0.0, 1.0);
+  float ndlFade = smoothstep(0.06, 0.24, ndl);
+  if (ndlFade <= 0.001) return 1.0;
+  float safeNdl = clamp(ndl, 0.06, 0.9995);
+  float slopeTan = clamp(sqrt(max(0.0, 1.0 - safeNdl * safeNdl)) / safeNdl, 0.0, 5.0);
+  float edgeFade = 1.0 - smoothstep(rad * 0.78, rad, distXZ);
+  vec3 offsetPos = worldPos + wn * (0.045 + 0.035 * min(slopeTan, 3.0)) + sunDir * 0.03;
+  vec4 sc = uNearSunShadowMatrix * vec4(offsetPos, 1.0);
+  vec3 proj = sc.xyz / max(sc.w, 0.0001);
+  vec2 ndc = proj.xy * 2.0 - 1.0;
+  float maxEdge = max(max(abs(ndc.x), abs(ndc.y)), abs(proj.z * 2.0 - 1.0));
+  if (maxEdge >= 0.99) return 1.0;
+  float boxFade = 1.0 - smoothstep(0.84, 0.99, maxEdge);
+  float bias = 0.00035 + 0.00030 * slopeTan;
+  float currentDepth = proj.z - bias;
+  float spread = 1.45 / 1024.0;
+  float rotAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float tapF = clamp(floor(uShadowTapCount + 0.5), 1.0, 9.0);
+  int tapCount = int(tapF);
+  float litSum = 0.0;
+  for (int i = 0; i < 9; i++) {
+    if (i >= tapCount) break;
+    float fi = float(i);
+    float r = sqrt((fi + 0.5) / tapF);
+    float theta = fi * 2.39996323 + rotAng;
+    vec2 offset = vec2(cos(theta), sin(theta)) * (r * spread);
+    float d = dot(texture2D(uNearSunShadowMap, proj.xy + offset), SEC_SHADOW_UNPACK);
+    litSum += step(currentDepth, d);
+  }
+  return mix(1.0, litSum / tapF, ndlFade * edgeFade * boxFade);
+}
+`
+        : '';
       const fragPars = /* glsl */ `
 uniform float uIsPlanarPass;
 uniform float uWaterClipY;
@@ -1812,6 +1982,8 @@ uniform float uDustFactor;
 varying vec3 vSecWorldPos;
 varying vec3 vSecWorldNorm;
 
+${isSolid ? CONTACT_AO_GLSL : ''}
+${nearShadowPars}
 ${AERIAL_FOG_GLSL}
 
 float secHash21(vec2 p) {
@@ -1900,7 +2072,12 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
   );
 }
 `;
-      const colorFragPatch = /* glsl */ `#include <color_fragment>
+      const colorFragPatch = isSolid
+        ? /* glsl */ `#include <color_fragment>
+diffuseColor.rgb = secModulateColor(diffuseColor.rgb, vSecWorldPos, vSecWorldNorm);
+diffuseColor.rgb *= mix(0.42, 1.0, aoEvalContactOccluders(vSecWorldPos, normalize(vSecWorldNorm + vec3(0.0, 1e-5, 0.0))));
+`
+        : /* glsl */ `#include <color_fragment>
 diffuseColor.rgb = secModulateColor(diffuseColor.rgb, vSecWorldPos, vSecWorldNorm);
 `;
       const roughFragPatch = /* glsl */ `#include <roughnessmap_fragment>
@@ -1922,6 +2099,12 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
           `outgoingLight = secApplyAerialFog(outgoingLight, vSecWorldPos);\n#include <opaque_fragment>`
         )
         .replace('#include <fog_fragment>', '/* aerial fog applied pre-tonemap */');
+      if (useNearShadow) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <lights_fragment_begin>',
+          `#include <lights_fragment_begin>\nfloat secNearVis = secEvalNearSunShadow(vSecWorldPos, vSecWorldNorm);\nreflectedLight.directDiffuse *= mix(0.24, 1.0, secNearVis);\nreflectedLight.directSpecular *= secNearVis;`
+        );
+      }
     };
     mat.needsUpdate = true;
   };
@@ -2295,6 +2478,7 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
     volumetricMaterial,
     sunGlintMaterial,
     tellInstancedMesh,
+    contactAOUniforms,
     update(simTime: number, playerPos?: THREE.Vector3): void {
       if (disposed) return;
       const safeTime = Number.isFinite(simTime) ? simTime : 0;
@@ -2324,6 +2508,34 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
         cur.set(f0, f1);
       }
     },
+    setContactOccluders(input: ContactOccludersInput): void {
+      if (disposed) return;
+      updateContactOccluders(contactAOUniforms, input);
+    },
+    setNearSunShadow(
+      shadowMap: THREE.Texture | null,
+      shadowMatrix: THREE.Matrix4,
+      enabled: boolean,
+      center?: { x: number; y: number; z: number } | null,
+      radiusM?: number
+    ): void {
+      if (disposed) return;
+      nearShadowUniforms.uNearSunShadowMap.value = shadowMap ?? getLocalDummyShadowMap();
+      nearShadowUniforms.uNearSunShadowMatrix.value.copy(shadowMatrix);
+      nearShadowUniforms.uHasNearSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
+      if (center && Number.isFinite(center.x) && Number.isFinite(center.y) && Number.isFinite(center.z)) {
+        nearShadowUniforms.uNearShadowCenter.value.set(center.x, center.y, center.z);
+      }
+      if (typeof radiusM === 'number' && Number.isFinite(radiusM) && radiusM > 0) {
+        nearShadowUniforms.uNearShadowRadius.value = radiusM;
+      }
+    },
+    setShadowTapCount(taps: number): void {
+      if (disposed) return;
+      if (typeof taps === 'number' && Number.isFinite(taps)) {
+        nearShadowUniforms.uShadowTapCount.value = clamp(Math.round(taps), 1, 9);
+      }
+    },
     getDrawableCount(): number {
       return drawableCount;
     },
@@ -2346,6 +2558,10 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
         mat.dispose();
       }
       finalMats.clear();
+      if (ownDummyShadowTex) {
+        ownDummyShadowTex.dispose();
+        ownDummyShadowTex = null;
+      }
     },
   };
 

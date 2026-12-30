@@ -132,7 +132,7 @@ describe('r14 crafts geometry & weathering fixes', () => {
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain('cwNoseGradient = 1.0 - smoothstep(-3.2, 1.2, cwP.z)');
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain('cwNoseTip = 1.0 - smoothstep(-5.8, -2.5, cwP.z)');
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain(
-      'cwFlatVerticalDamp = 1.0 - 0.84 * smoothstep(0.86, 0.99, -cwN.z) * smoothstep(-3.0, -1.2, cwP.z)'
+      'cwFlatVerticalDamp = 1.0 - 0.84 * smoothstep(0.86, 0.99, -cwN.z) * smoothstep(-4.4, -3.2, cwP.z)'
     );
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain('cwForward * cwFlatVerticalDamp');
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain(

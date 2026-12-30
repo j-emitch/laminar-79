@@ -311,6 +311,7 @@ const MACH_CONE_VERT = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vNormalView;
   varying vec3 vViewPos;
+  varying vec3 vLocalPos;
   uniform float uFlowPhase;
   uniform float uIntensity;
 
@@ -321,6 +322,7 @@ const MACH_CONE_VERT = /* glsl */ `
     vec2 radDir = pos.xy / rLen;
     float flutter = sin(uv.x * 25.1327412 + uFlowPhase * 16.0 + uv.y * 9.0) * 0.022 * uIntensity;
     pos.xy += radDir * flutter;
+    vLocalPos = pos;
     vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
     vViewPos = -mvPos.xyz;
     vec3 nRaw = normalMatrix * normal;
@@ -334,27 +336,57 @@ const MACH_CONE_FRAG = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vNormalView;
   varying vec3 vViewPos;
+  varying vec3 vLocalPos;
   uniform float uFlowPhase;
   uniform float uIntensity;
   uniform float uMach;
   uniform vec3 uShockTint;
   uniform vec3 uSunTint;
 
+  float machHash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.5);
+    return fract(p.x * p.y);
+  }
+
+  float machNoise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = machHash21(i);
+    float b = machHash21(i + vec2(1.0, 0.0));
+    float c = machHash21(i + vec2(0.0, 1.0));
+    float d = machHash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  float machTurb(float ang, float vAxial, float phase) {
+    // Sample on periodic polar coordinates so u=0/1 joins seamlessly around both collars.
+    vec2 ring = vec2(cos(ang), sin(ang));
+    float n1 = machNoise2(ring * 3.2 + vec2(vAxial * 2.4 - phase * 1.9, phase * 0.45));
+    float n2 = machNoise2(ring * 6.8 + vec2(vAxial * 5.6 - phase * 3.6, -phase * 0.8 + 4.1));
+    float n3 = machNoise2(ring * 13.5 + vec2(vAxial * 11.2 - phase * 6.2, phase * 1.2 + 9.3));
+    return n1 * 0.50 + n2 * 0.32 + n3 * 0.18;
+  }
+
   void main() {
     if (uIntensity < 0.01) discard;
 
-    // Crisp forward condensation lip tapering smoothly aft across canopy pillars & wing roots
-    float lipSharp = smoothstep(0.0, 0.09, vUv.y);
-    float tailFade = 1.0 - smoothstep(0.32, 1.0, vUv.y);
+    // Crisp forward condensation lip tapering smoothly aft into turbulent wisps
+    float lipSharp = smoothstep(0.0, 0.075, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.28, 0.98, vUv.y);
     float axial = lipSharp * tailFade;
-    float lipCore = smoothstep(0.04, 0.14, vUv.y) * (1.0 - smoothstep(0.18, 0.50, vUv.y));
+    float lipCore = smoothstep(0.025, 0.10, vUv.y) * (1.0 - smoothstep(0.14, 0.44, vUv.y));
+    float lipRimEdge = smoothstep(0.015, 0.06, vUv.y) * (1.0 - smoothstep(0.06, 0.17, vUv.y));
 
-    // Seamless azimuthal supersonic vapor wisps & Mach diamond ripples
+    // Seamless multi-octave azimuthal + axial turbulent supersonic vapor streaks & Mach diamond ripples
     float ang = vUv.x * 6.2831853;
-    float streakA = 0.84 + 0.16 * sin(ang * 10.0 + uFlowPhase * 4.0 + vUv.y * 9.0);
-    float streakB = 0.86 + 0.14 * cos(ang * 17.0 - uFlowPhase * 5.5 + vUv.y * 15.0);
-    float diamondWave = 0.86 + 0.14 * sin(vUv.y * (20.0 + uMach * 14.0) - uFlowPhase * 15.0 + sin(ang * 3.0) * 0.9);
-    float wisps = streakA * streakB * diamondWave;
+    float turb = machTurb(ang, vUv.y, uFlowPhase);
+    float streakHi = 0.62 + 0.38 * sin(ang * 13.0 + turb * 3.8 + uFlowPhase * 4.2 + vUv.y * 10.0);
+    float streakMid = 0.66 + 0.34 * cos(ang * 23.0 - turb * 4.5 - uFlowPhase * 5.8 + vUv.y * 18.0);
+    float diamondWave = 0.80 + 0.20 * sin(vUv.y * (22.0 + uMach * 14.0) - uFlowPhase * 15.0 + sin(ang * 3.0) * 0.85);
+    float wispyBreakup = smoothstep(0.16, 0.86, turb * 0.85 + lipCore * 0.45);
+    float wisps = mix(0.42, 1.08, wispyBreakup) * streakHi * streakMid * diamondWave;
 
     // Raised grazing rim floor so sideways wing/pillar glances read clearly while central 24° windscreen stays clear
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
@@ -362,19 +394,21 @@ const MACH_CONE_FRAG = /* glsl */ `
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
     float rim = pow(max(1.0 - ndotv, 1e-4), 0.95) * 0.52 + 0.48;
 
-    // Strict central 24° full-cone clear sightline guard (sin 12° ≈ 0.2079 < 0.22)
-    float offAxis = length(vViewPos.xy) / max(length(vViewPos), 1e-4);
+    // Strict central 24° full-cone clear sightline guard in aircraft-local space (sin 12° ≈ 0.2079 < 0.22)
+    // anchored to cockpit eye (0, 0.06, 0.08) along aircraft -Z so head glances never shift the cutout.
+    vec3 localFromEye = vLocalPos - vec3(0.0, 0.06, 0.08);
+    float offAxis = length(localFromEye.xy) / max(length(localFromEye), 1e-4);
     float centerClear = smoothstep(0.22, 0.36, offAxis);
 
     float alpha = axial * wisps * rim * centerClear * uIntensity * (0.78 + 0.42 * lipCore);
     if (alpha < 0.005) discard;
 
-    // Backlit Prandtl-Glauert vapor contrast (shadowed slate-blue belly + luminous cyan-white shock lip)
-    vec3 shadowCore = mix(vec3(0.36, 0.54, 0.72), uSunTint * 0.55, 0.15);
-    vec3 shockLip = mix(vec3(0.94, 0.99, 1.0), uShockTint, 0.48 + 0.18 * lipCore);
-    float lipMix = smoothstep(0.06, 0.68, lipCore + (1.0 - ndotv) * 0.45);
-    vec3 finalCol = min(mix(shadowCore, shockLip, lipMix) * (0.98 + 0.12 * lipCore), vec3(1.0));
-    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.68));
+    // Crisp bright-edged white-cyan Prandtl-Glauert vapor (minimal cool mist body + luminous shock-lip rim)
+    vec3 shadowCore = mix(vec3(0.68, 0.83, 0.93), uSunTint * 0.78, 0.22);
+    vec3 shockLip = mix(vec3(0.96, 0.995, 1.0), uShockTint, 0.32 + 0.14 * lipCore);
+    float lipMix = smoothstep(0.05, 0.62, lipCore * 0.85 + lipRimEdge * 0.55 + (1.0 - ndotv) * 0.38 + (wispyBreakup - 0.5) * 0.35);
+    vec3 finalCol = min(mix(shadowCore, shockLip, lipMix) * (0.98 + 0.10 * lipCore + 0.08 * lipRimEdge), vec3(1.0));
+    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.66));
   }
 `;
 

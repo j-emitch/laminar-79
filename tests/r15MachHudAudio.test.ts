@@ -270,7 +270,7 @@ describe('R15 Mach vapor collar, exterior audio bus routing, HUD contrast & Load
       expect(mat.blending).toBe(THREE.NormalBlending);
       expect(mat.fragmentShader).toContain('pow(max(1.0 - ndotv, 1e-4), 0.95) * 0.52 + 0.48');
       expect(mat.fragmentShader).toContain('uIntensity * (0.78 + 0.42 * lipCore)');
-      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.68)');
+      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.66)');
     } finally {
       aero.dispose();
     }
@@ -353,7 +353,7 @@ describe('R15 Mach vapor collar, exterior audio bus routing, HUD contrast & Load
 
     hud.update(sim, renderer, { ...signals, tempC: 3 }, dossier, FAKE_JEV, FIXED_DT);
     const orbitalPill = elements.get('#hud-orbital-pill')!;
-    expect(orbitalPill.style.color).toBe('#ff859d');
+    expect(orbitalPill.style.color).toBe('#ffb0c2');
     expect(String(orbitalPill.style.textShadow)).toContain('rgba(0, 0, 0, 0.96)');
 
     // Seed interact prompt text, hide via updateOnFootHud(null) twice (second time when already hidden)
@@ -368,7 +368,8 @@ describe('R15 Mach vapor collar, exterior audio bus routing, HUD contrast & Load
 
     // Verify alertSafeY parity in hud.ts source
     const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/hud.ts'), 'utf8');
-    expect(hudSrc).toContain('heroActive ? Math.max(336, Math.round(h * 0.47)) : Math.max(258, Math.round(h * 0.36))');
+    expect(hudSrc).toContain('Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))');
+    expect(hudSrc).toContain('Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))');
   });
 
   it('hoists LoadScope label/plot helpers out of draw() while keeping y=38 top strip and HULL/SEAT valid', () => {

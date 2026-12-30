@@ -1190,9 +1190,9 @@ function finalizeOutput(
     out.activeVineTheta = state.vineTheta;
     out.activeVineDirX = state.vineDirX;
     out.activeVineDirZ = state.vineDirZ;
-    // Place wrist targets laterally offset (±0.064m) and perpendicular frontBias=0.036m off live rope axis
-    // so palm grip pad (-0.044m) seats ~4mm on the front face and curled fingers wrap 0.023..0.042m around back
-    // across the full pendulum arc θ ∈ [-0.85, +0.85].
+    // Place wrist targets at 0.14m vertical stack (-0.075m / +0.065m), frontBias=0.066m, lateral=±0.012m
+    // so the circumferential palm grip pad (-0.044m, -0.015m) seats on the r=0.025m rope surface and curled fingers
+    // wrap around the front across the full pendulum arc θ ∈ [-0.85, +0.85].
     const L = Math.max(1.5, state.vineLength);
     const sinT = Math.sin(state.vineTheta);
     const cosT = Math.cos(state.vineTheta);
@@ -1211,10 +1211,14 @@ function finalizeOutput(
     const ux = invD > 0 ? dx * invD : 0;
     const uy = invD > 0 ? dy * invD : 1;
     const uz = invD > 0 ? dz * invD : 0;
-    const gripBackStack = 0.06;
-    const gripFwdStack = 0.04;
-    const frontBias = 0.018;
-    const gripLateral = 0.016;
+    const pullRaw = Math.max(0, Math.min(1, -sinT / 0.25));
+    const pullT = pullRaw * pullRaw * (3 - 2 * pullRaw);
+    const gripBackStack = 0.075 + (0.07 - 0.075) * pullT;
+    const gripFwdStack = 0.058 + (0.042 - 0.058) * pullT;
+    const cArc = Math.cos(pullT * Math.PI * 0.5);
+    const sArc = Math.sin(pullT * Math.PI * 0.5);
+    const frontBias = 0.018 + (0.065 - 0.018) * cArc;
+    const gripLateral = 0.003 + (0.016 - 0.003) * sArc;
     const nPerpX = -cosT * state.vineDirX;
     const nPerpY = -sinT;
     const nPerpZ = -cosT * state.vineDirZ;

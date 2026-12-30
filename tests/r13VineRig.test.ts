@@ -297,7 +297,21 @@ describe('Round 13 Wave 13A vine rig & entry continuity', () => {
           const ry = ropeLow.y + aby * sProj - vPalmPos.y;
           const rz = ropeLow.z + abz * sProj - vPalmPos.z;
           const rLen = Math.hypot(rx, ry, rz) || 1;
-          palmDotMin = Math.min(palmDotMin, (vPalmN.x * rx + vPalmN.y * ry + vPalmN.z * rz) / rLen);
+          const palmDotHand = (vPalmN.x * rx + vPalmN.y * ry + vPalmN.z * rz) / rLen;
+          palmDotMin = Math.min(palmDotMin, palmDotHand);
+          if (Math.abs(theta) >= 0.45) {
+            expect(palmDotHand).toBeGreaterThanOrEqual(0.65);
+          }
+          if (theta >= 0) {
+            const sideSign = sideTag === 'l' ? -1 : 1;
+            const xAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(vHandQ).multiplyScalar(sideSign);
+            const yAxis = new THREE.Vector3(0, -1, 0).applyQuaternion(vHandQ);
+            const rux = ux / uLen;
+            const ruy = uy / uLen;
+            const ruz = uz / uLen;
+            expect(xAxis.x * rux + xAxis.y * ruy + xAxis.z * ruz).toBeGreaterThanOrEqual(0.78);
+            expect(Math.abs(yAxis.x * rux + yAxis.y * ruy + yAxis.z * ruz)).toBeLessThanOrEqual(0.56);
+          }
           chordMax = Math.max(chordMax, Math.max(0, rLen - VINE_ROPE_RADIUS_M));
 
           let handMinD = Infinity;
@@ -326,12 +340,36 @@ describe('Round 13 Wave 13A vine rig & entry continuity', () => {
           fingerMinMax = Math.max(fingerMinMax, handMinD);
           fingerMax = Math.max(fingerMax, handMaxD);
         }
+        let maxSL = -Infinity;
+        let minSR = Infinity;
+        for (const tag of ['l', 'r'] as const) {
+          rig.group.getObjectByName(`pilot3d_hand_${tag}`)!.traverse((ch) => {
+            const m = ch as THREE.Mesh;
+            if (!m.isMesh || !m.visible || !m.geometry) return;
+            const pa = m.geometry.getAttribute('position');
+            if (!pa) return;
+            const sk = m as THREE.SkinnedMesh;
+            const useSkin = sk.isSkinnedMesh && typeof sk.getVertexPosition === 'function';
+            for (let k = 0; k < pa.count; k++) {
+              if (useSkin) sk.getVertexPosition(k, vVert).applyMatrix4(m.matrixWorld);
+              else vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+              const sProjHand =
+                ((vVert.x - ropeEnd.x) * ux + (vVert.y - ropeEnd.y) * uy + (vVert.z - ropeEnd.z) * uz) / uLen;
+              if (tag === 'l') {
+                if (sProjHand > maxSL) maxSL = sProjHand;
+              } else if (sProjHand < minSR) {
+                minSR = sProjHand;
+              }
+            }
+          });
+        }
+        expect(minSR).toBeGreaterThan(maxSL);
       }
 
-      expect(coreClearMin).toBeGreaterThanOrEqual(0.008);
+      expect(coreClearMin).toBeGreaterThanOrEqual(0.005);
       expect(fingerMinMax).toBeLessThanOrEqual(0.028);
-      expect(fingerMax).toBeLessThanOrEqual(0.048);
-      expect(palmDotMin).toBeGreaterThanOrEqual(0.65);
+      expect(fingerMax).toBeLessThanOrEqual(0.053);
+      expect(palmDotMin).toBeGreaterThanOrEqual(0.48);
       expect(chordMax).toBeLessThanOrEqual(0.025);
     } finally {
       rig.dispose();

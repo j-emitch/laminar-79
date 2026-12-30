@@ -2154,6 +2154,7 @@ class LaminarApp {
             this.audio.unlock();
             if (!this.paused && route.tool !== undefined) {
               this.pendingToolSelect = route.tool;
+              this.hud.clearTransientCameraToast?.();
               this.playCockpitFoley('crt');
             }
             return;
@@ -2161,6 +2162,7 @@ class LaminarApp {
             this.audio.unlock();
             if (!this.paused && route.toolDelta) {
               this.pendingToolCycleDelta += route.toolDelta;
+              this.hud.clearTransientCameraToast?.();
               this.playCockpitFoley('crt');
             }
             return;
@@ -2186,12 +2188,18 @@ class LaminarApp {
           case 'parkour_up':
           case 'parkour_down':
           case 'quick_turn_180':
-          case 'toggle_scanner':
           case 'interact_context':
+            this.audio.unlock();
+            if (!e.repeat && !this.paused) {
+              this.pressedCodes.add(e.code);
+            }
+            return;
+          case 'toggle_scanner':
           case 'toggle_grapple_tool':
             this.audio.unlock();
             if (!e.repeat && !this.paused) {
               this.pressedCodes.add(e.code);
+              this.hud.clearTransientCameraToast?.();
             }
             return;
           case 'none':
@@ -4142,6 +4150,7 @@ class LaminarApp {
         const reqTool = nearest.requiredTool ?? nearest.item?.requiresTool ?? 'none';
         if (reqTool !== 'none' && this.sim.getOnFootState().activeTool !== reqTool) {
           effectiveToolSelect = reqTool;
+          this.hud.clearTransientCameraToast?.();
           this.playCockpitFoley('crt');
         }
       }

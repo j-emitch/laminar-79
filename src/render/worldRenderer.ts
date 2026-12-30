@@ -164,6 +164,67 @@ import type {
   QualityTier,
 } from '../sim/vehicleMode';
 
+interface ShadowAndOccluderTarget {
+  setNearSunShadow?: (
+    shadowMap: THREE.Texture | null,
+    shadowMatrix: THREE.Matrix4,
+    enabled: boolean,
+    center?: { x: number; y: number; z: number } | null,
+    radiusM?: number
+  ) => void;
+  setContactOccluders?: (occluders: ContactOccludersInput) => void;
+  setShadowTapCount?: (count: number) => void;
+}
+
+const HORIZON_SUN_VIS_DISTANCES = [25, 65, 125, 210, 330, 480, 670, 900] as const;
+
+/**
+ * Zero-GC 8-step terrain horizon sun visibility probe along `sunDir`.
+ * Returns 1.0 when unobstructed and smoothly approaches 0.0 inside deep caldera/canyon shadow.
+ */
+export function sampleTerrainHorizonSunVis(
+  terrain: { heightAt(x: number, z: number): number },
+  x: number,
+  y: number,
+  z: number,
+  sunDir: { x: number; y: number; z: number }
+): number {
+  const len = Math.hypot(sunDir.x, sunDir.y, sunDir.z);
+  if (len < 1e-6 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return 1.0;
+  }
+  const sdx = sunDir.x / len;
+  const sdy = sunDir.y / len;
+  const sdz = sunDir.z / len;
+  if (sdy <= 0.001) {
+    return 0.0;
+  }
+  const horiz = Math.hypot(sdx, sdz);
+  if (horiz < 1e-5) {
+    return 1.0;
+  }
+  const shx = sdx / horiz;
+  const shz = sdz / horiz;
+  const sunSlope = sdy / horiz;
+
+  let maxOcc = 0;
+  for (let i = 0; i < HORIZON_SUN_VIS_DISTANCES.length; i++) {
+    const d = HORIZON_SUN_VIS_DISTANCES[i];
+    const occH = terrain.heightAt(x + shx * d, z + shz * d);
+    const rayY = y + sunSlope * d;
+    const excess = occH - rayY;
+    if (excess > 0) {
+      // Smoothstep-filtered across grazing ridge angle (~0..0.09 slope excess)
+      const penumbra = smoothstep(0.0, 0.09, excess / d);
+      if (penumbra > maxOcc) {
+        maxOcc = penumbra;
+        if (maxOcc >= 0.999) break;
+      }
+    }
+  }
+  return clamp(1.0 - maxOcc, 0, 1);
+}
+
 export interface CraftWeatheringTarget {
   readonly group?: THREE.Object3D;
   setWeathering?(
@@ -533,6 +594,8 @@ export class WorldRenderer {
   private renderFrameIndex = 0;
   private lastRtSlot: 'none' | 'sunShadow' | 'mirrorRT' | 'planarReflRT' = 'none';
   private sunLightBaseIntensity = 1.66;
+  private exteriorSunVis = 1.0;
+  private exteriorSunVisInitialized = false;
 
   private readonly planarReflection = new PlanarReflectionController();
   private planarPrevWeatherVis = false;
@@ -2016,6 +2079,8 @@ export class WorldRenderer {
                 ? 1.24
                 : 1.66;
     this.sunLightBaseIntensity = baseSunIntensity;
+    this.exteriorSunVis = 1.0;
+    this.exteriorSunVisInitialized = false;
     // Keep full solar intensity on sunLight so far-cascade cliffs never suffer flat unshadowed energy leak from ±18m near-cascade light.
     this.sunLight.intensity = baseSunIntensity;
     if (this.cockpitSunLightMode === 'near_cascade' && this.cockpitSunLight) {
@@ -3055,6 +3120,20 @@ export class WorldRenderer {
       center,
       radiusM
     );
+    (this.worldInteractionsVisual as unknown as ShadowAndOccluderTarget | null)?.setNearSunShadow?.(
+      shadowMap,
+      shadowMatrix,
+      enabled,
+      center,
+      radiusM
+    );
+    (this.secretSitesVisual as ShadowAndOccluderTarget | null)?.setNearSunShadow?.(
+      shadowMap,
+      shadowMatrix,
+      enabled,
+      center,
+      radiusM
+    );
     const out = this.nearSunShadowStateOut;
     if (out) {
       out.shadowMap = enabled ? shadowMap : null;
@@ -3931,6 +4010,9 @@ export class WorldRenderer {
     this.waterHandle?.setShadowTapCount?.(taps);
     this.biomePropsHandle?.setShadowTapCount?.(taps);
     this.scenicLandmarks?.setShadowTapCount?.(taps);
+    (this.worldInteractionsVisual as unknown as ShadowAndOccluderTarget | null)?.setShadowTapCount?.(taps);
+    (this.secretSitesVisual as ShadowAndOccluderTarget | null)?.setShadowTapCount?.(taps);
+    (this.speederScene?.getParkourMeshes?.() as ShadowAndOccluderTarget | null)?.setShadowTapCount?.(taps);
     this.terrainHandle?.setCausticsChromatic?.(tier === 'ULTRA');
     this.waterHandle?.setCausticsChromatic?.(tier === 'ULTRA');
     const godRayCount = tier === 'PERF' ? 0 : tier === 'BALANCED' ? 12 : 20;
@@ -4060,6 +4142,8 @@ export class WorldRenderer {
     this.terrainHandle?.setContactOccluders?.(oc);
     this.waterHandle?.setContactOccluders?.(oc);
     this.speederScene?.getParkourMeshes?.()?.setContactOccluders?.(oc);
+    (this.worldInteractionsVisual as unknown as ShadowAndOccluderTarget | null)?.setContactOccluders?.(oc);
+    (this.secretSitesVisual as ShadowAndOccluderTarget | null)?.setContactOccluders?.(oc);
   }
 
   public getActiveSceneStats(): ActiveSceneStats {
@@ -4204,6 +4288,8 @@ export class WorldRenderer {
     }
     this.helmetVisor?.resetEnvSmoothers?.();
     this.smoothedShadowProbe = 1.0;
+    this.exteriorSunVis = 1.0;
+    this.exteriorSunVisInitialized = false;
     this.lastPlanarFade = 0;
     this.lastDiscoveredSecretCount = -1;
     this.reentryPlasma?.reset();
@@ -4960,6 +5046,24 @@ export class WorldRenderer {
         });
         this.worldGroup.add(this.worldInteractionsVisual.group);
       }
+    }
+
+    if (this.nearSunShadowStateOut?.enabled) {
+      const cached = this.nearSunShadowStateOut;
+      (this.secretSitesVisual as ShadowAndOccluderTarget | null)?.setNearSunShadow?.(
+        cached.shadowMap,
+        cached.shadowMatrix,
+        true,
+        cached.center,
+        cached.radiusM
+      );
+      (this.worldInteractionsVisual as unknown as ShadowAndOccluderTarget | null)?.setNearSunShadow?.(
+        cached.shadowMap,
+        cached.shadowMatrix,
+        true,
+        cached.center,
+        cached.radiusM
+      );
     }
 
     this.applyQualityTierSettings(this.frameGovernor?.qualityTier ?? 'ULTRA');
@@ -6565,6 +6669,60 @@ export class WorldRenderer {
         AUTO_EXPOSURE_MIN,
         AUTO_EXPOSURE_MAX
       );
+    }
+
+    if (this.sunLight) {
+      const isExteriorSunVisMode =
+        vModeForFrame === 'on_foot' ||
+        vModeForFrame === 'hoverboard' ||
+        vModeForFrame === 'windsurf' ||
+        vModeForFrame === 'boarding' ||
+        this.extCamActive;
+      if (isExteriorSunVisMode && !aboveKarmanVacuum && simExt.terrain) {
+        let probeX = pPos.x;
+        let probeY = pPos.y;
+        let probeZ = pPos.z;
+        if (this.extFocusExplicit) {
+          probeX = this.extFocusExplicitPos.x;
+          probeY = this.extFocusExplicitPos.y;
+          probeZ = this.extFocusExplicitPos.z;
+        } else if (vModeForFrame === 'on_foot' && typeof sim.getOnFootState === 'function') {
+          const ofs = sim.getOnFootState();
+          probeX = ofs.pos.x;
+          probeY = ofs.pos.y;
+          probeZ = ofs.pos.z;
+        } else if (vModeForFrame === 'hoverboard' && typeof sim.getHoverboardState === 'function') {
+          const hb = sim.getHoverboardState();
+          probeX = hb.pos.x;
+          probeY = hb.pos.y;
+          probeZ = hb.pos.z;
+        } else if (vModeForFrame === 'windsurf' && typeof sim.getWindsurfState === 'function') {
+          const ws = sim.getWindsurfState();
+          probeX = ws.pos.x;
+          probeY = ws.pos.y;
+          probeZ = ws.pos.z;
+        }
+        const rawSunVis = sampleTerrainHorizonSunVis(
+          simExt.terrain,
+          probeX,
+          probeY + 0.5,
+          probeZ,
+          this.sunDir
+        );
+        if (!this.exteriorSunVisInitialized) {
+          this.exteriorSunVis = rawSunVis;
+          this.exteriorSunVisInitialized = true;
+        } else {
+          const smoothAlpha = 1 - Math.exp(-safeDt / 0.25);
+          this.exteriorSunVis += (rawSunVis - this.exteriorSunVis) * smoothAlpha;
+        }
+        const sunVisScale = 0.30 + 0.70 * clamp(this.exteriorSunVis, 0, 1);
+        this.sunLight.intensity = this.sunLightBaseIntensity * sunVisScale;
+      } else {
+        this.exteriorSunVis = 1.0;
+        this.exteriorSunVisInitialized = false;
+        this.sunLight.intensity = this.sunLightBaseIntensity;
+      }
     }
 
     if (this.terrainHandle || this.waterHandle || this.speederScene) {

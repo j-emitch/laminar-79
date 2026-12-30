@@ -1532,6 +1532,7 @@ describe('Animation & Locomotion Lab', () => {
       'vineMaxWidthPct',
       'vineMaxWidthApexPct',
       'vineMinElbowDeg',
+      'vineMaxWidthPitch22',
       'vineHandsInFrontOfRope',
       'vineEyeMinClearance',
       'wallRunPalmDot',

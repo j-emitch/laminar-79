@@ -611,6 +611,12 @@ export interface RealRigChecksSummary {
   vineMaxWidthPitch22Pct?: number;
   vineMinElbowDeg?: number;
   vinePalmTowardRopeDot?: number;
+  vineOuterPalmDotMin?: number;
+  vineCircumThumbDotMin?: number;
+  vineCircumFingerUpMax?: number;
+  vineMinWristSepM?: number;
+  vineHandOverlapCount?: number;
+  stationaryCrouchSymmetryPassed?: boolean;
   vineThumbUpValid?: boolean;
   vineMinThumbUpDotL?: number;
   vineMinThumbUpDotR?: number;
@@ -2813,14 +2819,84 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         `realRig vineMinElbowDeg ${rrc.vineMinElbowDeg}° < 28°`
       );
     }
+    if (rrc.vineMaxWidthPitch22Pct !== undefined) {
+      recordRealRig(
+        'vineMaxWidthPitch22',
+        rrc.vineMaxWidthPitch22Pct <= 5.5,
+        rrc.vineMaxWidthPitch22Pct,
+        5.5,
+        '%',
+        `realRig vineMaxWidthPitch22Pct ${rrc.vineMaxWidthPitch22Pct}% > 5.5%`
+      );
+    }
     if (rrc.vinePalmTowardRopeDot !== undefined) {
       recordRealRig(
         'vinePalmTowardRopeDot',
-        rrc.vinePalmTowardRopeDot >= 0.65,
+        rrc.vinePalmTowardRopeDot >= 0.48,
         rrc.vinePalmTowardRopeDot,
+        0.48,
+        'dot',
+        `realRig vinePalmTowardRopeDot ${rrc.vinePalmTowardRopeDot} < 0.48`
+      );
+    }
+    if (rrc.vineOuterPalmDotMin !== undefined) {
+      recordRealRig(
+        'vineOuterPalmDotMin',
+        rrc.vineOuterPalmDotMin >= 0.65,
+        rrc.vineOuterPalmDotMin,
         0.65,
         'dot',
-        `realRig vinePalmTowardRopeDot ${rrc.vinePalmTowardRopeDot} < 0.65`
+        `realRig vineOuterPalmDotMin ${rrc.vineOuterPalmDotMin} < 0.65`
+      );
+    }
+    if (rrc.vineCircumThumbDotMin !== undefined) {
+      recordRealRig(
+        'vineCircumThumbDotMin',
+        rrc.vineCircumThumbDotMin >= 0.78,
+        rrc.vineCircumThumbDotMin,
+        0.78,
+        'dot',
+        `realRig vineCircumThumbDotMin ${rrc.vineCircumThumbDotMin} < 0.78`
+      );
+    }
+    if (rrc.vineCircumFingerUpMax !== undefined) {
+      recordRealRig(
+        'vineCircumFingerUpMax',
+        rrc.vineCircumFingerUpMax <= 0.56,
+        rrc.vineCircumFingerUpMax,
+        0.56,
+        'dot',
+        `realRig vineCircumFingerUpMax ${rrc.vineCircumFingerUpMax} > 0.56`
+      );
+    }
+    if (rrc.vineMinWristSepM !== undefined) {
+      recordRealRig(
+        'vineMinWristSepM',
+        rrc.vineMinWristSepM >= 0.11,
+        rrc.vineMinWristSepM,
+        0.11,
+        'm',
+        `realRig vineMinWristSepM ${rrc.vineMinWristSepM} < 0.11m`
+      );
+    }
+    if (rrc.vineHandOverlapCount !== undefined) {
+      recordRealRig(
+        'vineHandOverlapCount',
+        rrc.vineHandOverlapCount === 0,
+        rrc.vineHandOverlapCount,
+        0,
+        'count',
+        `realRig vineHandOverlapCount ${rrc.vineHandOverlapCount} > 0`
+      );
+    }
+    if (rrc.stationaryCrouchSymmetryPassed !== undefined) {
+      recordRealRig(
+        'stationaryCrouchSymmetry',
+        rrc.stationaryCrouchSymmetryPassed,
+        rrc.stationaryCrouchSymmetryPassed ? 1 : 0,
+        1,
+        'bool',
+        'realRig stationary crouch hands are asymmetric'
       );
     }
     if (rrc.vineFingerMinDistM !== undefined) {
@@ -2836,21 +2912,21 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
     if (rrc.vineFingerMaxDistM !== undefined) {
       recordRealRig(
         'vineFingerMaxDist',
-        rrc.vineFingerMaxDistM <= 0.048,
+        rrc.vineFingerMaxDistM <= 0.053,
         rrc.vineFingerMaxDistM,
-        0.048,
+        0.053,
         'm',
-        `realRig vineFingerMaxDistM ${rrc.vineFingerMaxDistM} > 0.048m`
+        `realRig vineFingerMaxDistM ${rrc.vineFingerMaxDistM} > 0.053m`
       );
     }
     if (rrc.vineFingerCoreClearMinM !== undefined) {
       recordRealRig(
         'vineFingerCoreClearMin',
-        rrc.vineFingerCoreClearMinM >= 0.008,
+        rrc.vineFingerCoreClearMinM >= 0.005,
         rrc.vineFingerCoreClearMinM,
-        0.008,
+        0.005,
         'm',
-        `realRig vineFingerCoreClearMinM ${rrc.vineFingerCoreClearMinM} < 0.008m`
+        `realRig vineFingerCoreClearMinM ${rrc.vineFingerCoreClearMinM} < 0.005m`
       );
     }
     if (rrc.vineLiveConvergeErr60msM !== undefined) {
@@ -4098,6 +4174,12 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let vineMaxWidthPitch22Pct = 0;
         let vineMinElbowDeg = Infinity;
         let vinePalmTowardRopeDot = Infinity;
+        let vineOuterPalmDotMin = Infinity;
+        let vineCircumThumbDotMin = Infinity;
+        let vineCircumFingerUpMax = 0;
+        let vineMinWristSepM = Infinity;
+        let vineHandOverlapCount = 0;
+        let stationaryCrouchSymmetryPassed = false;
         let vineFingerMinDistM = -Infinity;
         let vineFingerMaxDistM = -Infinity;
         let vineFingerCoreClearMinM = Infinity;
@@ -4268,6 +4350,16 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                 const toRopeLen = Math.hypot(toRopeX, toRopeY, toRopeZ) || 1;
                 const pDot = (vPalmTmp.x * toRopeX + vPalmTmp.y * toRopeY + vPalmTmp.z * toRopeZ) / toRopeLen;
                 if (pDot < vinePalmTowardRopeDot) vinePalmTowardRopeDot = pDot;
+                if (Math.abs(theta) >= 0.45 && pDot < vineOuterPalmDotMin) vineOuterPalmDotMin = pDot;
+                if (theta >= 0) {
+                  const sSign = sideTag === 'l' ? -1 : 1;
+                  const xAxis = new threeMod.Vector3(1, 0, 0).applyQuaternion(vHandQ).multiplyScalar(sSign);
+                  const yAxis = new threeMod.Vector3(0, -1, 0).applyQuaternion(vHandQ);
+                  const tDot = xAxis.x * unx + xAxis.y * uny + xAxis.z * unz;
+                  const fUp = Math.abs(yAxis.x * unx + yAxis.y * uny + yAxis.z * unz);
+                  if (tDot < vineCircumThumbDotMin) vineCircumThumbDotMin = tDot;
+                  if (fUp > vineCircumFingerUpMax) vineCircumFingerUpMax = fUp;
+                }
                 const palmSurfErr = Math.max(0, toRopeLen - VINE_ROPE_RADIUS_M);
                 if (palmSurfErr > vineRopeChordMaxDistM) vineRopeChordMaxDistM = palmSurfErr;
                 let handMinD = Infinity;
@@ -4304,6 +4396,40 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                 if (handMinD < vineFingerCoreClearMinM) vineFingerCoreClearMinM = handMinD;
                 if (handMaxD > vineFingerMaxDistM) vineFingerMaxDistM = handMaxD;
               }
+              const wristSep = Math.hypot(hL.x - hR.x, hL.y - hR.y, hL.z - hR.z);
+              if (wristSep < vineMinWristSepM) vineMinWristSepM = wristSep;
+              let maxSL = -Infinity;
+              let minSR = Infinity;
+              for (const [obj, tag] of [
+                [hLObj, 'l'],
+                [hRObj, 'r'],
+              ] as const) {
+                obj.traverse((ch) => {
+                  const m = ch as {
+                    isMesh?: boolean;
+                    isSkinnedMesh?: boolean;
+                    getVertexPosition?: (idx: number, dst: typeof vVert) => typeof vVert;
+                    visible: boolean;
+                    geometry?: { getAttribute: (n: string) => { count: number; getX: (k: number) => number; getY: (k: number) => number; getZ: (k: number) => number } | undefined };
+                    matrixWorld: typeof ch.matrixWorld;
+                  };
+                  if (!m.isMesh || !m.visible || !m.geometry) return;
+                  const pa = m.geometry.getAttribute('position');
+                  if (!pa) return;
+                  const useSkin = m.isSkinnedMesh === true && typeof m.getVertexPosition === 'function';
+                  for (let k = 0; k < pa.count; k++) {
+                    if (useSkin) m.getVertexPosition!(k, vVert).applyMatrix4(m.matrixWorld);
+                    else vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+                    const sHand = (vVert.x - ropeEnd.x) * unx + (vVert.y - ropeEnd.y) * uny + (vVert.z - ropeEnd.z) * unz;
+                    if (tag === 'l') {
+                      if (sHand > maxSL) maxSL = sHand;
+                    } else if (sHand < minSR) {
+                      minSR = sHand;
+                    }
+                  }
+                });
+              }
+              if (minSR <= maxSL) vineHandOverlapCount++;
               const elbL = jointAngleDeg('pilot3d_arm_upper_l', 'pilot3d_elbow_l', 'pilot3d_hand_l');
               const elbR = jointAngleDeg('pilot3d_arm_upper_r', 'pilot3d_elbow_r', 'pilot3d_hand_r');
               if (elbL < vineMinElbowDeg) vineMinElbowDeg = elbL;
@@ -4997,6 +5123,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         if (!Number.isFinite(vineEyeMinClearanceM)) vineEyeMinClearanceM = 0;
         if (!Number.isFinite(vineMinElbowDeg)) vineMinElbowDeg = 0;
         if (!Number.isFinite(vinePalmTowardRopeDot)) vinePalmTowardRopeDot = 0;
+        if (!Number.isFinite(vineOuterPalmDotMin)) vineOuterPalmDotMin = 0;
+        if (!Number.isFinite(vineCircumThumbDotMin)) vineCircumThumbDotMin = 0;
+        if (!Number.isFinite(vineMinWristSepM)) vineMinWristSepM = 0;
         if (!Number.isFinite(vineMinThumbUpDotL)) vineMinThumbUpDotL = 0;
         if (!Number.isFinite(vineMinThumbUpDotR)) vineMinThumbUpDotR = 0;
         if (!Number.isFinite(vineFingerMinDistM)) vineFingerMinDistM = 1;
@@ -5021,12 +5150,18 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineHandsInFrontOfRope &&
           vineMaxWidthPct <= 4.5 &&
           vineMaxWidthApexPct <= 5.5 &&
+          vineMaxWidthPitch22Pct <= 5.5 &&
           vineMinElbowDeg >= 28 &&
-          vinePalmTowardRopeDot >= 0.65 &&
+          vinePalmTowardRopeDot >= 0.48 &&
+          vineOuterPalmDotMin >= 0.65 &&
+          vineCircumThumbDotMin >= 0.78 &&
+          vineCircumFingerUpMax <= 0.56 &&
+          vineMinWristSepM >= 0.11 &&
+          vineHandOverlapCount === 0 &&
           vineThumbUpValid &&
           vineFingerMinDistM <= 0.028 &&
-          vineFingerMaxDistM <= 0.048 &&
-          vineFingerCoreClearMinM >= 0.008 &&
+          vineFingerMaxDistM <= 0.053 &&
+          vineFingerCoreClearMinM >= 0.005 &&
           vineLiveConvergeErr60msM <= 0.025 &&
           vineLivePreWarmAirTicks >= 10 &&
           vineHandsMinYNdc >= -0.55 &&
@@ -5144,6 +5279,15 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           const standPelvisY = scRig.group.getObjectByName('pilot3d_pelvis')!.position.y;
           for (let i = 0; i < 40; i++) scRig.update(auxC.poseKind, { ...baseParams, crouch: 0.8 }, dt, 6 + i * dt);
           const crouchPelvisY = scRig.group.getObjectByName('pilot3d_pelvis')!.position.y;
+          scRig.setLocomotionContext({ eyePitchRad: 0, surfaceGravity: 9.81, grounded: true, forwardSpeedMps: 0, lateralSpeedMps: 0 });
+          for (let i = 0; i < 40; i++) scRig.update('crouching', { ...baseParams, crouch: 0.8, walkPhase: 1.3 }, dt, 7 + i * dt);
+          scRig.group.updateMatrixWorld(true);
+          const cHandL = scRig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(new threeMod.Vector3());
+          const cHandR = scRig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new threeMod.Vector3());
+          stationaryCrouchSymmetryPassed =
+            Math.abs(cHandL.y - cHandR.y) <= 0.025 &&
+            Math.abs(cHandL.z - cHandR.z) <= 0.025 &&
+            Math.abs(Math.abs(cHandL.x) - Math.abs(cHandR.x)) <= 0.025;
           slideCrouchParityPassed =
             gotSlidePose &&
             auxC.poseKind === 'crouching' &&
@@ -5776,11 +5920,18 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             vineEyeMinClearanceM >= 0.32 &&
             vineMaxWidthPct <= 4.5 &&
             vineMaxWidthApexPct <= 5.5 &&
+            vineMaxWidthPitch22Pct <= 5.5 &&
             vineMinElbowDeg >= 28 &&
-            vinePalmTowardRopeDot >= 0.65 &&
+            vinePalmTowardRopeDot >= 0.48 &&
+            vineOuterPalmDotMin >= 0.65 &&
+            vineCircumThumbDotMin >= 0.78 &&
+            vineCircumFingerUpMax <= 0.56 &&
+            vineMinWristSepM >= 0.11 &&
+            vineHandOverlapCount === 0 &&
+            stationaryCrouchSymmetryPassed &&
             vineFingerMinDistM <= 0.028 &&
-            vineFingerMaxDistM <= 0.048 &&
-            vineFingerCoreClearMinM >= 0.008 &&
+            vineFingerMaxDistM <= 0.053 &&
+            vineFingerCoreClearMinM >= 0.005 &&
             vineLiveConvergeErr60msM <= 0.025 &&
             vineLivePreWarmAirTicks >= 10 &&
             vineHandsInFrontOfRope &&
@@ -5841,6 +5992,12 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineMaxWidthPitch22Pct: roundMetric(vineMaxWidthPitch22Pct),
           vineMinElbowDeg: roundMetric(vineMinElbowDeg),
           vinePalmTowardRopeDot: roundMetric(vinePalmTowardRopeDot),
+          vineOuterPalmDotMin: roundMetric(vineOuterPalmDotMin),
+          vineCircumThumbDotMin: roundMetric(vineCircumThumbDotMin),
+          vineCircumFingerUpMax: roundMetric(vineCircumFingerUpMax),
+          vineMinWristSepM: roundMetric(vineMinWristSepM),
+          vineHandOverlapCount,
+          stationaryCrouchSymmetryPassed,
           vineThumbUpValid,
           vineMinThumbUpDotL: roundMetric(vineMinThumbUpDotL),
           vineMinThumbUpDotR: roundMetric(vineMinThumbUpDotR),

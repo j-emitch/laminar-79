@@ -133,7 +133,7 @@ vec3 cwApplyWeathering(inout vec4 cwDiffuse, inout float cwRoughness, inout floa
     float cwAeroForward = smoothstep(0.14, 0.78, -cwN.z);
     float cwNoseGradient = 1.0 - smoothstep(-3.2, 1.2, cwP.z);
     float cwNoseTip = 1.0 - smoothstep(-5.8, -2.5, cwP.z);
-    float cwFlatVerticalDamp = 1.0 - 0.84 * smoothstep(0.86, 0.99, -cwN.z) * smoothstep(-3.0, -1.2, cwP.z);
+    float cwFlatVerticalDamp = 1.0 - 0.84 * smoothstep(0.86, 0.99, -cwN.z) * smoothstep(-4.4, -3.2, cwP.z);
     float cwScorchForward = clamp(
       max(cwAeroForward * (0.28 + 0.72 * cwNoseGradient), cwNoseTip * smoothstep(0.0, 0.30, -cwN.z) * 0.78) * cwFlatVerticalDamp,
       0.0,

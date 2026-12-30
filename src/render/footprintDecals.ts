@@ -166,15 +166,15 @@ export const FOOTPRINT_SURFACE_STYLES: Readonly<
   water: {
     shape: 'water_ring',
     shapeCode: FOOTPRINT_SHAPES.water_ring,
-    widthM: 0.24,
-    lengthM: 0.24,
+    widthM: 0.285,
+    lengthM: 0.285,
     dryColor: [0.64, 0.84, 0.92],
     wetColor: [0.72, 0.89, 0.95],
     baseOpacity: 0.60,
     wetOpacity: 0.74,
-    lifetimeSec: 1.8,
-    fadeInFrac: 0.08,
-    fadeOutStartFrac: 0.15,
+    lifetimeSec: 2.0,
+    fadeInFrac: 0.085,
+    fadeOutStartFrac: 0.24,
     expandBaseScale: 0.75,
     expandRate: 2.6,
   },
@@ -400,20 +400,22 @@ export const FOOTPRINT_DECAL_FRAG = /* glsl */ `
       col = clamp(baseCol * mix(1.0, 0.68, isWet) + vec3(scratch * mix(0.055, 0.025, isWet)), vec3(0.0), vec3(0.92));
       mask = clamp(scratch + frostAura, 0.0, 1.0);
     } else if (vShape < 3.5) {
-      // Shape 3: crisp expanding water capillary ripple rings with dark-teal inner refraction troughs
+      // Shape 3: 3 crisp concentric wading ripple wave crests with dark-teal refraction troughs
       float r = length(p);
-      float outerRing = 1.0 - smoothstep(0.03, 0.14, abs(r - 0.77));
-      float outerTrough = 1.0 - smoothstep(0.025, 0.11, abs(r - 0.65));
-      float innerRing = (1.0 - smoothstep(0.025, 0.12, abs(r - 0.49))) * 0.68;
-      float innerTrough = (1.0 - smoothstep(0.02, 0.10, abs(r - 0.39))) * 0.56;
-      float env = 1.0 - smoothstep(0.84, 0.98, r);
-      float crestW = clamp(outerRing + innerRing, 0.0, 1.0);
-      float troughW = clamp(outerTrough * 0.78 + innerTrough, 0.0, 1.0);
-      vec3 crestCol = clamp(baseCol + vec3(outerRing * 0.08), vec3(0.0), vec3(0.92));
+      float outerRing = 1.0 - smoothstep(0.026, 0.115, abs(r - 0.84));
+      float outerTrough = 1.0 - smoothstep(0.022, 0.095, abs(r - 0.73));
+      float midRing = (1.0 - smoothstep(0.024, 0.105, abs(r - 0.58))) * 0.82;
+      float innerTrough = (1.0 - smoothstep(0.02, 0.09, abs(r - 0.47))) * 0.68;
+      float innerRing = (1.0 - smoothstep(0.022, 0.095, abs(r - 0.34))) * 0.62;
+      float coreTrough = (1.0 - smoothstep(0.018, 0.08, abs(r - 0.24))) * 0.46;
+      float env = 1.0 - smoothstep(0.88, 0.99, r);
+      float crestW = clamp(outerRing + midRing + innerRing, 0.0, 1.0);
+      float troughW = clamp(outerTrough * 0.80 + innerTrough + coreTrough, 0.0, 1.0);
+      vec3 crestCol = clamp(baseCol + vec3(outerRing * 0.09 + midRing * 0.045), vec3(0.0), vec3(0.92));
       vec3 darkTealTrough = vec3(0.025, 0.13, 0.17);
       float troughBlend = troughW / max(crestW + troughW, 1e-4);
       col = mix(crestCol, darkTealTrough, clamp(troughBlend * 0.92, 0.0, 0.92));
-      mask = clamp((crestW + troughW * 0.82) * env, 0.0, 1.0);
+      mask = clamp((crestW + troughW * 0.84) * env, 0.0, 1.0);
     } else {
       // Shape 4: fractured salt crust ring around sole impression
       float d = fpBootDistance(p);

@@ -71,6 +71,7 @@ export interface ParkourNearShadowUniforms {
   uHasNearSunShadow: { value: number };
   uNearShadowRadius: { value: number };
   uNearShadowCenter: { value: THREE.Vector3 };
+  uShadowTapCount: { value: number };
 }
 
 export interface ParkourCueUniforms extends ContactAOUniforms, ParkourNearShadowUniforms {
@@ -122,6 +123,7 @@ export interface ParkourMeshesHandle {
     center?: { x: number; y: number; z: number } | null,
     radiusM?: number
   ): void;
+  setShadowTapCount(taps: number): void;
   update(dtSec: number, activeVine?: ActiveVinePendulum | null): void;
   getMeshForKind(kind: ParkourPieceKind): THREE.InstancedMesh | undefined;
   getDrawableCount(): number;
@@ -153,10 +155,10 @@ const ARCHETYPE_MATERIAL_SPECS: Record<ParkourPieceKind, ArchetypeMaterialSpec> 
   vault_rail: { baseColor: 0x6f7780, roughness: 0.36, metalness: 0.72, emissiveIntensity: 0.40 },
   ledge: { baseColor: 0x7d8389, roughness: 0.84, metalness: 0.05, emissiveIntensity: 0.38 },
   springboard: { baseColor: 0x566470, roughness: 0.38, metalness: 0.62, emissiveIntensity: 0.44 },
-  hex_pillar: { baseColor: 0x4b4e52, roughness: 0.88, metalness: 0.08, emissiveIntensity: 0.36 },
+  hex_pillar: { baseColor: 0x626770, roughness: 0.84, metalness: 0.10, emissiveIntensity: 0.36 },
   vine_anchor: { baseColor: 0x6b5842, roughness: 0.90, metalness: 0.02, emissiveIntensity: 0.36 },
   snow_cushion: { baseColor: 0x8fb8cc, roughness: 0.88, metalness: 0.0, emissiveIntensity: 0.36 },
-  thermal_vent: { baseColor: 0x262323, roughness: 0.92, metalness: 0.06, emissiveIntensity: 0.34 },
+  thermal_vent: { baseColor: 0x353133, roughness: 0.92, metalness: 0.08, emissiveIntensity: 0.34 },
   ice_wall: { baseColor: 0x5ca4bf, roughness: 0.24, metalness: 0.08, emissiveIntensity: 0.32 },
   chimney_pair: { baseColor: 0x787d82, roughness: 0.87, metalness: 0.05, emissiveIntensity: 0.34 },
 };
@@ -166,6 +168,13 @@ const SKIRT_MATERIAL_SPEC: ArchetypeMaterialSpec = {
   roughness: 0.88,
   metalness: 0.14,
   emissiveIntensity: 0.0,
+};
+
+const VINE_ARCH_MATERIAL_SPEC: ArchetypeMaterialSpec = {
+  baseColor: 0x5d4a36,
+  roughness: 0.90,
+  metalness: 0.02,
+  emissiveIntensity: 0.16,
 };
 
 const VINE_ROPE_MATERIAL_SPEC: ArchetypeMaterialSpec = {
@@ -398,18 +407,34 @@ vec3 pkEvalTrimColor(
   float iceWeight = 1.0 - smoothstep(0.26, 0.34, baseRough);
   float vineWeight = smoothstep(0.935, 0.948, baseRough);
   float ventWeight = smoothstep(0.908, 0.918, baseRough) * (1.0 - smoothstep(0.926, 0.936, baseRough));
+  float woodWeight = smoothstep(0.892, 0.898, baseRough) * (1.0 - smoothstep(0.902, 0.908, baseRough));
   float vulcanWeight = smoothstep(1.5, 1.8, styleCode) * (1.0 - smoothstep(2.2, 2.5, styleCode));
   float plainMatWeight = (1.0 - iceWeight) * (1.0 - vineWeight) * (1.0 - ventWeight);
 
   // World-space multi-octave concrete/stone mineral grain + 2m/4m pier expansion joints.
-  body *= mix(1.0, mix(0.91, 1.09, grain), plainMatWeight);
-  body *= mix(1.0, 0.80, joint * 0.72 * plainMatWeight);
+  body *= mix(1.0, mix(0.89, 1.11, grain), plainMatWeight * (1.0 - woodWeight * 0.65));
+  body *= mix(1.0, 0.76, joint * 0.82 * plainMatWeight * (1.0 - woodWeight));
 
-  // Subtle basalt/mineral micro-grain on Vulcan beams and decks against glossy obsidian.
+  // Subtle horizontal formwork/ashlar course relief on side faces of concrete/basalt piers.
+  float sideCourse = pkJointMask1D(worldPos.y, 0.95, 0.032) * (1.0 - abs(worldNormal.y));
+  body *= mix(1.0, 0.84, sideCourse * 0.52 * concreteWeight * plainMatWeight * (1.0 - woodWeight));
+
+  // Subtle weathered cedar timber grain variation on vine arch gantry & anchor beams.
+  if (woodWeight > 0.02) {
+    float grainStreak = pkFbm3(vec2(worldPos.x * 1.9 + worldPos.z * 1.9, worldPos.y * 8.5));
+    float ringFiber = 0.5 + 0.5 * sin(worldPos.y * 14.0 + grainStreak * 5.2 + worldPos.x * 2.1);
+    vec3 cedarDark = body * vec3(0.76, 0.72, 0.68);
+    vec3 cedarLight = body * vec3(1.18, 1.12, 1.04);
+    body = mix(body, mix(cedarDark, cedarLight, grainStreak * 0.68 + ringFiber * 0.32), woodWeight * 0.85);
+  }
+
+  // Lift dark volcanic basalt side-face ambient/mineral relief so stacked blocks aren't near-black silhouettes.
   if (vulcanWeight > 0.02 && plainMatWeight > 0.02) {
     float volcFine = pkNoise2(worldPos.xz * 8.4 + vec2(worldPos.y * 6.2, -worldPos.y * 4.7));
     float volcGrain = grain * 0.55 + volcFine * 0.45;
-    body *= mix(1.0, mix(0.84, 1.16, volcGrain), vulcanWeight * plainMatWeight * 0.85);
+    float sideMask = 1.0 - abs(worldNormal.y);
+    body *= mix(1.0, mix(0.88, 1.22, volcGrain), vulcanWeight * plainMatWeight * 0.85);
+    body = mix(body, body * 1.28 + vec3(0.032, 0.030, 0.036), sideMask * vulcanWeight * plainMatWeight * 0.62);
   }
 
   // Smooth rotated domain-warped multi-octave glacial fracture veining (no blocky hash cells).
@@ -455,13 +480,13 @@ vec3 pkEvalTrimColor(
     body = mix(body, vineRgb, vineWeight);
   }
 
-  // Dark charcoal scoria basalt collar reserving warm incandescent glow strictly for recessed throat.
+  // Sculpted charcoal scoria basalt collar with lifted mineral contrast, reserving incandescent glow for throat.
   if (ventWeight > 0.02) {
     float scoriaMacro = pkFbm3(worldPos.xz * 1.45 + vec2(worldPos.y * 1.2, -worldPos.y * 0.9));
     float scoriaPore = pkNoise2(worldPos.xz * 9.6 + vec2(worldPos.y * 7.1, worldPos.y * 5.3));
-    vec3 charcoal = mix(vec3(0.048, 0.045, 0.048), vec3(0.13, 0.115, 0.11), scoriaMacro * 0.62 + scoriaPore * 0.38);
-    float ashDust = smoothstep(0.68, 0.93, scoriaPore) * smoothstep(0.15, 0.85, worldNormal.y);
-    charcoal = mix(charcoal, vec3(0.19, 0.17, 0.155), ashDust * 0.32);
+    vec3 charcoal = mix(vec3(0.085, 0.080, 0.086), vec3(0.20, 0.18, 0.17), scoriaMacro * 0.62 + scoriaPore * 0.38);
+    float ashDust = smoothstep(0.62, 0.92, scoriaPore) * smoothstep(0.10, 0.85, worldNormal.y);
+    charcoal = mix(charcoal, vec3(0.26, 0.23, 0.21), ashDust * 0.36);
 
     float throatHeat = smoothstep(0.30, 0.88, effCueMask) * (1.0 - smoothstep(0.45, 0.50, localPos.y));
     float fissure = smoothstep(0.26, 0.78, pkFbm3(worldPos.xz * 2.8 + vec2(uParkourTime * 0.16, -uParkourTime * 0.12)));
@@ -477,10 +502,10 @@ vec3 pkEvalTrimColor(
   float dMin1 = min(ex, min(ey, ez));
   float dMax1 = max(ex, max(ey, ez));
   float dMid = ex + ey + ez - dMin1 - dMax1;
-  float bevelBand = 1.0 - smoothstep(0.008, 0.055, dMid);
+  float bevelBand = 1.0 - smoothstep(0.008, 0.062, dMid);
   float chipNoise = pkNoise2(worldPos.xz * 6.5 + vec2(worldPos.y * 5.3, worldPos.y * 2.9));
-  float edgeWear = bevelBand * smoothstep(0.28, 0.82, chipNoise) * concreteWeight * plainMatWeight;
-  body = mix(body, body * 1.12 + vec3(0.03), edgeWear * 0.55);
+  float edgeWear = bevelBand * smoothstep(0.24, 0.80, chipNoise) * concreteWeight * plainMatWeight;
+  body = mix(body, body * 1.18 + vec3(0.04), edgeWear * 0.68);
 
   float dimMix = mix(0.42, 1.0, clamp(uPureFlowDim, 0.0, 1.0));
 
@@ -529,7 +554,8 @@ float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask, vec3 localP
 
   float r = baseRough + ((detail.x - 0.5) * 0.14 + detail.y * 0.08) * plainMatWeight;
   if (vulcanWeight > 0.02 && plainMatWeight > 0.02) {
-    r += (detail.x - 0.5) * 0.10 * vulcanWeight * plainMatWeight;
+    // Slightly crisper basalt mineral sheen lets side skylight carve stacked stepping blocks.
+    r += ((detail.x - 0.5) * 0.18 - 0.10) * vulcanWeight * plainMatWeight;
   }
   if (iceWeight > 0.02) {
     float frostMicro = pkRotFbm3(worldPos.xz * 2.2 + worldPos.xy * 1.5);
@@ -546,7 +572,7 @@ float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask, vec3 localP
   if (ventWeight > 0.02) {
     float scoriaMacro = pkFbm3(worldPos.xz * 1.45 + vec2(worldPos.y * 1.2, -worldPos.y * 0.9));
     float scoriaPore = pkNoise2(worldPos.xz * 9.6 + vec2(worldPos.y * 7.1, worldPos.y * 5.3));
-    float scoriaRough = mix(0.64, 0.98, scoriaMacro * 0.52 + scoriaPore * 0.48);
+    float scoriaRough = mix(0.58, 0.96, scoriaMacro * 0.52 + scoriaPore * 0.48);
     float throatHeat = smoothstep(0.30, 0.88, effCueMask) * (1.0 - smoothstep(0.45, 0.50, localPos.y));
     r = mix(r, mix(scoriaRough, 0.54, throatHeat * 0.55), ventWeight);
   }
@@ -619,6 +645,7 @@ uniform mat4 uNearSunShadowMatrix;
 uniform float uHasNearSunShadow;
 uniform float uNearShadowRadius;
 uniform vec3 uNearShadowCenter;
+uniform float uShadowTapCount;
 
 // Exact Three.js ShaderChunk.packing UnpackFactors4 byte order (MSB=R -> LSB=A),
 // matching environmentBuilders.ts unpackShadowDepthRGBA.
@@ -663,16 +690,19 @@ float pkEvalNearSunShadow(vec3 worldPos, vec3 worldNormal) {
 
   // Low-discrepancy interleaved gradient rotation removes fixed-tap checkerboard acne.
   float rotAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float tapF = clamp(floor(uShadowTapCount + 0.5), 1.0, 9.0);
+  int tapCount = int(tapF);
   float litSum = 0.0;
   for (int i = 0; i < 9; i++) {
+    if (i >= tapCount) break;
     float fi = float(i);
-    float r = sqrt((fi + 0.5) / 9.0);
+    float r = sqrt((fi + 0.5) / tapF);
     float theta = fi * 2.39996323 + rotAng;
     vec2 offset = vec2(cos(theta), sin(theta)) * (r * spread);
     float d = dot(texture2D(uNearSunShadowMap, proj.xy + offset), PK_SHADOW_UNPACK);
     litSum += step(currentDepth, d);
   }
-  return mix(1.0, litSum / 9.0, ndlFade * edgeFade * boxFade);
+  return mix(1.0, litSum / tapF, ndlFade * edgeFade * boxFade);
 }
 `;
 
@@ -935,6 +965,7 @@ function applyParkourShaderPatch(
     shader.uniforms.uHasNearSunShadow = sharedUniforms.uHasNearSunShadow;
     shader.uniforms.uNearShadowRadius = sharedUniforms.uNearShadowRadius;
     shader.uniforms.uNearShadowCenter = sharedUniforms.uNearShadowCenter;
+    shader.uniforms.uShadowTapCount = sharedUniforms.uShadowTapCount;
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${PARKOUR_CUE_VERTEX_PARS}`)
@@ -1314,8 +1345,8 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
       break;
     }
     case 'thermal_vent': {
-      // Chamfered 16-vertex basalt volcanic collar with dark charcoal scoria outer ribs,
-      // undercut shadow shelf, recessed incandescent ember throat & exact +0.5 flat lip in [-0.5, +0.5].
+      // Smooth 20-segment volcanic basalt collar with subtle scoria ribs, undercut shelf,
+      // recessed incandescent ember throat & exact +0.5 flat lip in [-0.5, +0.5].
       const makeBeveledOctRing = (radius: number, bevelFrac = 0.10, altScale = 1.0): [number, number][] => {
         const pts: [number, number][] = [];
         const halfStep = Math.PI / 8;
@@ -1329,16 +1360,27 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
         }
         return pts;
       };
+      const makeSmoothCollarRing = (radius: number, segs = 20, ribAmp = 0.025): [number, number][] => {
+        const pts: [number, number][] = [];
+        for (let i = 0; i < segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          const r = Math.min(0.5, radius * (1.0 - ribAmp + ribAmp * Math.cos(a * 5.0)));
+          pts.push([Math.cos(a) * r, Math.sin(a) * r]);
+        }
+        return pts;
+      };
 
-      const outerBot = makeBeveledOctRing(0.5, 0.09, 1.0);
-      const outerSkirt = makeBeveledOctRing(0.49, 0.09, 0.985);
-      const collarNeck = makeBeveledOctRing(0.425, 0.10, 0.97);
-      const collarLow = makeBeveledOctRing(0.488, 0.10, 0.962);
-      const collarHigh = makeBeveledOctRing(0.472, 0.10, 0.968);
-      const outerTop = makeBeveledOctRing(0.395, 0.10, 0.985);
-      const innerRimOuter = makeBeveledOctRing(0.285, 0.10, 0.985);
-      const innerTop = makeBeveledOctRing(0.235, 0.10, 0.98);
-      const innerBot = makeBeveledOctRing(0.145, 0.10, 0.98);
+      const outerBotCap = makeBeveledOctRing(0.499, 0.09, 1.0);
+      const innerBotCap = makeBeveledOctRing(0.150, 0.10, 0.98);
+      const outerBot = makeSmoothCollarRing(0.50, 20, 0.0);
+      const outerSkirt = makeSmoothCollarRing(0.492, 20, 0.014);
+      const collarNeck = makeSmoothCollarRing(0.428, 20, 0.022);
+      const collarLow = makeSmoothCollarRing(0.492, 20, 0.030);
+      const collarHigh = makeSmoothCollarRing(0.474, 20, 0.024);
+      const outerTop = makeSmoothCollarRing(0.398, 20, 0.015);
+      const innerRimOuter = makeSmoothCollarRing(0.285, 20, 0.012);
+      const innerTop = makeSmoothCollarRing(0.235, 20, 0.014);
+      const innerBot = makeSmoothCollarRing(0.145, 20, 0.012);
 
       b.ringBand(outerBot, -0.5, outerSkirt, 0.06, 0.0);
       b.ringBand(outerSkirt, 0.06, collarNeck, 0.16, 0.0);
@@ -1372,14 +1414,14 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
         b.quad(
           [innerTop[i][0], 0.44, innerTop[i][1]],
           [innerTop[j][0], 0.44, innerTop[j][1]],
-          [innerBot[j][0], 0.18, innerBot[j][1]],
-          [innerBot[i][0], 0.18, innerBot[i][1]],
+          [innerBot[j][0], 0.181, innerBot[j][1]],
+          [innerBot[i][0], 0.181, innerBot[i][1]],
           0.92,
           [-midX, 0.4, -midZ],
         );
       }
-      b.capRing(innerBot, 0.18, true, 1.0);
-      b.capRing(outerBot, -0.5, false, 0.0);
+      b.capRing(innerBotCap, 0.18, true, 1.0);
+      b.capRing(outerBotCap, -0.5, false, 0.0);
       break;
     }
     case 'ice_wall': {
@@ -1457,9 +1499,9 @@ function buildSkirtGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Overhead vine gantry crossbeam with chamfered organic wood/lash collar brackets,
- * diagonal knee-brace gussets, and short tapered hanging vine tails flanking the
- * central pendulum swing lane (merged into existing geometry — 0 extra draw calls).
+ * Overhead vine gantry crossbeam with chamfered weathered cedar timber (`aCueMask = 0.0`),
+ * iron/bronze collar brackets (`0.30`), diagonal knee-brace gussets (`0.0`), and thickened
+ * tapered hanging vine tails (`0.90`, ~5.5cm radius) flanking the central pendulum swing lane.
  */
 function buildVineArchGeometry(): THREE.BufferGeometry {
   const b = new UnitGeometryBuilder();
@@ -1489,6 +1531,7 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
     x0: number,
     x1: number,
     profYZ: readonly (readonly [number, number])[],
+    cueMask = 0.0,
     capEnds = true,
   ): void => {
     const n = profYZ.length;
@@ -1505,7 +1548,7 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
         [x1, yA, zA],
         [x1, yB, zB],
         [x0, yB, zB],
-        0.0,
+        cueMask,
         [0, my, mz],
         0,
         i / n,
@@ -1525,7 +1568,7 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
         [0.5, 0.5],
         [0.5 + profYZ[i][1], 0.5 + profYZ[i][0]],
         [0.5 + profYZ[j][1], 0.5 + profYZ[j][0]],
-        0.0,
+        cueMask,
         [1, 0, 0],
       );
       b.tri(
@@ -1535,16 +1578,16 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
         [0.5, 0.5],
         [0.5 + profYZ[j][1], 0.5 + profYZ[j][0]],
         [0.5 + profYZ[i][1], 0.5 + profYZ[i][0]],
-        0.0,
+        cueMask,
         [-1, 0, 0],
       );
     }
   };
 
-  // Main chamfered timber crossbeam spanning x ∈ [-0.5, +0.5].
-  beamExtrudeX(-0.5, 0.5, makeChamferedBeamRing(0.44, 0.46, 0.24, 0.02));
+  // Main chamfered cedar timber crossbeam spanning x ∈ [-0.5, +0.5] (aCueMask = 0.0).
+  beamExtrudeX(-0.5, 0.5, makeChamferedBeamRing(0.44, 0.46, 0.24, 0.02), 0.0);
 
-  // Stepped organic wood end collar brackets + lower stanchion lash sockets.
+  // Stepped iron/bronze end collar brackets + lower stanchion lash sockets (aCueMask = 0.30).
   const endCollarOuter = makeChamferedBeamRing(0.55, 0.54, 0.26, 0.02);
   const endCollarInner = makeChamferedBeamRing(0.50, 0.50, 0.24, 0.02);
   const lashBandRing = makeOctRing(0.030, 0.52);
@@ -1553,32 +1596,32 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
     const xOuter1 = side < 0 ? -0.445 : 0.50;
     const xInner0 = side < 0 ? -0.445 : 0.415;
     const xInner1 = side < 0 ? -0.415 : 0.445;
-    beamExtrudeX(xOuter0, xOuter1, endCollarOuter);
-    beamExtrudeX(xInner0, xInner1, endCollarInner);
+    beamExtrudeX(xOuter0, xOuter1, endCollarOuter, 0.30);
+    beamExtrudeX(xInner0, xInner1, endCollarInner, 0.30);
 
     // Lower collar flange embracing stanchion head (x ≈ ±0.472).
     const cx = side * 0.472;
     const postRingTop = makeOctRing(0.033, 0.54).map(([dx, dz]): [number, number] => [cx + dx, dz]);
     const postRingBot = makeOctRing(0.029, 0.49).map(([dx, dz]): [number, number] => [cx + dx, dz]);
-    b.ringBand(postRingBot, -0.92, postRingTop, -0.36, 0.0);
-    b.capRing(postRingBot, -0.92, false, 0.0);
+    b.ringBand(postRingBot, -0.92, postRingTop, -0.36, 0.30);
+    b.capRing(postRingBot, -0.92, false, 0.30);
 
-    // Rope-wrap collar band seated where the knee-brace meets the beam soffit.
-    beamExtrudeX(side * 0.345 - 0.022, side * 0.345 + 0.022, makeChamferedBeamRing(0.51, 0.52, 0.28, 0.0));
+    // Iron/bronze collar band seated where the knee-brace meets the beam soffit.
+    beamExtrudeX(side * 0.345 - 0.022, side * 0.345 + 0.022, makeChamferedBeamRing(0.51, 0.52, 0.28, 0.0), 0.30);
   }
 
-  // Central organic wood saddle & twin lashed hanger cheek brackets wrapping the anchor collar.
-  beamExtrudeX(-0.068, 0.068, makeChamferedBeamRing(0.53, 0.53, 0.28, 0.02));
-  beamExtrudeX(-0.044, 0.044, makeChamferedBeamRing(0.58, 0.57, 0.30, 0.02));
+  // Central saddle & twin cheek collar brackets wrapping the anchor collar (aCueMask = 0.30).
+  beamExtrudeX(-0.068, 0.068, makeChamferedBeamRing(0.53, 0.53, 0.28, 0.02), 0.30);
+  beamExtrudeX(-0.044, 0.044, makeChamferedBeamRing(0.58, 0.57, 0.30, 0.02), 0.30);
   for (const side of [-1, 1] as const) {
     const lx = side * 0.036;
     const cheekTop = lashBandRing.map(([dx, dz]): [number, number] => [lx + dx * 0.55, dz * 0.80]);
     const cheekBot = lashBandRing.map(([dx, dz]): [number, number] => [lx * 0.82 + dx * 0.35, dz * 0.52]);
-    b.ringBand(cheekBot, -0.82, cheekTop, -0.44, 0.0);
-    b.capRing(cheekBot, -0.82, false, 0.0);
+    b.ringBand(cheekBot, -0.82, cheekTop, -0.44, 0.30);
+    b.capRing(cheekBot, -0.82, false, 0.30);
   }
 
-  // Diagonal knee braces with tapered wood gusset collars at both beam and stanchion joints.
+  // Diagonal cedar knee braces with tapered timber gusset collars at both beam and stanchion joints (aCueMask = 0.0).
   const z0 = -0.36;
   const z1 = 0.36;
   const halfT = 0.022;
@@ -1622,7 +1665,7 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
     b.capRing(uGussetBot, -0.78, false, 0.0);
   }
 
-  // Short tapered hanging vine tails draped from beam collars (|x| >= 0.355 clears swing lane).
+  // Thickened tapered hanging vine tails (~5.5cm world radius) draped from beam collars (|x| >= 0.355 clears swing lane).
   // Elliptical local radii compensate for non-uniform gantry scale (sx ~ 4.5m, sz ~ 0.34m).
   const appendHangingVineTail = (
     anchorX: number,
@@ -1640,8 +1683,8 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
       const t = s / stations;
       const y = yStart + (yEnd - yStart) * t;
       const taper = 1.0 - 0.78 * Math.pow(t, 0.85);
-      const rx = 0.0068 * taper;
-      const rz = 0.088 * taper;
+      const rx = 0.0124 * taper;
+      const rz = 0.155 * taper;
       const cx = anchorX + Math.sin(t * Math.PI * 1.35) * 0.008 * swayDirX + t * 0.010 * swayDirX;
       const cz = anchorZ + Math.cos(t * Math.PI * 1.1) * 0.09 * swayDirZ;
       const ring: Array<[number, number]> = [];
@@ -1653,15 +1696,15 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
       ys.push(y);
     }
     for (let s = 0; s < stations; s++) {
-      b.ringBand(rings[s + 1], ys[s + 1], rings[s], ys[s], 0.0);
+      b.ringBand(rings[s + 1], ys[s + 1], rings[s], ys[s], 0.90);
     }
-    b.capRing(rings[stations], ys[stations], false, 0.0);
+    b.capRing(rings[stations], ys[stations], false, 0.90);
   };
 
-  appendHangingVineTail(-0.365, 0.14, -0.34, -4.45, -1, 1);
-  appendHangingVineTail(0.365, -0.14, -0.34, -3.75, 1, -1);
-  appendHangingVineTail(-0.405, -0.18, -0.36, -2.95, -0.6, -0.8);
-  appendHangingVineTail(0.405, 0.18, -0.36, -3.25, 0.7, 0.9);
+  appendHangingVineTail(-0.372, 0.14, -0.34, -4.45, -1, 1);
+  appendHangingVineTail(0.372, -0.14, -0.34, -3.75, 1, -1);
+  appendHangingVineTail(-0.408, -0.18, -0.36, -2.95, -0.6, -0.8);
+  appendHangingVineTail(0.408, 0.18, -0.36, -3.25, 0.7, 0.9);
 
   return b.build();
 }
@@ -2046,6 +2089,7 @@ interface SkirtInstanceEntry {
   styleCode: number;
   wetness: number;
   groundOffsetM: number;
+  colorHex?: string;
 }
 
 interface VineRopeEntry {
@@ -2176,6 +2220,7 @@ export function buildParkourMeshes(
     uHasNearSunShadow: nearCfg?.uHasNearSunShadow ?? { value: 0.0 },
     uNearShadowRadius: nearCfg?.uNearShadowRadius ?? { value: 18.0 },
     uNearShadowCenter: nearCfg?.uNearShadowCenter ?? { value: new THREE.Vector3() },
+    uShadowTapCount: nearCfg?.uShadowTapCount ?? { value: 9.0 },
   };
 
   // Group pieces cleanly by ParkourPieceKind in canonical order.
@@ -2372,6 +2417,7 @@ export function buildParkourMeshes(
                   styleCode: cue.styleCode,
                   wetness: cue.wetness,
                   groundOffsetM: -1.0,
+                  colorHex: cue.colorHex,
                 });
               }
             } else {
@@ -2460,7 +2506,7 @@ export function buildParkourMeshes(
   let vineArchMesh: THREE.InstancedMesh | null = null;
   if (vineArchEntries.length > 0) {
     const archGeo = buildVineArchGeometry();
-    const archMat = makeMaterial(SKIRT_MATERIAL_SPEC, sharedUniforms);
+    const archMat = makeMaterial(VINE_ARCH_MATERIAL_SPEC, sharedUniforms);
     const archCueArray = new Float32Array(vineArchEntries.length * 4);
     const archCueAttr = new THREE.InstancedBufferAttribute(archCueArray, 4);
     const archGroundArray = new Float32Array(vineArchEntries.length);
@@ -2474,7 +2520,6 @@ export function buildParkourMeshes(
     mesh.receiveShadow = receiveShadow;
     mesh.count = vineArchEntries.length;
 
-    _color.setHex(0x6b5842);
     for (let i = 0; i < vineArchEntries.length; i++) {
       const e = vineArchEntries[i];
       _pos.set(e.x, e.y, e.z);
@@ -2482,9 +2527,10 @@ export function buildParkourMeshes(
       _scale.set(e.sx, e.sy, e.sz);
       _mat4.compose(_pos, _quat, _scale);
       mesh.setMatrixAt(i, _mat4);
+      _color.set(e.colorHex ?? '#6dd17f');
       mesh.setColorAt(i, _color);
       const off = i * 4;
-      archCueArray[off] = 0.0;
+      archCueArray[off] = 0.85;
       archCueArray[off + 1] = e.styleCode;
       archCueArray[off + 2] = e.wetness;
       archCueArray[off + 3] = e.sy;
@@ -2648,6 +2694,13 @@ export function buildParkourMeshes(
       }
       if (typeof radiusM === 'number' && Number.isFinite(radiusM) && radiusM > 0) {
         sharedUniforms.uNearShadowRadius.value = radiusM;
+      }
+    },
+
+    setShadowTapCount(taps: number): void {
+      if (disposed) return;
+      if (typeof taps === 'number' && Number.isFinite(taps)) {
+        sharedUniforms.uShadowTapCount.value = Math.max(1, Math.min(9, Math.round(taps)));
       }
     },
 

@@ -145,7 +145,7 @@ export const PILOT_CHAIN_CONFIGS: Readonly<Record<SecondaryChainName, VerletChai
     segmentLength: 0.112,
     dualPinned: false,
     dampingPer60Hz: 0.885,
-    bendStiffness: 18.0,
+    bendStiffness: 7.5,
     aeroDragGain: 2.25,
     flutterGain: 7.5,
     flutterHz: 4.1,
@@ -155,8 +155,8 @@ export const PILOT_CHAIN_CONFIGS: Readonly<Record<SecondaryChainName, VerletChai
     maxStretchRatio: 1.05,
     maxAngleRad: 1.32,
     capsuleMargin: 0.016,
-    // Cleanly routes off right (+X) flank clear of dorsal cyan chevron (pilot forward is -Z -> -0.59 is +Z aft).
-    restDirLocal: [0.46, -0.66, -0.59],
+    // Cleanly routes off right (+X) flank clear of dorsal cyan chevron (pilot forward is -Z -> -0.49 is +Z aft).
+    restDirLocal: [0.30, -0.82, -0.49],
     fallbackPushLocal: [0.76, 0.08, -0.64],
     catenaryBowM: 0.0,
     phaseSeed: 1.15,

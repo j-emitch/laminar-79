@@ -60,6 +60,7 @@ body {
   --hmd-shadow-cyan: 0 0 3px rgba(0, 4, 8, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.82), -1px 0 2px rgba(0, 0, 0, 0.82), 0 0 9px rgba(66, 255, 210, 0.52);
   --hmd-shadow-amber: 0 0 3px rgba(10, 4, 0, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.82), -1px 0 2px rgba(0, 0, 0, 0.82), 0 0 10px rgba(255, 202, 88, 0.56);
   --hmd-shadow-crimson: 0 0 3px rgba(16, 0, 4, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.88), 1px 0 2px rgba(0, 0, 0, 0.85), -1px 0 2px rgba(0, 0, 0, 0.85), 0 0 12px rgba(255, 75, 114, 0.78);
+  --hud-alert-top: 31.0%;
 }
 
 #hud-root {
@@ -776,7 +777,7 @@ body {
 /* --- Collimated Helmet Visor Hazard Warning Optics & Whisper-Crisp Atmospheric Cues (ZERO pills!) --- */
 .hud-alert-stack {
   position: absolute;
-  top: 31.0%;
+  top: var(--hud-alert-top, 31.0%);
   width: min(560px, 54vw);
   text-align: center;
   left: 50%;
@@ -890,7 +891,7 @@ body {
 /* Shared upper visor band keeps radio and alerts clear of the 3D overhead compass and flight path. */
 .hud-radio {
   position: absolute;
-  top: 28%;
+  top: var(--hud-alert-top, 31.0%);
   left: 50%;
   transform: translateX(-50%);
   max-width: min(720px, 72vw);
@@ -933,20 +934,20 @@ body {
 
 /* Leave the lower edge of the rear-view mirror clear during crew flight and alert banners. */
 .crew-flight .hud-alert-stack {
-  top: 31.0%;
+  top: var(--hud-alert-top, 31.0%);
 }
 
 .crew-flight .hud-radio {
-  top: 29.5%;
+  top: calc(var(--hud-alert-top, 31.0%) + 0.5%);
 }
 
 @media (min-height: 680px) {
   .crew-flight .hud-alert-stack {
-    top: 31.0%;
+    top: var(--hud-alert-top, 31.0%);
   }
 
   .crew-flight .hud-radio {
-    top: 31%;
+    top: calc(var(--hud-alert-top, 31.0%) + 0.5%);
   }
 }
 
@@ -1182,7 +1183,7 @@ body {
 }
 
 .hud-directive-banner.stage-hero {
-  top: 31.0%;
+  top: var(--hud-alert-top, 31.0%);
   width: min(540px, 54vw);
 }
 
@@ -2149,7 +2150,7 @@ select:focus-visible,
 .space-pill--corridor.corr-steep-hot {
   border-color: rgba(255, 75, 114, 0.9);
   background: rgba(38, 8, 16, 0.72);
-  color: #ff9cb0;
+  color: #ffb0c2;
 }
 
 .space-pill--corridor.corr-shallow {

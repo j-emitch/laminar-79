@@ -256,9 +256,11 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
 
       const mat = coneMesh.material as THREE.ShaderMaterial;
       expect(mat.blending).toBe(THREE.NormalBlending);
+      expect(mat.vertexShader).toContain('varying vec3 vLocalPos;');
+      expect(mat.fragmentShader).toContain('localFromEye');
       expect(mat.fragmentShader).toContain('offAxis');
       expect(mat.fragmentShader).toContain('centerClear');
-      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.68)');
+      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.66)');
 
       // Check peak intensity at M 0.99..1.04 sits cleanly inside [0.55, 0.85] without whiteout glare
       const { craft } = createCalibrationSim();
@@ -302,29 +304,26 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
 
   it('positions .hud-alert-stack at top 31% and .stage-hero at 31% while preserving .crew-flight .hud-radio', () => {
     const css = fs.readFileSync(path.join(REPO_ROOT, 'src/style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-    const parseTopPct = (block: string): number | null => {
-      const m = block.match(/\btop\s*:\s*([0-9.]+)%/i);
-      return m ? parseFloat(m[1]) : null;
-    };
+    expect(css).toMatch(/--hud-alert-top\s*:\s*31(?:\.0+)?%/i);
 
     const baseAlert = css.match(/\.hud-alert-stack\s*\{([^}]*)\}/);
     expect(baseAlert, 'base .hud-alert-stack rule must exist').not.toBeNull();
-    expect(parseTopPct(baseAlert![1])).toBe(31);
+    expect(baseAlert![1]).toMatch(/\btop\s*:\s*var\(\s*--hud-alert-top\s*,\s*31(?:\.0+)?%\s*\)/i);
 
     const crewAlertMatches = [...css.matchAll(/\.crew-flight\s+\.hud-alert-stack\s*\{([^}]*)\}/g)];
     expect(crewAlertMatches.length).toBeGreaterThanOrEqual(2);
     for (const m of crewAlertMatches) {
-      expect(parseTopPct(m[1])).toBe(31);
+      expect(m[1]).toMatch(/\btop\s*:\s*var\(\s*--hud-alert-top\s*,\s*31(?:\.0+)?%\s*\)/i);
     }
 
     const heroRule = css.match(/\.hud-directive-banner\.stage-hero\s*\{([^}]*)\}/);
     expect(heroRule, '.hud-directive-banner.stage-hero rule must exist').not.toBeNull();
-    expect(parseTopPct(heroRule![1])).toBe(31);
+    expect(heroRule![1]).toMatch(/\btop\s*:\s*var\(\s*--hud-alert-top\s*,\s*31(?:\.0+)?%\s*\)/i);
 
     const crewRadioMatches = [...css.matchAll(/\.crew-flight\s+\.hud-radio\s*\{([^}]*)\}/g)];
     expect(crewRadioMatches.length).toBeGreaterThanOrEqual(2);
-    expect(parseTopPct(crewRadioMatches[0][1])).toBe(29.5);
-    expect(parseTopPct(crewRadioMatches[1][1])).toBe(31);
+    expect(crewRadioMatches[0][1]).toMatch(/\btop\s*:\s*calc\(\s*var\(\s*--hud-alert-top\s*,\s*31(?:\.0+)?%\s*\)\s*\+\s*0\.5%\s*\)/i);
+    expect(crewRadioMatches[1][1]).toMatch(/\btop\s*:\s*calc\(\s*var\(\s*--hud-alert-top\s*,\s*31(?:\.0+)?%\s*\)\s*\+\s*0\.5%\s*\)/i);
   });
 
   it('displays TPS SKIN temperature on #hud-planet-chip during reentry, VAC in orbit, and normal °C otherwise', () => {

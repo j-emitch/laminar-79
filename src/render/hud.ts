@@ -18,7 +18,7 @@ import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { FLIGHT_WORLDS, type FlightState, type FlightWorld } from '../sim/flightMastery';
 import type { HarmonicScannerOutput, ScannerBearingCone } from '../sim/discoveryAtlas';
 import type { FluidSimEngine, SpaceDynamicsTelemetry } from '../sim/engine';
-import { bodyAxes, clamp, vLen, vNorm, vSub } from '../sim/math';
+import { bodyAxes, clamp, smoothstep, vLen, vNorm, vSub } from '../sim/math';
 import type { OrbitingBodyRuntime, SimSignals } from '../sim/types';
 import type {
   CameraMode,
@@ -225,7 +225,28 @@ function isTransientCameraToastText(text: string): boolean {
   );
 }
 
-function formatWrongModeHint(
+function formatWrongModeToken(token: string, onFoot: boolean, mode: VehicleMode): string {
+  switch (token) {
+    case 'on_foot':
+      return onFoot ? 'STEP ONTO DRY LAND' : 'ON FOOT [7]';
+    case 'parkour':
+      return onFoot ? 'CHAIN PARKOUR VERB [SPACE/C]' : 'PARKOUR CHAIN [7 · SPACE/C]';
+    case 'hoverboard':
+      return 'HOVERBOARD [4]';
+    case 'windsurf':
+      return 'WINDSURF [5]';
+    case 'aircraft':
+      return 'AIRCRAFT [O]';
+    case 'low_pass':
+      return mode === 'aircraft' ? 'DESCEND FOR LOW PASS (<95M)' : 'LOW PASS IN AIRCRAFT [O]';
+    case 'submerged':
+      return onFoot ? 'DIVE [C]' : 'DIVE ON FOOT [7]';
+    default:
+      return token.replace(/_/g, ' ').toUpperCase();
+  }
+}
+
+export function formatWrongModeHint(
   raw: string | null | undefined,
   mode: VehicleMode = 'aircraft'
 ): string {
@@ -233,6 +254,49 @@ function formatWrongModeHint(
   const cleaned = raw.trim().toLowerCase();
   if (!cleaned) return '';
   const onFoot = mode === 'on_foot';
+  if (cleaned.includes('/')) {
+    const parts = cleaned
+      .split('/')
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (parts.length === 1) {
+      return formatWrongModeHint(parts[0], mode);
+    }
+    if (parts.length > 1) {
+      const uniqueLabels: string[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const label = formatWrongModeToken(parts[i], onFoot, mode);
+        if (label && !uniqueLabels.includes(label)) {
+          uniqueLabels.push(label);
+        }
+      }
+      if (uniqueLabels.length === 1) {
+        const single = parts[0];
+        if (
+          single === 'low_pass' ||
+          single === 'submerged' ||
+          single === 'parkour' ||
+          single === 'on_foot'
+        ) {
+          return formatWrongModeHint(single, mode);
+        }
+        return `RESONANCE DETECTED · SWITCH TO ${uniqueLabels[0]}`;
+      }
+      if (uniqueLabels.length > 1) {
+        const allSwitchModes = parts.every(
+          (p) =>
+            p === 'hoverboard' ||
+            p === 'windsurf' ||
+            p === 'aircraft' ||
+            (p === 'on_foot' && !onFoot)
+        );
+        return allSwitchModes
+          ? `RESONANCE DETECTED · SWITCH TO ${uniqueLabels.join(' / ')}`
+          : `RESONANCE DETECTED · ${uniqueLabels.join(' / ')}`;
+      }
+    }
+    return '';
+  }
   switch (cleaned) {
     case 'on_foot':
       return onFoot
@@ -246,6 +310,8 @@ function formatWrongModeHint(
       return 'RESONANCE DETECTED · SWITCH TO HOVERBOARD [4]';
     case 'windsurf':
       return 'RESONANCE DETECTED · SWITCH TO WINDSURF [5]';
+    case 'aircraft':
+      return 'RESONANCE DETECTED · SWITCH TO AIRCRAFT [O]';
     case 'low_pass':
       return mode === 'aircraft'
         ? 'RESONANCE DETECTED · DESCEND FOR LOW PASS (<95M)'
@@ -255,7 +321,7 @@ function formatWrongModeHint(
         ? 'RESONANCE DETECTED · DIVE [C]'
         : 'RESONANCE DETECTED · DIVE ON FOOT [7]';
     default:
-      return `RESONANCE DETECTED · ${raw.trim().toUpperCase()}`;
+      return `RESONANCE DETECTED · ${raw.trim().replace(/_/g, ' ').toUpperCase()}`;
   }
 }
 
@@ -923,6 +989,7 @@ export class FlightHud {
   private lastRangefinderVis = false;
   private lastRangefinderLocked = false;
   private lastRangefinderText = '';
+  private lastAlertTopPct = 31.0;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -1744,12 +1811,34 @@ export class FlightHud {
     return this.vhfBlackoutActive;
   }
 
+  private setAlertTopPct(pct: number): void {
+    const raw = clamp(Number.isFinite(pct) ? pct : 31.0, 31.0, 38.2);
+    const rounded = Math.round(raw * 2) / 2;
+    const quantized = rounded >= 38.0 ? 38.2 : rounded;
+    if (quantized === this.lastAlertTopPct) return;
+    this.lastAlertTopPct = quantized;
+    this.root.style?.setProperty?.('--hud-alert-top', `${quantized.toFixed(1)}%`);
+  }
+
+  private clearAircraftScannerLabelDom(): void {
+    this.lastAircraftScanCone = 'NONE';
+    this.lastAircraftScanStrong = false;
+    if (this.aircraftScannerLabelEl.textContent !== '') {
+      this.aircraftScannerLabelEl.textContent = '';
+    }
+  }
+
   /**
    * Hide or restore cockpit visor symbology while riding amphibious speeders, on foot, or boarding transitions.
    */
   public setSpeederModeActive(active: boolean): void {
     const next = Boolean(active);
-    if (next === this.speederModeActive) return;
+    if (next === this.speederModeActive) {
+      if (next) {
+        this.clearAircraftScannerLabelDom();
+      }
+      return;
+    }
     this.speederModeActive = next;
     const disp = next ? 'none' : '';
     this.canopySvgEl.style.display = disp;
@@ -1761,12 +1850,14 @@ export class FlightHud {
     this.directiveBannerEl.style.display = disp;
     this.insightEl.style.display = disp;
     if (next) {
+      this.setAlertTopPct(31.0);
       this.hideMarkerPoolFrom(0);
       this.hideSpaceCuesDom();
       if (this.lastAircraftScanVis) {
         this.lastAircraftScanVis = false;
         this.aircraftScannerEl.hidden = true;
       }
+      this.clearAircraftScannerLabelDom();
       // Clear stale cockpit VHF captions/bearings on dismount without wiping a fresh exterior bark.
       if (this.radioCaptionFromCockpit || this.bearingSource) {
         this.clearRadio();
@@ -1785,6 +1876,9 @@ export class FlightHud {
       if (next && this.lastAircraftScanVis) {
         this.lastAircraftScanVis = false;
         this.aircraftScannerEl.hidden = true;
+      }
+      if (next) {
+        this.clearAircraftScannerLabelDom();
       }
     }
   }
@@ -1816,7 +1910,10 @@ export class FlightHud {
       this.lastAircraftScanVis = show;
       this.aircraftScannerEl.hidden = !show;
     }
-    if (!show || !scanner) return;
+    if (!show || !scanner) {
+      this.clearAircraftScannerLabelDom();
+      return;
+    }
 
     const rawStrength = scanner.signalStrength;
     const strength = Number.isFinite(rawStrength) ? clamp(rawStrength, 0, 1) : 0;
@@ -1888,6 +1985,10 @@ export class FlightHud {
     }
     if (!show || !data) {
       this.resetSpeederTrickBannerDom();
+      this.lastSpeederTransitionVis = null;
+      if (this.speederHintEl.textContent !== '') {
+        this.speederHintEl.textContent = '';
+      }
       return;
     }
 
@@ -2188,6 +2289,14 @@ export class FlightHud {
         this.lastOnFootToolPromptVis = false;
         this.onFootToolPromptEl.hidden = true;
       }
+      if (this.lastOnFootToolPromptText !== '' || this.onFootToolPromptEl.textContent !== '') {
+        this.lastOnFootToolPromptText = '';
+        this.onFootToolPromptEl.textContent = '';
+      }
+      if (this.lastOnFootSurface !== '' || this.onFootSurfaceEl.textContent !== '') {
+        this.lastOnFootSurface = '';
+        this.onFootSurfaceEl.textContent = '';
+      }
       if (this.lastOnFootBreathVis) {
         this.lastOnFootBreathVis = false;
         this.onFootBreathBarEl.hidden = true;
@@ -2240,6 +2349,10 @@ export class FlightHud {
       this.speederStripEl.hidden = true;
       this.speederStripEl.style.display = 'none';
       this.resetSpeederTrickBannerDom();
+      this.lastSpeederTransitionVis = null;
+      if (this.speederHintEl.textContent !== '') {
+        this.speederHintEl.textContent = '';
+      }
     }
     this.setSpeederModeActive(true);
     this.setOnFootStripVisible(true);
@@ -2405,6 +2518,9 @@ export class FlightHud {
     if (showToolPrompt && toolPromptClean !== this.lastOnFootToolPromptText) {
       this.lastOnFootToolPromptText = toolPromptClean;
       this.onFootToolPromptEl.textContent = toolPromptClean;
+    } else if (!showToolPrompt && (this.lastOnFootToolPromptText !== '' || this.onFootToolPromptEl.textContent !== '')) {
+      this.lastOnFootToolPromptText = '';
+      this.onFootToolPromptEl.textContent = '';
     }
 
     // 4b. Contextual [E] interact prompt (supports non-[E] hazard warnings, missing-tool hints & ACTION · LABEL (XX%) hold progress)
@@ -3608,6 +3724,49 @@ export class FlightHud {
           spaceTel.reentryForces.skipLiftAccel > 0.5)
     );
     const playerSpeed = Math.hypot(player.vel.x, player.vel.y, player.vel.z);
+    // Keep upper visor alerts/radio/hero banners clear of the rear-view mirror bezel under boost/supercruise FOV surge
+    const boostLevelVal = clamp(
+      signals.playerBoostLevel ?? player.aero.boostLevel ?? (boostActive ? 1 : 0),
+      0,
+      1
+    );
+    const karmanSurge = smoothstep(0.65, 1.08, karmanFrac);
+    const apexKineticBoost = clamp(
+      (chainRank / 5) * 2.6 + whipPulse * 2.2 + karmanSurge * 1.8,
+      0,
+      7.0
+    );
+    const soarFovSurge = Math.min(
+      14.5,
+      clamp(player.aero.soarBoostPulse ?? 0, 0, 1) * 3.6 +
+        clamp(slingshotPulse, 0, 1) * 4.4 +
+        boostLevelVal * 7.2 +
+        whipPulse * 3.2 +
+        apexKineticBoost
+    );
+    const expectedCockpitFov = clamp(
+      84 + clamp(((player.aero.airspeed ?? 0) - 50) / 110, 0, 1) * 10.0 + soarFovSurge,
+      84,
+      106
+    );
+    const liveCamFovRaw = (renderer.camera as { fov?: number } | undefined)?.fov;
+    const liveCamFov =
+      typeof liveCamFovRaw === 'number' && Number.isFinite(liveCamFovRaw) ? liveCamFovRaw : 0;
+    const nonAtmoBonus =
+      atmoLayer === 'STRATOSPHERE' ||
+      atmoLayer === 'MESOSPHERE' ||
+      atmoLayer === 'EXOSPHERE' ||
+      karmanFrac >= 0.35
+        ? 4.0
+        : 0;
+    const effectiveMach = karmanFrac >= 1.0 ? 0 : (spaceTel?.machNumber ?? mach);
+    const machBonus = effectiveMach >= 0.78 ? clamp((effectiveMach - 0.78) / 0.28, 0, 1) * 5.0 : 0;
+    const lowGLiftBonus = gVal < 0.8 ? clamp((0.8 - gVal) / 1.2, 0, 1) * 2.2 : 0;
+    const effectiveMirrorFov =
+      Math.max(expectedCockpitFov, liveCamFov) + nonAtmoBonus + machBonus + lowGLiftBonus;
+    const mirrorFovT = clamp((effectiveMirrorFov - 89) / (102 - 89), 0, 1);
+    const mirrorClearPct = 31.0 + mirrorFovT * (38.2 - 31.0);
+    this.setAlertTopPct(mirrorClearPct);
     if (!this.spaceHudExternalOverride) {
       const isChorusFlight = Boolean(flight?.chorus) || Boolean(spaceTel?.gatedByChorus);
       const currentMode: VehicleMode =
@@ -3697,7 +3856,7 @@ export class FlightHud {
       const corrColor =
         entryCorridor === 'STEEP'
           ? reentryHeat > 0.3
-            ? '#ff859d'
+            ? '#ffb0c2'
             : '#ffaa44'
           : entryCorridor === 'SHALLOW'
             ? '#ffbe4d'
@@ -3721,7 +3880,7 @@ export class FlightHud {
       }
       const steepHot = entryCorridor === 'STEEP' && reentryHeat > 0.32;
       const orbitalColor = steepHot
-        ? '#ff859d'
+        ? '#ffb0c2'
         : reentryHeat > 0.32
           ? '#ff7a45'
           : karmanFrac >= 0.95
@@ -4477,7 +4636,9 @@ export class FlightHud {
     const alertLeft = w * 0.24;
     const alertRight = w * 0.76;
     const alertSafeY =
-      (heroActive ? Math.max(336, Math.round(h * 0.47)) : Math.max(258, Math.round(h * 0.36))) +
+      (heroActive
+        ? Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))
+        : Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))) +
       Math.max(0, m.topExtent - 14);
     if (alertActive && m.x + m.halfW * 0.6 > alertLeft && m.x - m.halfW * 0.6 < alertRight) {
       if (m.y < alertSafeY) {

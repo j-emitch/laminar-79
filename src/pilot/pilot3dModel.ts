@@ -1476,16 +1476,16 @@ export function createPilot3DModel(
     spinePivot.add(foreGroup);
 
     addColoredPart(foreGroup, new THREE.SphereGeometry(0.045, 10, 8), COL_SUIT_RIB, 0, 0, 0);
-    const foreArmGeo = new THREE.CylinderGeometry(0.044, 0.026, FORE_ARM_LEN, 12);
-    foreArmGeo.scale(1.0, 1.0, 0.62);
+    const foreArmGeo = new THREE.CylinderGeometry(0.044, 0.031, FORE_ARM_LEN, 12);
+    foreArmGeo.scale(1.0, 1.0, 0.72);
     foreArmGeo.translate(0, -FORE_ARM_LEN * 0.5, 0);
     addColoredPart(foreGroup, foreArmGeo, COL_SUIT, 0, 0, 0);
-    const cuffGeo = new THREE.CylinderGeometry(0.036, 0.028, 0.068, 12);
-    cuffGeo.scale(0.95, 1.0, 0.62);
+    const cuffGeo = new THREE.CylinderGeometry(0.036, 0.032, 0.068, 12);
+    cuffGeo.scale(0.95, 1.0, 0.72);
     addColoredPart(foreGroup, cuffGeo, COL_LEATHER, 0, -FORE_ARM_LEN + 0.034, 0);
     const wristPipeGeo = new THREE.TorusGeometry(0.035, 0.004, 6, 14);
     wristPipeGeo.rotateX(Math.PI * 0.5);
-    wristPipeGeo.scale(0.95, 1.0, 0.62);
+    wristPipeGeo.scale(0.95, 1.0, 0.72);
     addColoredPart(foreGroup, wristPipeGeo, COL_BRASS, 0, -FORE_ARM_LEN + 0.066, 0);
 
     // Subtle 1979 LED wristwatch telemetry indicator on left cuff (1P & cockpit continuity!)
@@ -1583,17 +1583,27 @@ export function createPilot3DModel(
         disposableGeometries: tmpDistOwned,
         sharedCacheGeometries: tempGeos,
       });
-      let proxGeo: THREE.BufferGeometry | null = null;
-      let distGeo: THREE.BufferGeometry | null = null;
-      tmpProx.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh && m.geometry) proxGeo = m.geometry;
-      });
-      tmpDist.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh && m.geometry) distGeo = m.geometry;
-      });
-      const skinnedGeo = trackGeo(mergeTwoBoneSkinnedGeometry(proxGeo!, distGeo!));
+      const extractBakedGeo = (root: THREE.Group, owned: Set<THREE.BufferGeometry>): THREE.BufferGeometry => {
+        let out: THREE.BufferGeometry | null = null;
+        root.updateMatrixWorld(true);
+        const ident = new THREE.Matrix4();
+        root.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh || !m.geometry) return;
+          if (m.matrixWorld.equals(ident)) {
+            out = m.geometry;
+          } else {
+            const g = m.geometry.clone();
+            g.applyMatrix4(m.matrixWorld);
+            owned.add(g);
+            out = g;
+          }
+        });
+        return out!;
+      };
+      const proxGeo = extractBakedGeo(tmpProx, tmpProxOwned);
+      const distGeo = extractBakedGeo(tmpDist, tmpDistOwned);
+      const skinnedGeo = trackGeo(mergeTwoBoneSkinnedGeometry(proxGeo, distGeo));
       for (const g of tmpProxOwned) g.dispose();
       for (const g of tmpDistOwned) g.dispose();
 
@@ -2746,6 +2756,39 @@ export function createPilot3DModel(
         applyGaitFootToPose(targetPose.rightFootPos, targetPose.rightFootRot, gaitFrame.rightFoot, 0.132, strideScale, toeRollR, true);
         applyGaitArmsToPose(gaitFrame, -1, targetPose.leftHandPos, targetPose.leftHandRot);
         applyGaitArmsToPose(gaitFrame, 1, targetPose.rightHandPos, targetPose.rightHandRot);
+        if (pose === 'crouching') {
+          const speedMps = Math.hypot(locState.forwardSpeedMps, locState.lateralSpeedMps);
+          if (speedMps < 0.15) {
+            const symBlend = 1 - smoothstep01(speedMps / 0.15);
+            targetPose.pelvisPos.x = lerp(targetPose.pelvisPos.x, leanX * 0.04, symBlend);
+            targetPose.pelvisRot.y = lerp(targetPose.pelvisRot.y, 0, symBlend);
+            targetPose.pelvisRot.z = lerp(targetPose.pelvisRot.z, -leanX * 0.12, symBlend);
+            targetPose.spineRot.y = lerp(targetPose.spineRot.y, 0, symBlend);
+            targetPose.spineRot.z = lerp(targetPose.spineRot.z, -leanX * 0.1, symBlend);
+            targetPose.headRot.y = lerp(targetPose.headRot.y, 0, symBlend);
+            targetPose.headRot.z = lerp(targetPose.headRot.z, -targetPose.spineRot.z * 0.35, symBlend);
+            targetPose.leftHandPos.set(
+              lerp(targetPose.leftHandPos.x, -0.25, symBlend),
+              lerp(targetPose.leftHandPos.y, 0.08 + breath * 0.004, symBlend),
+              lerp(targetPose.leftHandPos.z, -0.26, symBlend)
+            );
+            targetPose.rightHandPos.set(
+              lerp(targetPose.rightHandPos.x, 0.25, symBlend),
+              lerp(targetPose.rightHandPos.y, 0.08 + breath * 0.004, symBlend),
+              lerp(targetPose.rightHandPos.z, -0.26, symBlend)
+            );
+            targetPose.leftHandRot.set(
+              lerp(targetPose.leftHandRot.x, 0.12, symBlend),
+              lerp(targetPose.leftHandRot.y, -1.28, symBlend),
+              lerp(targetPose.leftHandRot.z, -0.45, symBlend)
+            );
+            targetPose.rightHandRot.set(
+              lerp(targetPose.rightHandRot.x, 0.12, symBlend),
+              lerp(targetPose.rightHandRot.y, 1.28, symBlend),
+              lerp(targetPose.rightHandRot.z, 0.45, symBlend)
+            );
+          }
+        }
 
         targetPose.leftElbowPole.set(-0.62, -0.45, 0.64);
         targetPose.rightElbowPole.set(0.62, -0.45, 0.64);
@@ -2759,7 +2802,7 @@ export function createPilot3DModel(
       case 'sliding': {
         const s = Math.sin(safePhase);
         // Low reclined baseball slide: 1P eye strictly in [0.72, 0.82]m, chest clear of near plane, lead boot framed high
-        targetPose.pelvisPos.set(leanX * 0.08, 0.18, -0.06);
+        targetPose.pelvisPos.set(leanX * 0.08, 0.165, -0.06);
         targetPose.pelvisRot.set(0.56, 0.12, -0.1 - leanX * 0.16);
         targetPose.spineRot.set(0.40 + breath * 0.015, -0.16, 0.08 - leanX * 0.1);
         targetPose.headRot.set(-0.86, 0.06, 0.04);
@@ -2831,8 +2874,8 @@ export function createPilot3DModel(
         targetPose.rightFootPos.set(0.15, ANKLE_HEIGHT + reachL * 0.34, -0.24 - reachL * 0.12);
         targetPose.leftFootRot.set(-0.28, 0.05, 0);
         targetPose.rightFootRot.set(-0.28, -0.05, 0);
-        targetPose.leftHandPos.set(-0.23, 0.48 + reachL * 0.34, -0.28);
-        targetPose.rightHandPos.set(0.23, 0.48 + reachR * 0.34, -0.28);
+        targetPose.leftHandPos.set(-0.27, 0.48 + reachL * 0.34, -0.34);
+        targetPose.rightHandPos.set(0.27, 0.48 + reachR * 0.34, -0.34);
         targetPose.leftHandRot.set(1.25, 0.08, -0.08);
         targetPose.rightHandRot.set(1.25, -0.08, 0.08);
         targetPose.leftElbowPole.set(-0.58, -0.42, 0.7);
@@ -2974,27 +3017,27 @@ export function createPilot3DModel(
       case 'vine_swing': {
         const s = Math.sin(safePhase);
         // Right-hand rule around +X: +spineRot.x tilts torso (+Y) backward toward +Z.
-        // At forward apex (poleFwdT=1): Δsh.z ≈ -0.09m (zero wrist ext clamp across [-0.85, +0.85])
-        // and Δeye.z ≈ +0.03m (keeps eye-to-rope >= 0.33m, width <= 4.5% / 5.5%, 1P clearance >= 0.17m).
+        // At forward apex (poleFwdT=1): leaning back +0.48 keeps eye-to-rope >= 0.35m and width @ +0.22 rad <= 5.2%.
         const poleFwdT = smoothstep01((s - 0.30) / 0.52);
         const poleBackT = smoothstep01((-s - 0.30) / 0.52);
-        // Unified 1P/3P vine hang matching parkourEngine aft=0.40m, state.y=ropeEndY-1.66m, frontBias=0.018m
-        targetPose.pelvisPos.set(0, 0.873 + Math.abs(s) * 0.025, 0.05 - poleFwdT * 0.255);
+        // Unified 1P/3P vine hang matching parkourEngine aft=0.37m, state.y=ropeEndY-1.66m, frontBias=0.066m, stack=0.14m
+        targetPose.pelvisPos.set(0, 0.873 + Math.abs(s) * 0.025, 0.05 - poleFwdT * 0.245);
         targetPose.pelvisRot.set(0.04 + s * 0.04, 0, 0);
-        targetPose.spineRot.set(0.01 + s * 0.015 + poleFwdT * 0.42, 0, 0);
-        targetPose.headRot.set(0.12 - poleFwdT * 0.34, 0, 0);
+        targetPose.spineRot.set(0.01 + s * 0.015 + poleFwdT * 0.45, 0, 0);
+        targetPose.headRot.set(0.12 - poleFwdT * 0.36, 0, 0);
         targetPose.leftFootPos.set(-0.11, 0.24 + Math.max(0, s) * 0.08, 0.24 + s * 0.14);
         targetPose.rightFootPos.set(0.11, 0.26 + Math.max(0, -s) * 0.08, 0.28 + s * 0.14);
         targetPose.leftFootRot.set(-0.48, 0.04, 0);
         targetPose.rightFootRot.set(-0.45, -0.04, 0);
-        targetPose.leftHandPos.set(-0.016, 0.632, -0.382);
-        targetPose.rightHandPos.set(0.016, 0.732, -0.382);
+        targetPose.leftHandPos.set(-0.003, 0.617, -0.335);
+        targetPose.rightHandPos.set(0.003, 0.75, -0.335);
         targetPose.leftHandRot.set(1.32, 0.26, -0.18);
         targetPose.rightHandRot.set(1.35, -0.10, 0.08);
-        const poleXMag = 0.38 - poleBackT * 0.38;
-        const poleZ = 0.04 + poleBackT * 0.30;
-        targetPose.leftElbowPole.set(-poleXMag, -0.92, poleZ);
-        targetPose.rightElbowPole.set(poleXMag, -0.92, poleZ);
+        const poleXMag = 0.64 - poleBackT * 0.50;
+        const poleY = -0.84 - poleBackT * 0.08;
+        const poleZ = 0.06 + poleBackT * 0.28;
+        targetPose.leftElbowPole.set(-poleXMag, poleY, poleZ);
+        targetPose.rightElbowPole.set(poleXMag, poleY, poleZ);
         targetPose.leftKneePole.set(-0.14, 0.15, -0.97);
         targetPose.rightKneePole.set(0.14, 0.15, -0.97);
         targetPose.fingerCurlL = 1.0;
@@ -3182,7 +3225,7 @@ export function createPilot3DModel(
 
     if (!locState.active) return;
 
-    const minPelvisY = pose === 'sliding' ? 0.16 : 0.28;
+    const minPelvisY = pose === 'sliding' ? 0.15 : 0.28;
     targetPose.pelvisPos.x += expressiveOut.pelvisOffset.x;
     targetPose.pelvisPos.y = Math.max(minPelvisY, targetPose.pelvisPos.y + expressiveOut.pelvisOffset.y);
     targetPose.pelvisPos.z += expressiveOut.pelvisOffset.z;
@@ -3783,7 +3826,11 @@ export function createPilot3DModel(
           } else {
             tmpWallBasisZ.normalize();
           }
-          tmpWallBasisZ.multiplyScalar(0.88).addScaledVector(tmpWallU1, vineSide * 0.475);
+          tmpWallBackDir.set(0, 0, -1).applyQuaternion(group.quaternion);
+          const pullT = smoothstep01(tmpWallU2.dot(tmpWallBackDir) / 0.25);
+          const backW = 0.5 + (0.88 - 0.5) * pullT;
+          const rightW = 0.866 + (0.475 - 0.866) * pullT;
+          tmpWallBasisZ.multiplyScalar(backW).addScaledVector(tmpWallU1, vineSide * rightW);
         } else {
           tmpWallBasisZ.set(0, 0, 1).applyQuaternion(group.quaternion);
         }
@@ -3795,16 +3842,16 @@ export function createPilot3DModel(
     }
     tmpQuatForeBaseInv.copy(foreBaseQ).invert();
     tmpPronDir.applyQuaternion(tmpQuatForeBaseInv);
-    if (tmpPronDir.x * tmpPronDir.x + tmpPronDir.z * tmpPronDir.z < 0.20) {
+    if (tmpPronDir.x * tmpPronDir.x + tmpPronDir.z * tmpPronDir.z < 0.04) {
       tmpPronDir.set(0, 0, 1).applyQuaternion(group.quaternion).applyQuaternion(tmpWorldSpineInvQuat).applyQuaternion(tmpQuatForeBaseInv);
       if (tmpPronDir.x * tmpPronDir.x + tmpPronDir.z * tmpPronDir.z < 1e-4) {
-        return clamp(prevPron, -3.05, 3.05);
+        return prevPron;
       }
     }
     let raw = Math.atan2(tmpPronDir.x, tmpPronDir.z);
     while (raw - prevPron > Math.PI) raw -= TWO_PI;
     while (raw - prevPron < -Math.PI) raw += TWO_PI;
-    return clamp(raw, -3.05, 3.05);
+    return raw;
   }
 
   function applyArmSlew(
@@ -4154,25 +4201,34 @@ export function createPilot3DModel(
           tmpWallU2.set(0, 1, 0);
         }
       }
-      // Dorsal +Z = normalize(0.88 * ropeBack + vineGripSide * 0.475 * pilotRight) orthogonalized
-      // against ropeU; with frontBias=0.018, gripLateral=0.016, mcp=1.15, pip=1.25 this keeps
-      // vForeZ.z > 0.20, palmDot >= 0.80, fMin >= 0.009, fMax <= 0.044, and thumbDotU ~0.70.
+      // Smoothly blend circumferential hammer grip (pullT=0: theta>=0, radial thumb +ropeU, dorsal 0.50/0.866)
+      // into overhead pull grip (pullT=1: theta<=-0.55, fingers -Y along +ropeU, dorsal 0.88/0.475) so forward-tilted
+      // rope never slams wrist deviation into ±30°.
       tmpWallBackDir.set(1, 0, 0).applyQuaternion(group.quaternion);
+      tmpPronDir.set(0, 0, -1).applyQuaternion(group.quaternion);
+      const pullT = smoothstep01(tmpWallU2.dot(tmpPronDir) / 0.25);
+      const backW = 0.5 + (0.88 - 0.5) * pullT;
+      const rightW = 0.866 + (0.475 - 0.866) * pullT;
       tmpWallBasisZ.crossVectors(tmpWallBackDir, tmpWallU2);
       if (tmpWallBasisZ.lengthSq() < 1e-6) {
         tmpWallBasisZ.set(0, 0, 1).applyQuaternion(group.quaternion);
       } else {
         tmpWallBasisZ.normalize();
       }
-      tmpWallBasisZ.multiplyScalar(0.88).addScaledVector(tmpWallBackDir, vineGripSide * 0.475);
+      tmpWallBasisZ.multiplyScalar(backW).addScaledVector(tmpWallBackDir, vineGripSide * rightW);
       tmpWallBasisZ.addScaledVector(tmpWallU2, -tmpWallBasisZ.dot(tmpWallU2));
       if (tmpWallBasisZ.lengthSq() < 1e-6) {
         tmpWallBasisZ.set(0, 0, 1).applyQuaternion(group.quaternion);
         tmpWallBasisZ.addScaledVector(tmpWallU2, -tmpWallBasisZ.dot(tmpWallU2));
       }
       tmpWallBasisZ.normalize();
-      tmpWallBasisY.copy(tmpWallU2).negate();
-      tmpWallBasisX.crossVectors(tmpWallBasisY, tmpWallBasisZ).normalize();
+      tmpWallU1.copy(tmpWallU2).multiplyScalar(vineGripSide);
+      tmpWallBackDir.crossVectors(tmpWallBasisZ, tmpWallU1).normalize();
+      const wrapAng = vineGripSide * pullT * (Math.PI * 0.5);
+      const cWrap = Math.cos(wrapAng);
+      const sWrap = Math.sin(wrapAng);
+      tmpWallBasisX.copy(tmpWallU1).multiplyScalar(cWrap).addScaledVector(tmpWallBackDir, sWrap).normalize();
+      tmpWallBasisY.crossVectors(tmpWallBasisZ, tmpWallBasisX).normalize();
       ikBasisMat.makeBasis(tmpWallBasisX, tmpWallBasisY, tmpWallBasisZ);
       tmpQuatWorldHand.setFromRotationMatrix(ikBasisMat);
       tmpQuatTargetH.multiplyQuaternions(tmpWorldSpineInvQuat, tmpQuatWorldHand);
@@ -4208,7 +4264,7 @@ export function createPilot3DModel(
         // Re-clamp against live forearm ROM so slerp lag never violates wrist limits
         clampWristSwingTwist(foreGroup.quaternion, tmpQuatTargetH);
       }
-      const hardStep = MAX_LEG_SLEW_RAD_S * dt;
+      const hardStep = 23.2 * dt;
       const dotHard = clamp(Math.abs(prevHandQ.dot(tmpQuatTargetH)), 0, 1);
       if (2 * Math.acos(dotHard) > hardStep) {
         tmpQuatSlew.multiplyQuaternions(foreGroup.quaternion, prevHandRelQ);
@@ -4278,20 +4334,20 @@ export function createPilot3DModel(
     let dy: number;
     let dz: number;
     if (pose === 'vine_swing') {
-      dx = side * (0.052 + 0.022 * recess);
-      dy = -(0.068 + 0.036 * recess);
-      dz = 0.0 + 0.072 * recess;
+      dx = side * 0.042;
+      dy = -(0.128 + 0.04 * recess);
+      dz = 0.0;
     } else if (pose === 'vaulting') {
       const fwdReach = clamp(-handTarget.z / 0.45, 0, 1);
       dx = side * (0.018 + 0.016 * Math.max(recess, fwdReach)) * recess;
       dy = -(0.028 + 0.026 * recess) * recess;
       dz = (0.055 + 0.024 * Math.max(recess, fwdReach)) * recess;
     } else {
-      // Base rearward pullback (+0.055..+0.079m) + lookdown recess & forward reach bias
+      // Base rearward pullback (+0.065..+0.089m) + lookdown recess & forward reach bias
       const fwdReach = clamp(-handTarget.z / 0.45, 0, 1);
       dx = side * (0.018 + 0.016 * Math.max(recess, fwdReach));
-      dy = -(0.028 + 0.026 * recess);
-      dz = 0.055 + 0.024 * Math.max(recess, fwdReach);
+      dy = -(0.042 + 0.026 * recess);
+      dz = 0.065 + 0.024 * Math.max(recess, fwdReach);
     }
 
     // Clamp scale t ∈ [0, 1] along (dx, dy, dz) so dist(sh + t * d, handTarget) <= 0.96 * (L1 + L2)
@@ -4829,13 +4885,18 @@ export function createPilot3DModel(
       tmpShR.y += expressiveOut.shoulderElevationOffsetM;
     }
 
-    if (firstPersonMode) {
-      // Pull 1P IK shoulder sockets smoothly rearward (+Z), down (-Y), and outward (±X)
-      // following lookdown recess and forward/overhead arm reach, clamped so dist(sh, hand) <= 0.96 * (L1 + L2).
-      const maxSpan = (pose === 'vine_swing' ? 0.970 : 0.96) * (UPPER_ARM_LEN + FORE_ARM_LEN);
+    if (firstPersonMode || pose === 'vine_swing') {
+      // Pull IK shoulder sockets smoothly rearward (+Z), down (-Y), and outward (±X)
+      // following lookdown recess and forward/overhead arm reach, clamped so dist(sh, hand) <= 0.96/0.97 * (L1 + L2).
+      // Applying the base offset in 3P vine_swing too keeps 1P/3P circumferential grip geometry identical.
+      const maxSpan = (pose === 'vine_swing' ? 0.97 : 0.96) * (UPPER_ARM_LEN + FORE_ARM_LEN);
       const maxSpanSq = maxSpan * maxSpan;
-      applyFirstPersonShoulderPullback(tmpShL, -1, currentPose.leftHandPos, current1PRecess, maxSpanSq, pose);
-      applyFirstPersonShoulderPullback(tmpShR, 1, currentPose.rightHandPos, current1PRecess, maxSpanSq, pose);
+      const effRecess =
+        !firstPersonMode || (pose === 'vine_swing' && locState.eyePitchRad >= -FP_CHEST_RECESS_START_RAD)
+          ? 0
+          : current1PRecess;
+      applyFirstPersonShoulderPullback(tmpShL, -1, currentPose.leftHandPos, effRecess, maxSpanSq, pose);
+      applyFirstPersonShoulderPullback(tmpShR, 1, currentPose.rightHandPos, effRecess, maxSpanSq, pose);
     }
 
     // Limited pole-stabilized 2-bone IK for arms (strict 0..142 deg elbow ROM).
@@ -4950,8 +5011,14 @@ export function createPilot3DModel(
     leftArm.indexFingerPivot.rotation.x =
       pose === 'wall_run_left' || pose === 'vaulting' ? 0 : currentPose.indexCurlL * fingerCurlScale;
     leftArm.indexPipBone.rotation.x = indexPipCurlL;
-    leftArm.thumbPivot.rotation.x =
-      pose === 'wall_run_left'
+    leftArm.thumbPivot.rotation.z = useVineGrip
+      ? -0.14
+      : pose === 'vaulting' && vaultPalmOrientL
+        ? -0.34
+        : -0.58;
+    leftArm.thumbPivot.rotation.x = useVineGrip
+      ? 0.88
+      : pose === 'wall_run_left'
         ? -0.08
         : pose === 'vaulting'
           ? -0.35
@@ -4974,8 +5041,14 @@ export function createPilot3DModel(
     rightArm.indexFingerPivot.rotation.x =
       pose === 'wall_run_right' || vaultPalmOrientR ? 0 : currentPose.indexCurlR * fingerCurlScale;
     rightArm.indexPipBone.rotation.x = indexPipCurlR;
-    rightArm.thumbPivot.rotation.x =
-      pose === 'wall_run_right'
+    rightArm.thumbPivot.rotation.z = useVineGrip
+      ? 0.14
+      : pose === 'vaulting' && vaultPalmOrientR
+        ? 0.34
+        : 0.58;
+    rightArm.thumbPivot.rotation.x = useVineGrip
+      ? 0.88
+      : pose === 'wall_run_right'
         ? -0.08
         : vaultPalmOrientR
           ? -0.35
@@ -5762,7 +5835,9 @@ export function createPilot3DModel(
           ? 0.65
           : pose === 'crouching'
             ? 0.35
-            : 0;
+            : pose === 'vine_swing'
+              ? 0.35
+              : 0;
       if (poseRecessFloor > recess) recess = poseRecessFloor;
     }
     current1PRecess = recess;

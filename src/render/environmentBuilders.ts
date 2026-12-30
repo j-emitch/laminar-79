@@ -2547,8 +2547,10 @@ export function buildHyperRealTerrain(
 
         vec3 sunKey = uSunColor * (ndl * 1.62 * totalSunVis);
         vec3 skyTopFill = mix(uSkyHorizon, uSkyZenith, 0.46);
-        // Cool sky-filled shadow bounce creates dramatic photographic sunlit vs shadowed relief!
-        vec3 hemiFill = mix(uGroundBounce * 0.52, skyTopFill * 0.72, N.y * 0.5 + 0.5) * (0.44 + 0.56 * combinedAO);
+        // Cool sky-filled shadow bounce creates dramatic photographic sunlit vs shadowed relief;
+        // realTimeSunShadow softly attenuates hemiFill so pilot/platform still ground shaded caldera terrain.
+        float realTimeHemiShadow = mix(0.82, 1.0, realTimeSunShadow);
+        vec3 hemiFill = mix(uGroundBounce * 0.52, skyTopFill * 0.72, N.y * 0.5 + 0.5) * (0.38 + 0.62 * combinedAO) * realTimeHemiShadow;
 
         // Physically balanced Blinn-Phong + Fresnel specular (obsidian glass, icebergs, snow sparkle, wet shore, sand glint)
         vec3 H = normalize(uSunDir + V);
@@ -3084,7 +3086,11 @@ export function buildHyperRealWater(
         float c = sqrt(${gravity} / k) * speed;
         vec2 d = normalize(dir);
         float f = k * (dot(d, p) - c * (uTime + ${SWELL_EPOCH}));
-        float a = (steepness / k) * ampScale;
+        float meshDist = length(p - uMeshCenterXZ);
+        float nyqStart = wavelength * 13.5;
+        float nyqEnd = wavelength * 25.0;
+        float bandFade = 1.0 - smoothstep(nyqStart, nyqEnd, meshDist);
+        float a = (steepness / k) * ampScale * bandFade;
 
         float cosF = cos(f);
         float sinF = sin(f);
@@ -4357,6 +4363,8 @@ export function buildWaterfallsAndMist(
           specCol.r = smoothstep(0.45, 0.78, bandT) + (1.0 - smoothstep(0.0, 0.18, bandT)) * 0.42;
           specCol.g = smoothstep(0.18, 0.48, bandT) * (1.0 - smoothstep(0.68, 0.96, bandT));
           specCol.b = (1.0 - smoothstep(0.22, 0.62, bandT));
+          float specLuma = dot(specCol, vec3(0.299, 0.587, 0.114));
+          specCol = mix(vec3(specLuma), specCol, 0.72);
 
           // Drift organic mist shimmer through the rainbow so it feels suspended in water droplets!
           float mistDrift = 0.55 + 0.45 * fbm2Fast(vec2(vUv.x * 3.8 + uSeed, vUv.y * 3.2 - uTime * 0.28));
@@ -4504,8 +4512,11 @@ export function buildWaterfallsAndMist(
         float wispErosion = smoothstep(0.36, 0.84, vaporA * 0.48 + vaporB * 0.34 + vaporC * 0.24);
 
         float r = clamp(sqrt(max(0.0, 1.0 - ndotv * ndotv)), 0.0, 1.0);
-        float radialFalloff = pow(max(1.0 - r, 0.0001), 2.2) * (1.0 - smoothstep(0.94, 1.0, r));
-        float softEdge = radialFalloff * wispErosion;
+        float edgeFbm = fbm3Fast(vaporCoord * 1.45 + vec3(0.0, vPhase * 2.1, uTime * 0.18));
+        float rWarped = clamp(r + (edgeFbm - 0.5) * 0.34, 0.0, 1.0);
+        float radialFalloff = pow(max(1.0 - rWarped, 0.0001), 2.2) * (1.0 - smoothstep(0.88, 1.0, rWarped));
+        float edgeAlphaMod = mix(0.35, 1.0, smoothstep(0.22, 0.78, edgeFbm));
+        float softEdge = radialFalloff * wispErosion * edgeAlphaMod;
         float nearFade = smoothstep(8.0, 28.0, distToCam);
         float effDist = max(0.0, distToCam - 420.0);
         float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
@@ -4849,15 +4860,21 @@ function addDroopingBoughSkirt(
       pushSmoothPropTri(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], 1.0, hMax);
     }
     if (addUnderside) {
-      const uY = yRim + 1.05;
+      const uY = yRim + 0.92;
       const phiA = (i / sides) * Math.PI * 2 + seed * 0.37;
       const phiB = ((i + 1) / sides) * Math.PI * 2 + seed * 0.37;
       const phiMid = ((i + 0.5) / sides) * Math.PI * 2 + seed * 0.37;
+      // Softly angled outward-down normals prevent harsh black geometric underside triangles
+      const uRad = 0.62;
+      const uNy = -0.58;
+      const uLen = Math.hypot(uRad, uNy);
+      const uRN = uRad / uLen;
+      const uNN = uNy / uLen;
       pushSmoothPropTri(
         b,
-        a0[0], a0[1], a0[2], Math.cos(phiA) * 0.25, -0.82, Math.sin(phiA) * 0.25,
-        b0[0], b0[1], b0[2], Math.cos(phiB) * 0.25, -0.82, Math.sin(phiB) * 0.25,
-        cx, uY, cz, Math.cos(phiMid) * 0.25, -0.82, Math.sin(phiMid) * 0.25,
+        a0[0], a0[1], a0[2], Math.cos(phiA) * uRN, uNN, Math.sin(phiA) * uRN,
+        b0[0], b0[1], b0[2], Math.cos(phiB) * uRN, uNN, Math.sin(phiB) * uRN,
+        cx, uY, cz, Math.cos(phiMid) * uRN, uNN, Math.sin(phiMid) * uRN,
         1.0,
         hMax
       );
@@ -4872,13 +4889,13 @@ function createAlpinePineGeometry(): THREE.BufferGeometry {
   addSmoothBarkFrustum(b, 9, 0, -2.6, 0, 1.36, 0.02, 1.5, -0.01, 0.68, hMax, 1.7, 0.22);
   addSmoothBarkFrustum(b, 9, 0.02, 1.5, -0.01, 0.68, 0.06, 6.8, -0.04, 0.45, hMax, 3.1, 0.06);
   addSmoothBarkFrustum(b, 8, 0.06, 6.8, -0.04, 0.45, 0.09, 14.5, -0.05, 0.24, hMax, 4.9, 0.03);
-  // 5 layered drooping scalloped bough whorl skirts (+ spire apex) with underside tuck on lowest 2 whorls
-  addDroopingBoughSkirt(b, 10, 0.04, 4.5, -0.02, 5.4, 9.6, 0.62, hMax, 1.1, 0.24, 1.35, true);
-  addDroopingBoughSkirt(b, 9, 0.05, 7.8, -0.03, 4.8, 12.8, 0.54, hMax, 2.3, 0.22, 1.18, true);
-  addDroopingBoughSkirt(b, 9, 0.06, 11.1, -0.04, 4.0, 16.0, 0.44, hMax, 3.7, 0.20, 0.96, false);
-  addDroopingBoughSkirt(b, 8, 0.07, 14.2, -0.04, 3.1, 18.8, 0.32, hMax, 5.2, 0.19, 0.78, false);
-  addDroopingBoughSkirt(b, 7, 0.08, 17.2, -0.05, 2.15, 21.4, 0.18, hMax, 6.8, 0.17, 0.55, false);
-  addDroopingBoughSkirt(b, 6, 0.09, 19.9, -0.05, 1.25, 24.5, 0.04, hMax, 8.1, 0.14, 0.32, false);
+  // 6 fuller layered drooping scalloped bough whorl skirts (+ spire apex) with soft underside tuck on lowest 2 whorls
+  addDroopingBoughSkirt(b, 10, 0.04, 3.9, -0.02, 5.85, 9.8, 0.62, hMax, 1.1, 0.27, 1.48, true);
+  addDroopingBoughSkirt(b, 9, 0.05, 7.2, -0.03, 5.15, 13.0, 0.54, hMax, 2.3, 0.25, 1.32, true);
+  addDroopingBoughSkirt(b, 9, 0.06, 10.6, -0.04, 4.35, 16.2, 0.44, hMax, 3.7, 0.23, 1.08, false);
+  addDroopingBoughSkirt(b, 8, 0.07, 13.9, -0.04, 3.4, 19.0, 0.32, hMax, 5.2, 0.22, 0.88, false);
+  addDroopingBoughSkirt(b, 7, 0.08, 17.0, -0.05, 2.38, 21.6, 0.18, hMax, 6.8, 0.19, 0.62, false);
+  addDroopingBoughSkirt(b, 6, 0.09, 19.8, -0.05, 1.42, 24.5, 0.04, hMax, 8.1, 0.16, 0.38, false);
   return finalizePropGeometry(b);
 }
 
@@ -5391,7 +5408,8 @@ function createPropInstancedMesh(
 
           // Shadowed interior micro-branch occlusion (branchAO): darkens inner foliage cavities & twig crevices!
           float tuftCavity = smoothstep(0.22, 0.78, leafMacro * 0.50 + leafCluster * 0.50);
-          float underCrown = smoothstep(-0.55, 0.62, baseN.y);
+          float rawUnderCrown = smoothstep(-0.55, 0.62, baseN.y);
+          float underCrown = mix(max(rawUnderCrown, 0.34), rawUnderCrown, uIsDeciduous);
           float microTwigGap = smoothstep(0.16, 0.74, leafFine * 0.64 + leafMicro * 0.36);
           branchAO = clamp(
             0.24 + 0.76 * (tuftCavity * 0.44 + underCrown * 0.36 + vHFrac * 0.20) * (0.60 + 0.40 * microTwigGap),
@@ -5415,15 +5433,18 @@ function createPropInstancedMesh(
         float totalSunVis = cloudShadow * mix(0.24, 1.0, sunShadow);
         float ndl = max(dot(N, uSunDir), 0.0);
         // Foliage crown warm wrap-lighting + physical chlorophyll back-scatter translucency modulated by branchAO
-        float wrapNdl = vPart > 0.75 ? max((dot(N, uSunDir) + 0.36) / 1.36, 0.0) : ndl;
+        float foliageWrap = mix(0.48, 0.36, uIsDeciduous);
+        float wrapNdl = vPart > 0.75 ? max((dot(N, uSunDir) + foliageWrap) / (1.0 + foliageWrap), 0.0) : ndl;
         vec3 leafSSS = vPart > 0.75
           ? evalFoliageTranslucencySSS(N, -viewDir, uSunDir, albedo, uSunColor, mix(1.4, 0.32, vHFrac), vHFrac, branchAO, totalSunVis)
           : vec3(0.0);
         vec3 hemiFill = mix(uGroundBounce * 0.44, mix(uSkyHorizon, uSkyZenith, 0.44) * 0.68, N.y * 0.5 + 0.5);
         float isRockPart = step(0.25, vPart) * (1.0 - step(0.75, vPart));
         vec3 rockHemiFloor = max(hemiFill, mix(uGroundBounce, uSkyHorizon, 0.35) * 0.36 + vec3(0.055, 0.058, 0.070));
-        vec3 effectiveHemi = mix(hemiFill * (0.44 + 0.56 * vHFrac), rockHemiFloor * (0.68 + 0.32 * vHFrac), isRockPart);
-        vec3 lit = albedo * (effectiveHemi * mix(0.54, 1.0, branchAO) + uSunColor * (wrapNdl * 1.48 * mix(0.60, 1.0, branchAO) * totalSunVis)) + leafSSS * 0.52;
+        float foliageHemiFloor = vPart > 0.75 ? mix(0.56, 0.44, uIsDeciduous) : 0.44;
+        vec3 effectiveHemi = mix(hemiFill * (foliageHemiFloor + (1.0 - foliageHemiFloor) * vHFrac), rockHemiFloor * (0.68 + 0.32 * vHFrac), isRockPart);
+        float foliageSssGain = mix(0.68, 0.52, uIsDeciduous);
+        vec3 lit = albedo * (effectiveHemi * mix(0.54, 1.0, branchAO) + uSunColor * (wrapNdl * 1.48 * mix(0.60, 1.0, branchAO) * totalSunVis)) + leafSSS * foliageSssGain;
 
         // Height-stratified volumetric aerial fog matching terrain & water (onset > 420m)
         float aerialDensity = uHazeDensity * (0.68 + 0.32 * (1.0 - uDustFactor * 0.55));
@@ -6605,9 +6626,9 @@ export function buildVolumetricGodRays(
         vec3 V = toCam / max(distToCam, 0.001);
         vec3 viewDir = -V;
 
-        // Ultra-soft cubic Fresnel rolloff eliminates any hard cylinder silhouettes or white bar edges
+        // Ultra-soft Fresnel rolloff eliminates crisp ray silhouettes over water
         float ndotv = clamp(dot(normalize(vNormal), V), 0.0, 1.0);
-        float fresnelFade = pow(max(ndotv, 0.0001), 3.0) * smoothstep(0.0, 0.34, ndotv);
+        float fresnelFade = pow(max(ndotv, 0.0001), 3.6) * smoothstep(0.0, 0.42, ndotv);
 
         // Soft vertical altitude fade from sunlit cloud break (vUv.y = 1) down toward terrain/water floor (vUv.y = 0)
         float vertFade = smoothstep(0.0, 0.24, vUv.y) * (1.0 - smoothstep(0.76, 1.0, vUv.y));

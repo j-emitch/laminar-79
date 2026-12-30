@@ -19,7 +19,7 @@ function evalR15Weathering(nz: number, ny: number, pz: number) {
   const cwNoseGradient = 1.0 - glslSmoothstep(-3.2, 1.2, pz);
   const cwNoseTip = 1.0 - glslSmoothstep(-5.8, -2.5, pz);
   const cwFlatVerticalDamp =
-    1.0 - 0.84 * glslSmoothstep(0.86, 0.99, -nz) * glslSmoothstep(-3.0, -1.2, pz);
+    1.0 - 0.84 * glslSmoothstep(0.86, 0.99, -nz) * glslSmoothstep(-4.4, -3.2, pz);
   const cwScorchForward = Math.max(
     0,
     Math.min(
@@ -225,7 +225,7 @@ describe('r15 wave 15A — Velvet strakes, Stardust liftNodeRing, and craftWeath
 
   it('heats tapered supersonic nose cones, damps flat intakes/bulkheads for scorch & sand, and preserves GLSL hygiene', () => {
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain(
-      'float cwFlatVerticalDamp = 1.0 - 0.84 * smoothstep(0.86, 0.99, -cwN.z) * smoothstep(-3.0, -1.2, cwP.z);'
+      'float cwFlatVerticalDamp = 1.0 - 0.84 * smoothstep(0.86, 0.99, -cwN.z) * smoothstep(-4.4, -3.2, cwP.z);'
     );
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain(
       'float cwNoseTip = 1.0 - smoothstep(-5.8, -2.5, cwP.z);'
@@ -248,14 +248,19 @@ describe('r15 wave 15A — Velvet strakes, Stardust liftNodeRing, and craftWeath
     }
     expect(count).toBeGreaterThanOrEqual(6);
 
+    const chronosTip = evalR15Weathering(-0.95, 0.0, -5.8);
     const chronosCap = evalR15Weathering(-0.95, 0.0, -5.82);
     const chronosDorsal = evalR15Weathering(-0.17, 0.985, -5.4);
     const chronosChine = evalR15Weathering(-0.22, 0.2, -5.4);
+    const chronosCheek = evalR15Weathering(-0.98, 0.0, -2.5);
     const solNose = evalR15Weathering(-0.38, 0.2, -4.0);
     const midIntake = evalR15Weathering(-0.98, 0.0, -1.73);
+    const stardustNoseBulkhead = evalR15Weathering(-1.0, 0.0, -3.25);
+    const stardustFrontFace = evalR15Weathering(-1.0, 0.0, -3.35);
     const stardustBulkhead = evalR15Weathering(-1.0, 0.0, 0.0);
     const rearNose = evalR15Weathering(0.5, 0.2, -5.5);
 
+    expect(chronosTip.cwScorchForward).toBeGreaterThan(0.85);
     expect(chronosCap.cwScorchForward).toBeCloseTo(1.0, 3);
     expect(chronosCap.cwMaxEmissive).toBeLessThanOrEqual(0.48);
     expect(chronosDorsal.cwScorchForward).toBeGreaterThan(0.4);
@@ -263,14 +268,24 @@ describe('r15 wave 15A — Velvet strakes, Stardust liftNodeRing, and craftWeath
     expect(solNose.cwScorchForward).toBeGreaterThan(0.32);
     expect(solNose.cwScorchForward).toBeGreaterThan(midIntake.cwScorchForward);
 
-    // Flat mid-body intake (z = -1.73) & Stardust vertical bulkhead (z = 0) stay restrained.
+    // Stardust front octagon bulkhead (z ∈ [-3.35, -3.15]), Chronos cheeks (z ∈ [-2.67, -2.33]),
+    // mid-body intake (z = -1.73), and interior vertical bulkhead (z = 0) stay cleanly damped.
+    expect(stardustNoseBulkhead.cwFlatVerticalDamp).toBeLessThan(0.25);
+    expect(stardustNoseBulkhead.cwScorchForward).toBeLessThan(0.25);
+    expect(stardustNoseBulkhead.cwMaxEmissive).toBeLessThan(0.03);
+    expect(stardustFrontFace.cwFlatVerticalDamp).toBeLessThan(0.25);
+    expect(chronosCheek.cwFlatVerticalDamp).toBeLessThan(0.25);
+    expect(chronosCheek.cwScorchForward).toBeLessThan(0.25);
     expect(midIntake.cwScorchForward).toBeLessThan(0.3);
     expect(midIntake.cwMaxEmissive).toBeLessThan(0.06);
     expect(stardustBulkhead.cwScorchForward).toBeLessThan(0.08);
     expect(stardustBulkhead.cwMaxEmissive).toBeLessThan(0.01);
     expect(rearNose.cwScorchForward).toBe(0);
 
-    // Sand mask is damped on Stardust's vertical bulkhead.
+    // Sand mask is damped on Stardust's real vertical front nose bulkhead.
+    expect(stardustNoseBulkhead.cwSandFactor).toBeLessThan(
+      stardustNoseBulkhead.cwSandFactorUndamped * 0.55
+    );
     expect(stardustBulkhead.cwSandFactor).toBeLessThan(stardustBulkhead.cwSandFactorUndamped * 0.55);
   });
 });

@@ -4113,12 +4113,13 @@ export class DiscoSynthAudio {
    */
   public triggerArchThread(): void {
     const headsetDest = this.headsetBus ?? this.masterGain;
-    const cabinDest = this.cabinBus ?? this.masterGain;
+    const bodyDest =
+      (this.aircraftAudioActive ? this.cabinBus : this.worldAmbienceBus) ?? this.masterGain;
     if (
       !this.initialized ||
       !this.ctx ||
       !headsetDest ||
-      !cabinDest ||
+      !bodyDest ||
       this.ctx.state !== 'running' ||
       this.muted ||
       this.paused
@@ -4129,7 +4130,7 @@ export class DiscoSynthAudio {
     if (!Number.isFinite(time) || time - this.lastArchThreadTime < 0.35) return;
     this.lastArchThreadTime = time;
 
-    // 1. Stereo-swept Doppler air pass whoosh (cabinBus)
+    // 1. Stereo-swept Doppler air pass whoosh (cabinBus in aircraft, worldAmbienceBus otherwise)
     const whooshBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
     if (whooshBuf) {
       const src = this.ctx.createBufferSource();
@@ -4150,7 +4151,7 @@ export class DiscoSynthAudio {
       }
       src.connect(bp);
       bp.connect(g);
-      this.connectWithPan(g, panner, cabinDest);
+      this.connectWithPan(g, panner, bodyDest);
       src.onended = () => {
         src.disconnect();
         bp.disconnect();

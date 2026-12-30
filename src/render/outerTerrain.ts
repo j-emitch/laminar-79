@@ -1,10 +1,46 @@
 import * as THREE from 'three';
 import { finishSampling } from './sampling';
 import { clamp } from '../sim/math';
+import { getClimatePreset, type WorldClimateId } from '../sim/climate';
 import { OUTER_EXTENT, OUTER_ROWS, swellScale } from '../sim/swell';
-import type { TerrainField } from '../sim/terrain';
+import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
 import { TERRAIN_CENTER_X, TERRAIN_CENTER_Z, TERRAIN_SPAN } from './environmentBuilders';
 import { enableReflectionLayer } from './planarReflection';
+
+const BIOME_CLIMATE_FALLBACK: Record<TerrainBiomeId, WorldClimateId> = {
+  aurelia_mesa: 'alpine_mountains',
+  calypso_canyon: 'tropical_jungle',
+  saturnia_spires: 'open_ocean',
+  hyperion_trench: 'arid_desert',
+  orrery_lab: 'grand_traverse',
+  obsidian_caldera: 'volcanic_caldera',
+  aurora_fjord: 'polar_aurora',
+  orion_ridge: 'twilight_ridge',
+};
+
+const OUTER_SUN_VIS_DISTANCES = [160, 420] as const;
+
+function sampleOuterHorizonSunVis(
+  field: TerrainField,
+  x: number,
+  h: number,
+  z: number,
+  shx: number,
+  shz: number,
+  sunSlope: number
+): number {
+  let maxOcc = 0;
+  for (let s = 0; s < OUTER_SUN_VIS_DISTANCES.length; s++) {
+    const d = OUTER_SUN_VIS_DISTANCES[s];
+    const occH = field.heightAt(x + shx * d, z + shz * d);
+    const excess = occH - (h + sunSlope * d);
+    if (excess > 0) {
+      const penumbra = clamp(excess / (5.5 + d * 0.082), 0, 1);
+      if (penumbra > maxOcc) maxOcc = penumbra;
+    }
+  }
+  return clamp(1.0 - maxOcc * 0.85, 0.15, 1.0);
+}
 
 export function perimeterIndex(i: number, cols: number): number {
   const side = cols - 1;
@@ -15,8 +51,13 @@ export function perimeterIndex(i: number, cols: number): number {
 /** Extend the existing clustered land/water grids without sacrificing detail in
  * the central basin. The inner row shares every perimeter sample with its parent.
  * Both meshes use the parent's live lighting, waves, shore and wake uniforms. */
-export function outerGrid(source: THREE.BufferGeometry, field: TerrainField, water: boolean): THREE.BufferGeometry {
-  return finishSampling(outerSteps(source, field, water));
+export function outerGrid(
+  source: THREE.BufferGeometry,
+  field: TerrainField,
+  water: boolean,
+  sunDirOverride?: { x: number; y: number; z: number }
+): THREE.BufferGeometry {
+  return finishSampling(outerSteps(source, field, water, sunDirOverride));
 }
 
 /** Sets uIsPlanarPass and uWaterClipY on an outer terrain mesh material when declared by the parent shader. */
@@ -138,7 +179,76 @@ interface OuterBandSpec {
   readonly step: number;
 }
 
-export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, water: boolean) {
+function computeOuterValleyAO(
+  posArr: Float32Array,
+  detailArr: Float32Array,
+  indexArr: Uint32Array,
+  vertCount: number,
+  rowOffsets: readonly number[],
+  stride: number
+): void {
+  const sumH = new Float32Array(vertCount);
+  const sumDist = new Float32Array(vertCount);
+  const counts = new Uint16Array(vertCount);
+  const accumEdge = (ia: number, ib: number): void => {
+    const a3 = ia * 3;
+    const b3 = ib * 3;
+    const dx = posArr[b3] - posArr[a3];
+    const dz = posArr[b3 + 2] - posArr[a3 + 2];
+    const dist = Math.hypot(dx, dz);
+    if (dist < 1e-4) return;
+    if (ia >= stride) {
+      sumH[ia] += posArr[b3 + 1];
+      sumDist[ia] += dist;
+      counts[ia]++;
+    }
+    if (ib >= stride) {
+      sumH[ib] += posArr[a3 + 1];
+      sumDist[ib] += dist;
+      counts[ib]++;
+    }
+  };
+  for (let i = 0; i < indexArr.length; i += 3) {
+    const ia = indexArr[i];
+    const ib = indexArr[i + 1];
+    const ic = indexArr[i + 2];
+    accumEdge(ia, ib);
+    accumEdge(ib, ic);
+    accumEdge(ic, ia);
+  }
+  const blendEndVert = rowOffsets[Math.min(4, rowOffsets.length - 1)] ?? stride;
+  for (let k = stride; k < vertCount; k++) {
+    const c = counts[k];
+    if (c === 0) continue;
+    const avgH = sumH[k] / c;
+    const avgDist = sumDist[k] / c;
+    const h = posArr[k * 3 + 1];
+    const scale = clamp(avgDist * 0.65, 28, 130);
+    const shelter = clamp((avgH - h) / scale, -0.35, 1.0);
+    const localValleyAo = clamp(1.0 - Math.max(0, shelter * 0.66), 0.34, 1.0);
+    const k4 = k * 4;
+    if (k < blendEndVert) {
+      // Smoothly blend from stored perimeter valleyAO (rows 1..3) into local ridge/basin AO
+      const row1 = rowOffsets[1] ?? stride;
+      const row2 = rowOffsets[2] ?? blendEndVert;
+      const row3 = rowOffsets[3] ?? blendEndVert;
+      const rowIdx = k < row2 ? (k < row1 ? 0 : 1) : k < row3 ? 2 : 3;
+      const fadeT = rowIdx * 0.25;
+      const aoFade = fadeT * fadeT * (3 - 2 * fadeT);
+      const row0ValleyAo = detailArr[k4 + 2];
+      detailArr[k4 + 2] = row0ValleyAo + (localValleyAo - row0ValleyAo) * aoFade;
+    } else {
+      detailArr[k4 + 2] = localValleyAo;
+    }
+  }
+}
+
+export function* outerSteps(
+  source: THREE.BufferGeometry,
+  field: TerrainField,
+  water: boolean,
+  sunDirOverride?: { x: number; y: number; z: number }
+) {
   const geo = new THREE.BufferGeometry();
   const positions = source.getAttribute('position');
   const cols = Math.sqrt(positions.count);
@@ -252,6 +362,15 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   const waterLevel = field.config.waterLevel ?? -999;
   const baseAltitude = field.config.baseAltitude;
   const invMaxRelief = field.config.maxRelief !== 0 ? 1 / field.config.maxRelief : 0;
+  const sunDir = sunDirOverride ?? getClimatePreset(field.config.climateId ?? BIOME_CLIMATE_FALLBACK[field.config.biome]).sunDir;
+  const sunLen = Math.hypot(sunDir.x, sunDir.y, sunDir.z) || 1;
+  const sdx = sunDir.x / sunLen;
+  const sdy = Math.max(0.08, sunDir.y / sunLen);
+  const sdz = sunDir.z / sunLen;
+  const sHoriz = Math.hypot(sdx, sdz) || 1;
+  const shx = sdx / sHoriz;
+  const shz = sdz / sHoriz;
+  const sunSlope = sdy / sHoriz;
 
   let cursor = 0;
   for (let row = 1; row <= totalRows; row++) {
@@ -336,10 +455,12 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
         const aoFade = fadeT * fadeT * (3 - 2 * fadeT);
         const row0SunVis = sunVisArr![i];
         const row0ValleyAo = detailArr![i * 4 + 2];
-        sunVisArr![k] = row0SunVis + (1 - row0SunVis) * aoFade;
+        const localSunVis = sampleOuterHorizonSunVis(field, x, h, z, shx, shz, sunSlope);
+        sunVisArr![k] = row0SunVis + (localSunVis - row0SunVis) * aoFade;
         detailArr![k4] = clamp((h - baseAltitude) * invMaxRelief, 0, 1);
         detailArr![k4 + 1] = 0;
-        detailArr![k4 + 2] = row0ValleyAo + (1 - row0ValleyAo) * aoFade;
+        // Stash perimeter valleyAO here for rows 1..3 blending in computeOuterValleyAO after positions finish
+        detailArr![k4 + 2] = row0ValleyAo;
         detailArr![k4 + 3] = depth;
       }
     }
@@ -347,6 +468,9 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   geo.setIndex(new THREE.BufferAttribute(cursor === index.length ? index : index.subarray(0, cursor), 1));
   if (!water) {
     yield;
+    if (detailArr) {
+      computeOuterValleyAO(posArr, detailArr, index, totalVerts, rowOffsets, stride);
+    }
     const hadSourceNormals = Boolean(attrs.normal);
     let normAttr = attrs.normal;
     if (!normAttr) {
@@ -364,6 +488,7 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
     );
     normAttr.needsUpdate = true;
     attrs.aDetail.needsUpdate = true;
+    attrs.aSunVis.needsUpdate = true;
   }
   geo.computeBoundingSphere();
   return geo;

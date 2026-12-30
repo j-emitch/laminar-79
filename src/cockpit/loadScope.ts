@@ -9,6 +9,7 @@ import type { SimSignals } from '../sim/types';
 import { loadWarning, routeAction, routeLabel, timedAction, type Instruments } from './flightInstruments';
 
 const G_GRID = [-15, -10, -5, 0, 5, 10, 15] as const;
+const BEST_TRACE_DASH: number[] = [9, 8];
 
 interface PeakState {
   peak: number;
@@ -422,7 +423,7 @@ export class LoadScope {
       ctx.beginPath();
       ctx.rect(start, top, width, height);
       ctx.clip();
-      ctx.setLineDash([9, 8]);
+      ctx.setLineDash(BEST_TRACE_DASH);
       plotScopeTrace(ctx, best, best.hull, offset, 'rgba(227,210,255,0.64)', 5, start, width, compact, factor, null, this.peakState);
       ctx.restore();
       drawScopeLabel(ctx, 'BEST', 22, 96, 26, '#decaf3');

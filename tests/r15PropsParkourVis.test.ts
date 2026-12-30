@@ -65,7 +65,7 @@ function assertGlslHygiene(label: string, src: string): void {
 }
 
 describe('Round 15 Wave 15A props, water rings & parkour visual fixes', () => {
-  it('aligns solar_relay strip, mounting stalk, collar, strobe orb, and resolveBeaconAnchor to < 1e-4m and smooths pedestal to 10 segments', () => {
+  it('aligns solar_relay strip, mounting stalk, collar, strobe orb, and resolveBeaconAnchor to < 1e-4m and smooths pedestal to 20 segments', () => {
     const relay: WorldInteractable = {
       id: 'r15_solar_relay',
       worldId: 'grand_harmonic',
@@ -155,7 +155,7 @@ describe('Round 15 Wave 15A props, water rings & parkour visual fixes', () => {
       }
       expect(nearStalkBase).toBe(true);
       expect(nearCollar).toBe(true);
-      expect(pedAngles.size).toBe(10);
+      expect(pedAngles.size).toBe(20);
     } finally {
       handle.dispose();
     }

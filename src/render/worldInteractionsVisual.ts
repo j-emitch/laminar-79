@@ -202,8 +202,10 @@ export interface WorldInteractionsVisualHandle {
     shadowMap: THREE.Texture | null,
     shadowMatrix: THREE.Matrix4,
     enabled: boolean,
-    shadowTapCount?: number
+    shadowTapCountOrCenter?: number | { x: number; y: number; z: number } | null,
+    radiusM?: number
   ): void;
+  setShadowTapCount(taps: number): void;
   getDrawableCount(): number;
   getThinIceFractureState(id: string): IceFractureState | null;
   isDisposed(): boolean;
@@ -496,6 +498,7 @@ export const THIN_ICE_FRAG = /* glsl */ `
   varying vec3 vWorldNormal;
   varying float vVerticalAO;
 
+  ${CONTACT_AO_GLSL}
   ${AERIAL_FOG_GLSL}
 
   const vec4 TI_SHADOW_UNPACK = vec4(
@@ -590,9 +593,9 @@ export const THIN_ICE_FRAG = /* glsl */ `
     vec3 iceN = normalize(vWorldNormal + vec3(0.0, 1e-6, 0.0));
     if (!gl_FrontFacing) iceN = -iceN;
     float isSkirt = 1.0 - smoothstep(0.65, 0.90, abs(iceN.y));
-    float skirtFade = smoothstep(0.45, 0.86, vVerticalAO);
+    float skirtFade = smoothstep(0.32, 0.88, vVerticalAO);
 
-    // Keep top disc opaque out to the 0.90*R skirt join; fade skirt only at submerged base.
+    // Keep top disc opaque out to the 0.90*R skirt join; fade skirt smoothly into water below.
     float discAlpha = mix(1.0, skirtFade, isSkirt);
     if (discAlpha < 0.02) discard;
 
@@ -612,23 +615,41 @@ export const THIN_ICE_FRAG = /* glsl */ `
       discard;
     }
 
-    float baseCrackWidth = 0.025 + loadVal * 0.085 + crackMask * 0.05;
-    float primaryCrack = 1.0 - smoothstep(0.0, baseCrackWidth, edge);
-    float secondaryCrack = (1.0 - smoothstep(0.0, 0.03 + loadVal * 0.05, fineEdge)) * max(warnMask * 0.6, crackMask);
-    float crackTotal = clamp(primaryCrack + secondaryCrack, 0.0, 1.0) * mix(1.0, skirtFade * 0.55, isSkirt);
+    // Localize Voronoi cracking radially around the load center (rNorm < 0.55) or active boot occluders.
+    float bootLoc = 0.0;
+    for (int oi = 0; oi < 2; oi++) {
+      vec4 occ = uContactOccluders[oi];
+      float of = uContactFade[oi];
+      if (occ.w > 1e-4 && of > 1e-4) {
+        float dOcc = length(vWorldPos.xz - occ.xz);
+        bootLoc = max(bootLoc, (1.0 - smoothstep(0.35, 3.4, dOcc)) * of);
+      }
+    }
+    float centerFocus = 1.0 - smoothstep(0.28, 0.82, rNorm);
+    float radialStress = max(centerFocus, bootLoc);
+    float crackLoc = clamp(
+      mix(radialStress * (0.35 + 0.65 * loadVal), 1.0, max(crackMask * 0.55, ruptMask * 0.82)),
+      0.0,
+      1.0
+    );
+
+    float baseCrackWidth = (0.014 + loadVal * 0.088 + crackMask * 0.052) * mix(0.25, 1.15, crackLoc);
+    float primaryCrack = (1.0 - smoothstep(0.0, max(0.004, baseCrackWidth), edge)) * smoothstep(0.08, 0.62, crackLoc);
+    float secondaryCrack = (1.0 - smoothstep(0.0, 0.022 + loadVal * 0.052, fineEdge)) * max(warnMask * 0.55, crackMask) * smoothstep(0.18, 0.72, crackLoc);
+    float crackTotal = clamp(primaryCrack + secondaryCrack, 0.0, 1.0) * mix(1.0, skirtFade * 0.45, isSkirt);
 
     vec3 intactCol = mix(vTint * 0.72, vec3(0.66, 0.82, 0.90), smoothstep(0.20, 0.92, rNorm) * 0.68);
-    intactCol = mix(intactCol, mix(vec3(0.18, 0.34, 0.46), intactCol, smoothstep(0.45, 0.90, vVerticalAO)), isSkirt);
+    intactCol = mix(intactCol, mix(vec3(0.18, 0.34, 0.46), intactCol, smoothstep(0.32, 0.90, vVerticalAO)), isSkirt);
 
     float warnPulse = 0.5 + 0.5 * sin(uTime * 7.5 + stressT * 4.0);
     vec3 crackGlow = mix(vec3(0.84, 0.93, 0.98), vec3(0.95, 0.68, 0.34), warnMask * (1.0 - crackMask) * 0.55 * warnPulse);
     vec3 darkFissure = vec3(0.04, 0.11, 0.18);
 
     vec3 iceCol = mix(intactCol, crackGlow, crackTotal * (0.28 + 0.26 * loadVal) * min(uMaxEmissive / 0.65, 1.0));
-    float fissureCore = (1.0 - smoothstep(0.0, baseCrackWidth * 0.52, edge)) * max(crackMask, ruptMask) * (1.0 - isSkirt * 0.6);
+    float fissureCore = (1.0 - smoothstep(0.0, max(0.003, baseCrackWidth * 0.52), edge)) * max(crackMask, ruptMask) * (1.0 - isSkirt * 0.6);
     iceCol = mix(iceCol, darkFissure, fissureCore * 0.85);
 
-    // Directional sun + hemisphere diffuse shading with near-cascade PCF shadow map sampling.
+    // Directional sun + hemisphere diffuse shading with near-cascade PCF shadow map and analytical boot contact AO.
     vec3 sunDirN = normalize(uSunDir + vec3(0.0, 1e-5, 0.0));
     float ndl = max(0.0, dot(iceN, sunDirN));
     float nearShadow = evalNearSunShadowMap(
@@ -640,10 +661,11 @@ export const THIN_ICE_FRAG = /* glsl */ `
       sunDirN,
       uShadowTapCount
     );
+    float contactAO = aoEvalContactOccluders(vWorldPos, iceN);
     float hemi = 0.5 + 0.5 * iceN.y;
-    vec3 skyFill = mix(uHazeColor * 0.42, uSkyHorizon * 0.78, hemi);
-    vec3 sunDiff = uSunColor * (ndl * 0.95 * mix(0.28, 1.0, nearShadow));
-    vec3 litIce = iceCol * (skyFill + sunDiff + vec3(0.06, 0.09, 0.12));
+    vec3 skyFill = mix(uHazeColor * 0.42, uSkyHorizon * 0.78, hemi) * mix(0.32, 1.0, contactAO);
+    vec3 sunDiff = uSunColor * (ndl * 0.95 * mix(0.28, 1.0, nearShadow) * mix(0.38, 1.0, contactAO));
+    vec3 litIce = iceCol * (skyFill + sunDiff + vec3(0.06, 0.09, 0.12) * mix(0.45, 1.0, contactAO));
 
     // Restrained crack glow and broken tilted rim around ruptured cavity.
     float shardRim = ruptMask * smoothstep(0.58, 0.66, cavityR) * (1.0 - smoothstep(0.70, 0.80, cavityR)) * (1.0 - isSkirt);
@@ -971,10 +993,19 @@ function buildPropGeometry(
       const stalkPos = solarRelayLocalToWorld(item, 0, 0.08, SOLAR_RELAY_STROBE_LOCAL_Z);
       const collarPos = solarRelayLocalToWorld(item, 0, 0.14, SOLAR_RELAY_STROBE_LOCAL_Z);
       const strobePos = solarRelayLocalToWorld(item, 0, SOLAR_RELAY_STROBE_LOCAL_Y, SOLAR_RELAY_STROBE_LOCAL_Z);
-      addPart(solidParts, new THREE.CylinderGeometry(0.65, 0.95, baseDrop + 0.45, 10), 0x6f6254, x, y - baseDrop * 0.5 + 0.22, z, 0, 0, 0, 0.66, 1.0, MAT_STONE);
-      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.22, mastH, 6), 0xbab1a4, x, y + mastH * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
-      addPart(solidParts, new THREE.CylinderGeometry(0.24, 0.18, 0.1, 6), 0x8f877b, x, y + mastH - 0.05, z, 0, 0, 0, 0.72, 0.96, MAT_BRUSHED_METAL);
+      const bezelFore = solarRelayLocalToWorld(item, 0, 0.008, 0.585);
+      const bezelAft = solarRelayLocalToWorld(item, 0, 0.008, -0.585);
+      const bezelLeft = solarRelayLocalToWorld(item, -0.96, 0.008, 0);
+      const bezelRight = solarRelayLocalToWorld(item, 0.96, 0.008, 0);
+      addPart(solidParts, new THREE.CylinderGeometry(0.65, 0.95, baseDrop + 0.45, 20), 0x6f6254, x, y - baseDrop * 0.5 + 0.22, z, 0, 0, 0, 0.66, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.22, mastH, 12), 0xbab1a4, x, y + mastH * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.CylinderGeometry(0.24, 0.18, 0.1, 12), 0x8f877b, x, y + mastH - 0.05, z, 0, 0, 0, 0.72, 0.96, MAT_BRUSHED_METAL);
       addPart(solidParts, new THREE.BoxGeometry(1.9, 0.1, 1.15), 0x1d3b5a, x, panelY, z, SOLAR_RELAY_TILT_X, SOLAR_RELAY_YAW_Y, 0, 0.85, 1.0, MAT_SOLAR_GLASS);
+      // Chamfered anodized trim bezel rails framing the recessed photovoltaic panel.
+      addPart(solidParts, new THREE.BoxGeometry(1.99, 0.125, 0.06), 0x9fa6ab, bezelFore.x, bezelFore.y, bezelFore.z, SOLAR_RELAY_TILT_X, SOLAR_RELAY_YAW_Y, 0, 0.74, 0.98, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(1.99, 0.125, 0.06), 0x9fa6ab, bezelAft.x, bezelAft.y, bezelAft.z, SOLAR_RELAY_TILT_X, SOLAR_RELAY_YAW_Y, 0, 0.74, 0.98, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(0.06, 0.125, 1.17), 0x9fa6ab, bezelLeft.x, bezelLeft.y, bezelLeft.z, SOLAR_RELAY_TILT_X, SOLAR_RELAY_YAW_Y, 0, 0.74, 0.98, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(0.06, 0.125, 1.17), 0x9fa6ab, bezelRight.x, bezelRight.y, bezelRight.z, SOLAR_RELAY_TILT_X, SOLAR_RELAY_YAW_Y, 0, 0.74, 0.98, MAT_BRUSHED_METAL);
       addPart(solidParts, new THREE.BoxGeometry(0.12, 0.12, 0.09), 0x7d766b, clampPos.x, clampPos.y, clampPos.z, SOLAR_RELAY_TILT_X, SOLAR_RELAY_YAW_Y, 0, 0.70, 0.95, MAT_BRUSHED_METAL);
       addPart(solidParts, new THREE.CylinderGeometry(0.032, 0.042, 0.12, 8), 0x9b9488, stalkPos.x, stalkPos.y, stalkPos.z, SOLAR_RELAY_TILT_X, SOLAR_RELAY_YAW_Y, 0, 0.74, 0.98, MAT_BRUSHED_METAL);
       addPart(solidParts, new THREE.CylinderGeometry(0.068, 0.052, 0.05, 8), 0x8f877b, collarPos.x, collarPos.y, collarPos.z, SOLAR_RELAY_TILT_X, SOLAR_RELAY_YAW_Y, 0, 0.72, 0.98, MAT_BRUSHED_METAL);
@@ -1023,9 +1054,9 @@ function buildPropGeometry(
     }
 
     case 'geothermal_vent': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.95, 2.05, baseDrop + 1.85, 8), 0x322b2b, x, y + (1.85 - baseDrop) * 0.5, z, 0, 0, 0, 0.58, 1.0, MAT_STONE);
-      pushEmissive(new THREE.TorusGeometry(0.72, 0.14, 6, 12), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
-      pushEmissive(new THREE.CylinderGeometry(0.62, 0.45, 0.24, 10), 0xff7b29, x, y + anchorRelY - 0.1, z);
+      addPart(solidParts, new THREE.CylinderGeometry(0.95, 2.05, baseDrop + 1.85, 20), 0x3d3636, x, y + (1.85 - baseDrop) * 0.5, z, 0, 0, 0, 0.64, 1.0, MAT_STONE);
+      pushEmissive(new THREE.TorusGeometry(0.72, 0.14, 8, 24), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
+      pushEmissive(new THREE.CylinderGeometry(0.62, 0.45, 0.24, 20), 0xff7b29, x, y + anchorRelY - 0.1, z);
       break;
     }
 
@@ -1488,12 +1519,21 @@ function applyPbrFogClipPatch(
   planarUniforms: PlanarClipUniforms,
   atmoUniforms: SharedAtmosphereUniforms,
   contactAOUniforms: ContactAOUniforms,
-  opts: { isKinetic: boolean; timeUniform?: { value: number } }
+  opts: {
+    isKinetic: boolean;
+    timeUniform?: { value: number };
+    nearShadowUniforms?: WorldInteractionsNearShadowUniforms;
+  }
 ): void {
   mat.customProgramCacheKey = () =>
     opts.isKinetic ? WORLD_INTERACTIONS_KINETIC_CACHE_KEY : WORLD_INTERACTIONS_SOLID_CACHE_KEY;
 
   mat.onBeforeCompile = (shader) => {
+    const useNearShadow =
+      !opts.isKinetic &&
+      Boolean(opts.nearShadowUniforms) &&
+      shader.fragmentShader.includes('#include <lights_fragment_begin>');
+
     shader.uniforms.uIsPlanarPass = planarUniforms.uIsPlanarPass;
     shader.uniforms.uWaterClipY = planarUniforms.uWaterClipY;
     shader.uniforms.uSunDir = atmoUniforms.uSunDir;
@@ -1508,6 +1548,12 @@ function applyPbrFogClipPatch(
     } else if (!opts.isKinetic) {
       shader.uniforms.uContactOccluders = contactAOUniforms.uContactOccluders;
       shader.uniforms.uContactFade = contactAOUniforms.uContactFade;
+      if (useNearShadow && opts.nearShadowUniforms) {
+        shader.uniforms.uNearSunShadowMap = opts.nearShadowUniforms.uNearSunShadowMap;
+        shader.uniforms.uNearSunShadowMatrix = opts.nearShadowUniforms.uNearSunShadowMatrix;
+        shader.uniforms.uHasNearSunShadow = opts.nearShadowUniforms.uHasNearSunShadow;
+        shader.uniforms.uShadowTapCount = opts.nearShadowUniforms.uShadowTapCount;
+      }
     }
 
     const vertPars = opts.isKinetic
@@ -1533,6 +1579,7 @@ attribute vec4 aCueState;
 varying vec4 vWiMat;
 varying vec3 vWiWorldPos;
 varying vec3 vWiWorldNormal;
+varying vec2 vWiUv;
 `;
 
     const beginVertPatch = opts.isKinetic
@@ -1552,6 +1599,7 @@ vWiWorldPos = (wiWorldMat * vec4(transformed, 1.0)).xyz;
 `
       : /* glsl */ `
 vWiMat = aCueState;
+vWiUv = uv;
 mat4 wiWorldMat = modelMatrix;
 #ifdef USE_INSTANCING
   wiWorldMat = modelMatrix * instanceMatrix;
@@ -1565,6 +1613,56 @@ vWiWorldNormal = normalize(mat3(wiWorldMat) * normal + vec3(0.0, 1e-6, 0.0));
       .replace('#include <begin_vertex>', beginVertPatch)
       .replace('#include <project_vertex>', `${worldPosVert}\n#include <project_vertex>`);
 
+    const nearShadowPars = useNearShadow
+      ? /* glsl */ `
+uniform sampler2D uNearSunShadowMap;
+uniform mat4 uNearSunShadowMatrix;
+uniform float uHasNearSunShadow;
+uniform float uShadowTapCount;
+
+const vec4 WI_SHADOW_UNPACK = vec4(
+  255.0 / 256.0,
+  255.0 / 65536.0,
+  255.0 / 16777216.0,
+  1.0 / 16777216.0
+);
+
+float wiEvalNearSunShadow(vec3 worldPos, vec3 worldNormal, vec3 sunDir) {
+  if (uHasNearSunShadow < 0.5) return 1.0;
+  vec3 wn = normalize(worldNormal + vec3(0.0, 1e-6, 0.0));
+  vec3 sd = normalize(sunDir + vec3(0.0, 1e-6, 0.0));
+  float ndl = clamp(dot(wn, sd), 0.0, 1.0);
+  float ndlFade = smoothstep(0.06, 0.24, ndl);
+  if (ndlFade <= 0.001) return 1.0;
+  float safeNdl = clamp(ndl, 0.06, 0.9995);
+  float slopeTan = clamp(sqrt(max(0.0, 1.0 - safeNdl * safeNdl)) / safeNdl, 0.0, 5.0);
+  vec3 offsetPos = worldPos + wn * (0.045 + 0.035 * min(slopeTan, 3.0)) + sd * 0.03;
+  vec4 sc = uNearSunShadowMatrix * vec4(offsetPos, 1.0);
+  vec3 proj = sc.xyz / max(sc.w, 0.0001);
+  vec2 ndcXY = proj.xy * 2.0 - 1.0;
+  float maxEdge = max(max(abs(ndcXY.x), abs(ndcXY.y)), abs(proj.z * 2.0 - 1.0));
+  if (maxEdge >= 0.995) return 1.0;
+  float bias = 0.00035 + 0.00030 * slopeTan;
+  float currentDepth = proj.z - bias;
+  float spread = 1.45 / 1024.0;
+  float rotAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float tapF = clamp(floor(uShadowTapCount + 0.5), 1.0, 9.0);
+  int tapCount = int(tapF);
+  float litSum = 0.0;
+  for (int i = 0; i < 9; i++) {
+    if (i >= tapCount) break;
+    float fi = float(i);
+    float r = sqrt((fi + 0.5) / tapF);
+    float theta = fi * 2.39996323 + rotAng;
+    vec2 offset = vec2(cos(theta), sin(theta)) * (r * spread);
+    float d = dot(texture2D(uNearSunShadowMap, proj.xy + offset), WI_SHADOW_UNPACK);
+    litSum += step(currentDepth, d);
+  }
+  return mix(1.0, litSum / tapF, ndlFade);
+}
+`
+      : '';
+
     const fragPars = /* glsl */ `
 uniform float uIsPlanarPass;
 uniform float uWaterClipY;
@@ -1577,7 +1675,7 @@ uniform float uValleyBaseY;
 uniform float uDustFactor;
 varying vec4 vWiMat;
 varying vec3 vWiWorldPos;
-${opts.isKinetic ? '' : `varying vec3 vWiWorldNormal;\n${CONTACT_AO_GLSL}`}
+${opts.isKinetic ? '' : `varying vec3 vWiWorldNormal;\nvarying vec2 vWiUv;\n${CONTACT_AO_GLSL}\n${nearShadowPars}`}
 
 float wiHash21(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -1625,11 +1723,41 @@ vec3 wiApplyAerialFog(vec3 col, vec3 worldPos) {
     const colorFragPatch = opts.isKinetic
       ? `#include <color_fragment>`
       : /* glsl */ `#include <color_fragment>
+vec3 wiN = normalize(vWiWorldNormal + vec3(0.0, 1e-6, 0.0));
 if (vWiMat.z > 0.05) {
   float wiGrain = wiNoise2(vWiWorldPos.xz * 4.5 + vec2(vWiWorldPos.y * 2.7, vWiWorldPos.y * 1.9));
-  diffuseColor.rgb *= mix(0.92, 1.08, wiGrain * vWiMat.z + 0.5 * (1.0 - vWiMat.z));
+  diffuseColor.rgb *= mix(0.90, 1.10, wiGrain * vWiMat.z + 0.5 * (1.0 - vWiMat.z));
 }
-diffuseColor.rgb *= mix(0.42, 1.0, aoEvalContactOccluders(vWiWorldPos, normalize(vWiWorldNormal + vec3(0.0, 1e-6, 0.0))));
+// Desert sandstone/boulder strata, analytic micro-normal slope shading & upward dust accumulation.
+float wiStoneW = step(0.89, vWiMat.x) * step(0.92, vWiMat.z);
+if (wiStoneW > 0.5) {
+  vec2 stP = vWiWorldPos.xz * 2.4 + vec2(vWiWorldPos.y * 3.1, -vWiWorldPos.y * 2.3);
+  float stC = wiNoise2(stP);
+  float stX = wiNoise2(stP + vec2(0.08, 0.0)) - wiNoise2(stP - vec2(0.08, 0.0));
+  float stZ = wiNoise2(stP + vec2(0.0, 0.08)) - wiNoise2(stP - vec2(0.0, 0.08));
+  float strata = 0.5 + 0.5 * sin(vWiWorldPos.y * 7.5 + stC * 3.8);
+  vec3 microSlope = normalize(wiN + vec3(-stX * 1.65, 0.0, -stZ * 1.65));
+  float microSun = clamp(dot(microSlope, normalize(uSunDir + vec3(0.0, 1e-6, 0.0))) * 0.5 + 0.5, 0.0, 1.0);
+  float dustTop = smoothstep(0.32, 0.86, wiN.y) * clamp(uDustFactor * 1.35, 0.0, 0.65);
+  diffuseColor.rgb *= mix(0.80, 1.18, strata * 0.42 + stC * 0.30 + microSun * 0.28);
+  diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb * 1.12, uSkyHorizon * 0.72, 0.42), dustTop * 0.52);
+}
+// Recessed photovoltaic cell grid & fine silver busbars on solar relay panels.
+float wiSolarW = step(vWiMat.x, 0.18) * step(0.22, vWiMat.y) * step(vWiMat.y, 0.35);
+if (wiSolarW > 0.5 && wiN.y > 0.45) {
+  vec2 cellF = fract(vWiUv * vec2(6.0, 4.0));
+  float borderDist = min(min(cellF.x, 1.0 - cellF.x), min(cellF.y, 1.0 - cellF.y));
+  float cellGap = 1.0 - smoothstep(0.03, 0.075, borderDist);
+  float busBar = 1.0 - smoothstep(0.008, 0.022, abs(cellF.y - 0.5));
+  vec2 subF = fract(vWiUv * vec2(24.0, 4.0));
+  float finger = (1.0 - smoothstep(0.02, 0.06, min(subF.x, 1.0 - subF.x))) * 0.24;
+  float frameEdge = 1.0 - smoothstep(0.02, 0.055, min(min(vWiUv.x, 1.0 - vWiUv.x), min(vWiUv.y, 1.0 - vWiUv.y)));
+  vec3 cellTint = diffuseColor.rgb * (0.86 + 0.18 * wiNoise2(floor(vWiUv * vec2(6.0, 4.0)) * 3.7));
+  cellTint = mix(cellTint, vec3(0.58, 0.65, 0.72), clamp(busBar * 0.62 + finger, 0.0, 0.72));
+  cellTint = mix(cellTint, vec3(0.07, 0.10, 0.14), clamp(cellGap * 0.90 + frameEdge * 0.95, 0.0, 0.95));
+  diffuseColor.rgb = cellTint;
+}
+diffuseColor.rgb *= mix(0.42, 1.0, aoEvalContactOccluders(vWiWorldPos, wiN));
 `;
 
     const roughFragPatch = opts.isKinetic
@@ -1637,8 +1765,15 @@ diffuseColor.rgb *= mix(0.42, 1.0, aoEvalContactOccluders(vWiWorldPos, normalize
 roughnessFactor = clamp(vWiMat.x, 0.08, 1.0);
 `
       : /* glsl */ `#include <roughnessmap_fragment>
-float wiRoughVar = (wiNoise2(vWiWorldPos.xz * 3.8 + vWiWorldPos.y * 2.4) - 0.5) * 0.08 * clamp(vWiMat.z, 0.0, 1.0);
-roughnessFactor = clamp(vWiMat.x + wiRoughVar, 0.08, 1.0);
+float wiRoughVar = (wiNoise2(vWiWorldPos.xz * 3.8 + vWiWorldPos.y * 2.4) - 0.5) * 0.10 * clamp(vWiMat.z, 0.0, 1.0);
+float wiBaseRough = vWiMat.x + wiRoughVar;
+float wiSolarRoughW = step(vWiMat.x, 0.18) * step(0.22, vWiMat.y) * step(vWiMat.y, 0.35);
+if (wiSolarRoughW > 0.5 && vWiWorldNormal.y > 0.45) {
+  vec2 cellRF = fract(vWiUv * vec2(6.0, 4.0));
+  float rGap = 1.0 - smoothstep(0.03, 0.075, min(min(cellRF.x, 1.0 - cellRF.x), min(cellRF.y, 1.0 - cellRF.y)));
+  wiBaseRough = mix(0.14, 0.38, rGap);
+}
+roughnessFactor = clamp(wiBaseRough, 0.08, 1.0);
 `;
 
     const metalFragPatch = /* glsl */ `#include <metalnessmap_fragment>
@@ -1659,6 +1794,12 @@ metalnessFactor = clamp(vWiMat.y, 0.0, 1.0);
       .replace('#include <metalnessmap_fragment>', metalFragPatch)
       .replace('#include <opaque_fragment>', fogFragPatch)
       .replace('#include <fog_fragment>', '/* aerial fog applied pre-tonemap */');
+    if (useNearShadow) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_begin>',
+        `#include <lights_fragment_begin>\nfloat wiNearVis = wiEvalNearSunShadow(vWiWorldPos, vWiWorldNormal, uSunDir);\nreflectedLight.directDiffuse *= mix(0.24, 1.0, wiNearVis);\nreflectedLight.directSpecular *= wiNearVis;`
+      );
+    }
   };
   mat.needsUpdate = true;
 }
@@ -1790,7 +1931,10 @@ export function buildWorldInteractionsVisual(
       metalness: 0.1,
       emissiveIntensity: 0,
     });
-    applyPbrFogClipPatch(solidMat, planarClipUniforms, atmoUniforms, contactAOUniforms, { isKinetic: false });
+    applyPbrFogClipPatch(solidMat, planarClipUniforms, atmoUniforms, contactAOUniforms, {
+      isKinetic: false,
+      nearShadowUniforms,
+    });
     solidMesh = new THREE.Mesh(mergedSolid, solidMat);
     solidMesh.name = 'world_interactables_solid';
     solidMesh.castShadow = castShadow;
@@ -2008,6 +2152,8 @@ export function buildWorldInteractionsVisual(
         uNearSunShadowMatrix: nearShadowUniforms.uNearSunShadowMatrix,
         uHasNearSunShadow: nearShadowUniforms.uHasNearSunShadow,
         uShadowTapCount: nearShadowUniforms.uShadowTapCount,
+        uContactOccluders: contactAOUniforms.uContactOccluders,
+        uContactFade: contactAOUniforms.uContactFade,
       },
     });
     const iceMesh = new THREE.Mesh(mergedIce, thinIceMaterial);
@@ -2219,18 +2365,26 @@ export function buildWorldInteractionsVisual(
     updateContactOccluders(contactAOUniforms, input);
   };
 
+  const setShadowTapCount = (taps: number): void => {
+    if (disposed) return;
+    if (typeof taps === 'number' && Number.isFinite(taps)) {
+      nearShadowUniforms.uShadowTapCount.value = clamp(Math.round(taps), 1, 9);
+    }
+  };
+
   const setNearSunShadow = (
     shadowMap: THREE.Texture | null,
     shadowMatrix: THREE.Matrix4,
     enabled: boolean,
-    shadowTapCount?: number
+    shadowTapCountOrCenter?: number | { x: number; y: number; z: number } | null,
+    _radiusM?: number
   ): void => {
     if (disposed) return;
     nearShadowUniforms.uNearSunShadowMap.value = shadowMap ?? getLocalDummyShadowMap();
     nearShadowUniforms.uNearSunShadowMatrix.value.copy(shadowMatrix);
     nearShadowUniforms.uHasNearSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
-    if (typeof shadowTapCount === 'number' && Number.isFinite(shadowTapCount)) {
-      nearShadowUniforms.uShadowTapCount.value = clamp(Math.round(shadowTapCount), 1, 9);
+    if (typeof shadowTapCountOrCenter === 'number' && Number.isFinite(shadowTapCountOrCenter)) {
+      setShadowTapCount(shadowTapCountOrCenter);
     }
   };
 
@@ -2272,6 +2426,7 @@ export function buildWorldInteractionsVisual(
     update,
     setContactOccluders,
     setNearSunShadow,
+    setShadowTapCount,
     getDrawableCount: () => drawableCount,
     getThinIceFractureState: (id: string) => thinIceStateById.get(id) ?? null,
     isDisposed: () => disposed,
