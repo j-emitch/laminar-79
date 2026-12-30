@@ -136,8 +136,8 @@ describe('Round 16 Wave 16A pilot vine circumferential grip & P2 polish', () => 
           }
 
           const thumb = rig.group.getObjectByName(`pilot3d_thumb_${tag}`)!;
-          expect(thumb.rotation.z).toBeCloseTo(s * 0.14, 3);
-          expect(thumb.rotation.x).toBeCloseTo(0.88, 3);
+          expect(thumb.rotation.z).toBeCloseTo(-s * 0.26, 3);
+          expect(thumb.rotation.x).toBeCloseTo(1.05, 3);
         }
       }
     } finally {

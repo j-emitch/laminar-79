@@ -1301,8 +1301,8 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       // Exact front-braid live rope placement with smooth circular pullT blend (stack 0.133m -> 0.112m)
       const pullRaw = Math.max(0, Math.min(1, -sinT / 0.25));
       const pullT = pullRaw * pullRaw * (3 - 2 * pullRaw);
-      const backStack = 0.075 + (0.07 - 0.075) * pullT;
-      const fwdStack = 0.058 + (0.042 - 0.058) * pullT;
+      const backStack = 0.075 + (0.105 - 0.075) * pullT;
+      const fwdStack = 0.058 + (0.045 - 0.058) * pullT;
       const cArc = Math.cos(pullT * Math.PI * 0.5);
       const sArc = Math.sin(pullT * Math.PI * 0.5);
       const frontBias = 0.018 + (0.065 - 0.018) * cArc;

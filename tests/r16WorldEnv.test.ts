@@ -15,8 +15,8 @@ import { smoothstep } from '../src/sim/math';
 import { SWELL_GLSL, SWELLS } from '../src/sim/swell';
 
 function evalBandFade(wavelength: number, meshDist: number): number {
-  const nyqStart = wavelength * 13.5;
-  const nyqEnd = wavelength * 25.0;
+  const nyqStart = Math.min(Math.max(320.0, wavelength * 7.0), 680.0);
+  const nyqEnd = Math.min(Math.max(580.0, wavelength * 13.5), 1350.0);
   return 1.0 - smoothstep(nyqStart, nyqEnd, meshDist);
 }
 
@@ -31,19 +31,20 @@ describe('Round 16 world/shadows/env fixes', () => {
       const mat = water.mesh.material as THREE.ShaderMaterial;
       expect(mat.vertexShader).toContain(SWELL_GLSL);
       expect(mat.vertexShader).toContain('float meshDist = length(p - uMeshCenterXZ);');
-      expect(mat.vertexShader).toContain('float nyqStart = wavelength * 13.5;');
-      expect(mat.vertexShader).toContain('float nyqEnd = wavelength * 25.0;');
+      expect(mat.vertexShader).toContain('float nyqStart = min(max(320.0, wavelength * 7.0), 680.0);');
+      expect(mat.vertexShader).toContain('float nyqEnd = min(max(580.0, wavelength * 13.5), 1350.0);');
       expect(mat.vertexShader).toContain('float bandFade = 1.0 - smoothstep(nyqStart, nyqEnd, meshDist);');
       expect(mat.vertexShader).toContain('float a = (steepness / k) * ampScale * bandFade;');
+      expect(mat.fragmentShader).toContain('float farSwellNormDamp = 1.0 - 0.78 * smoothstep(220.0, 900.0, distToCam);');
       expect(mat.vertexShader).not.toContain('#if defined(NUM_');
       expect(mat.fragmentShader).not.toContain('#if defined(NUM_');
 
       // Verify exact bandFade behavior across all 4 ocean swell wavelengths
       const expectedRanges: Record<number, [number, number]> = {
-        24: [324, 600],
-        42: [567, 1050],
-        74: [999, 1850],
-        122: [1647, 3050],
+        24: [320, 580],
+        42: [320, 580],
+        74: [518, 999],
+        122: [680, 1350],
       };
       for (const w of SWELLS) {
         const [start, end] = expectedRanges[w.length];

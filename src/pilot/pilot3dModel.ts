@@ -5012,12 +5012,12 @@ export function createPilot3DModel(
       pose === 'wall_run_left' || pose === 'vaulting' ? 0 : currentPose.indexCurlL * fingerCurlScale;
     leftArm.indexPipBone.rotation.x = indexPipCurlL;
     leftArm.thumbPivot.rotation.z = useVineGrip
-      ? -0.14
+      ? 0.26
       : pose === 'vaulting' && vaultPalmOrientL
         ? -0.34
         : -0.58;
     leftArm.thumbPivot.rotation.x = useVineGrip
-      ? 0.88
+      ? 1.05
       : pose === 'wall_run_left'
         ? -0.08
         : pose === 'vaulting'
@@ -5042,12 +5042,12 @@ export function createPilot3DModel(
       pose === 'wall_run_right' || vaultPalmOrientR ? 0 : currentPose.indexCurlR * fingerCurlScale;
     rightArm.indexPipBone.rotation.x = indexPipCurlR;
     rightArm.thumbPivot.rotation.z = useVineGrip
-      ? 0.14
+      ? -0.26
       : pose === 'vaulting' && vaultPalmOrientR
         ? 0.34
         : 0.58;
     rightArm.thumbPivot.rotation.x = useVineGrip
-      ? 0.88
+      ? 1.05
       : pose === 'wall_run_right'
         ? -0.08
         : vaultPalmOrientR

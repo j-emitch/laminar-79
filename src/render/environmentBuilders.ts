@@ -3087,8 +3087,8 @@ export function buildHyperRealWater(
         vec2 d = normalize(dir);
         float f = k * (dot(d, p) - c * (uTime + ${SWELL_EPOCH}));
         float meshDist = length(p - uMeshCenterXZ);
-        float nyqStart = wavelength * 13.5;
-        float nyqEnd = wavelength * 25.0;
+        float nyqStart = min(max(320.0, wavelength * 7.0), 680.0);
+        float nyqEnd = min(max(580.0, wavelength * 13.5), 1350.0);
         float bandFade = 1.0 - smoothstep(nyqStart, nyqEnd, meshDist);
         float a = (steepness / k) * ampScale * bandFade;
 
@@ -3367,11 +3367,12 @@ export function buildHyperRealWater(
         float n2Weight = mix(0.24, 0.12, auroraWaterMask) * waterMicroLodW;
         float n1Weight = 1.0 - n2Weight;
         float rippleFade = mix(0.08 + 0.78 * detailFade, 0.04 + 0.70 * detailFade, auroraWaterMask);
-        rippleFade *= mix(0.18 + 0.82 * distCalmFactor, 0.16 + 0.84 * openOceanDistFade, oceanOpenMask);
+        rippleFade *= mix(0.18 + 0.82 * distCalmFactor, 0.24 + 0.76 * openOceanDistFade, oceanOpenMask);
         float tarnAmpCalm = mix(0.46, 1.0, oceanOpenMask);
         float rippleAmp = (0.28 + 0.10 * vRiverMask) * tarnAmpCalm * rippleFade;
         vec2 grad = ((vec2(n1X - n1C, n1Z - n1C) * n1Weight + n2Grad * n2Weight) / rEps) * rippleAmp;
-        vec3 baseWaveN = normalize(mix(vec3(0.0, 1.0, 0.0), vWaveNormal, mix(0.12 + 0.88 * distCalmFactor, 0.12 + 0.88 * openOceanDistFade, oceanOpenMask)));
+        float farSwellNormDamp = 1.0 - 0.78 * smoothstep(220.0, 900.0, distToCam);
+        vec3 baseWaveN = normalize(mix(vec3(0.0, 1.0, 0.0), vWaveNormal, mix(0.12 + 0.88 * distCalmFactor, (0.12 + 0.88 * openOceanDistFade) * farSwellNormDamp, oceanOpenMask)));
         vec3 N = normalize(baseWaveN + vec3(-grad.x, 0.0, -grad.y));
 
         // Live drifting cumulus cloud shadow + dual-cascade (±18m near / 2048² far) Vogel-disk PCF sun shadow
