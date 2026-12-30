@@ -1456,16 +1456,129 @@ function buildSkirtGeometry(): THREE.BufferGeometry {
   return b.build();
 }
 
-/** Overhead vine gantry crossbeam with twin 45-degree diagonal knee-brace struts (0 extra DC). */
+/**
+ * Overhead vine gantry crossbeam with chamfered organic wood/lash collar brackets,
+ * diagonal knee-brace gussets, and short tapered hanging vine tails flanking the
+ * central pendulum swing lane (merged into existing geometry — 0 extra draw calls).
+ */
 function buildVineArchGeometry(): THREE.BufferGeometry {
   const b = new UnitGeometryBuilder();
-  // Main horizontal gantry crossbeam + end collar plates flush with widened stanchions
-  b.box(-0.5, 0.5, -0.42, 0.46, -0.46, 0.46, 0.0, 0.0, 0.0, 0.0);
-  b.box(-0.5, -0.45, -0.52, 0.52, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0);
-  b.box(0.45, 0.5, -0.52, 0.52, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0);
 
-  // Diagonal knee braces from stanchion inner faces (x=±0.495, y=-2.35) to beam soffit (x=±0.34, y=-0.42),
-  // leaving a generous central pendulum swing lane (|x| <= 0.34 * beamSpan).
+  const makeChamferedBeamRing = (
+    halfY: number,
+    halfZ: number,
+    chamferFrac: number,
+    yCenter = 0.02,
+  ): Array<[number, number]> => {
+    const cy = halfY * chamferFrac;
+    const cz = halfZ * chamferFrac;
+    return [
+      [yCenter - halfY + cy, -halfZ],
+      [yCenter - halfY, -halfZ + cz],
+      [yCenter - halfY, halfZ - cz],
+      [yCenter - halfY + cy, halfZ],
+      [yCenter + halfY - cy, halfZ],
+      [yCenter + halfY, halfZ - cz],
+      [yCenter + halfY, -halfZ + cz],
+      [yCenter + halfY - cy, -halfZ],
+    ];
+  };
+
+  // Extrude an 8-point chamfered YZ profile along X ∈ [x0, x1].
+  const beamExtrudeX = (
+    x0: number,
+    x1: number,
+    profYZ: readonly (readonly [number, number])[],
+    capEnds = true,
+  ): void => {
+    const n = profYZ.length;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const yA = profYZ[i][0];
+      const zA = profYZ[i][1];
+      const yB = profYZ[j][0];
+      const zB = profYZ[j][1];
+      const my = (yA + yB) * 0.5;
+      const mz = (zA + zB) * 0.5;
+      b.quad(
+        [x0, yA, zA],
+        [x1, yA, zA],
+        [x1, yB, zB],
+        [x0, yB, zB],
+        0.0,
+        [0, my, mz],
+        0,
+        i / n,
+        1,
+        (i + 1) / n,
+      );
+    }
+    if (!capEnds) return;
+    const cy = profYZ.reduce((s, p) => s + p[0], 0) / n;
+    const cz = profYZ.reduce((s, p) => s + p[1], 0) / n;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      b.tri(
+        [x1, cy, cz],
+        [x1, profYZ[i][0], profYZ[i][1]],
+        [x1, profYZ[j][0], profYZ[j][1]],
+        [0.5, 0.5],
+        [0.5 + profYZ[i][1], 0.5 + profYZ[i][0]],
+        [0.5 + profYZ[j][1], 0.5 + profYZ[j][0]],
+        0.0,
+        [1, 0, 0],
+      );
+      b.tri(
+        [x0, cy, cz],
+        [x0, profYZ[j][0], profYZ[j][1]],
+        [x0, profYZ[i][0], profYZ[i][1]],
+        [0.5, 0.5],
+        [0.5 + profYZ[j][1], 0.5 + profYZ[j][0]],
+        [0.5 + profYZ[i][1], 0.5 + profYZ[i][0]],
+        0.0,
+        [-1, 0, 0],
+      );
+    }
+  };
+
+  // Main chamfered timber crossbeam spanning x ∈ [-0.5, +0.5].
+  beamExtrudeX(-0.5, 0.5, makeChamferedBeamRing(0.44, 0.46, 0.24, 0.02));
+
+  // Stepped organic wood end collar brackets + lower stanchion lash sockets.
+  const endCollarOuter = makeChamferedBeamRing(0.55, 0.54, 0.26, 0.02);
+  const endCollarInner = makeChamferedBeamRing(0.50, 0.50, 0.24, 0.02);
+  const lashBandRing = makeOctRing(0.030, 0.52);
+  for (const side of [-1, 1] as const) {
+    const xOuter0 = side < 0 ? -0.50 : 0.445;
+    const xOuter1 = side < 0 ? -0.445 : 0.50;
+    const xInner0 = side < 0 ? -0.445 : 0.415;
+    const xInner1 = side < 0 ? -0.415 : 0.445;
+    beamExtrudeX(xOuter0, xOuter1, endCollarOuter);
+    beamExtrudeX(xInner0, xInner1, endCollarInner);
+
+    // Lower collar flange embracing stanchion head (x ≈ ±0.472).
+    const cx = side * 0.472;
+    const postRingTop = makeOctRing(0.033, 0.54).map(([dx, dz]): [number, number] => [cx + dx, dz]);
+    const postRingBot = makeOctRing(0.029, 0.49).map(([dx, dz]): [number, number] => [cx + dx, dz]);
+    b.ringBand(postRingBot, -0.92, postRingTop, -0.36, 0.0);
+    b.capRing(postRingBot, -0.92, false, 0.0);
+
+    // Rope-wrap collar band seated where the knee-brace meets the beam soffit.
+    beamExtrudeX(side * 0.345 - 0.022, side * 0.345 + 0.022, makeChamferedBeamRing(0.51, 0.52, 0.28, 0.0));
+  }
+
+  // Central organic wood saddle & twin lashed hanger cheek brackets wrapping the anchor collar.
+  beamExtrudeX(-0.068, 0.068, makeChamferedBeamRing(0.53, 0.53, 0.28, 0.02));
+  beamExtrudeX(-0.044, 0.044, makeChamferedBeamRing(0.58, 0.57, 0.30, 0.02));
+  for (const side of [-1, 1] as const) {
+    const lx = side * 0.036;
+    const cheekTop = lashBandRing.map(([dx, dz]): [number, number] => [lx + dx * 0.55, dz * 0.80]);
+    const cheekBot = lashBandRing.map(([dx, dz]): [number, number] => [lx * 0.82 + dx * 0.35, dz * 0.52]);
+    b.ringBand(cheekBot, -0.82, cheekTop, -0.44, 0.0);
+    b.capRing(cheekBot, -0.82, false, 0.0);
+  }
+
+  // Diagonal knee braces with tapered wood gusset collars at both beam and stanchion joints.
   const z0 = -0.36;
   const z1 = 0.36;
   const halfT = 0.022;
@@ -1486,14 +1599,70 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
 
     const outX = side;
     const inX = -side;
-    // Outer, inner, +Z, -Z, bottom cap, top cap
     b.quad(a1, a2, t2, t1, 0.0, [outX, -0.1, 0]);
     b.quad(a3, a0, t0, t3, 0.0, [inX, 0.1, 0]);
     b.quad(a3, t3, t2, a2, 0.0, [0, 0, 1]);
     b.quad(a0, a1, t1, t0, 0.0, [0, 0, -1]);
     b.quad(a0, a3, a2, a1, 0.0, [0, -1, 0]);
     b.quad(t0, t1, t2, t3, 0.0, [0, 1, 0]);
+
+    // Lower stanchion wood gusset collar clamping the knee-brace foot.
+    const gxBot = side * 0.478;
+    const gussetTop = makeOctRing(0.032, 0.44).map(([dx, dz]): [number, number] => [gxBot + dx, dz]);
+    const gussetBot = makeOctRing(0.028, 0.40).map(([dx, dz]): [number, number] => [gxBot + dx, dz]);
+    b.ringBand(gussetBot, -2.56, gussetTop, -2.14, 0.0);
+    b.capRing(gussetBot, -2.56, false, 0.0);
+    b.capRing(gussetTop, -2.14, true, 0.0);
+
+    // Upper beam gusset sleeve clamping knee-brace top to soffit.
+    const gxTop = side * 0.345;
+    const uGussetTop = makeOctRing(0.032, 0.44).map(([dx, dz]): [number, number] => [gxTop + dx, dz]);
+    const uGussetBot = makeOctRing(0.024, 0.38).map(([dx, dz]): [number, number] => [gxTop + dx, dz]);
+    b.ringBand(uGussetBot, -0.78, uGussetTop, -0.38, 0.0);
+    b.capRing(uGussetBot, -0.78, false, 0.0);
   }
+
+  // Short tapered hanging vine tails draped from beam collars (|x| >= 0.355 clears swing lane).
+  // Elliptical local radii compensate for non-uniform gantry scale (sx ~ 4.5m, sz ~ 0.34m).
+  const appendHangingVineTail = (
+    anchorX: number,
+    anchorZ: number,
+    yStart: number,
+    yEnd: number,
+    swayDirX: number,
+    swayDirZ: number,
+  ): void => {
+    const stations = 5;
+    const sides = 6;
+    const rings: Array<Array<[number, number]>> = [];
+    const ys: number[] = [];
+    for (let s = 0; s <= stations; s++) {
+      const t = s / stations;
+      const y = yStart + (yEnd - yStart) * t;
+      const taper = 1.0 - 0.78 * Math.pow(t, 0.85);
+      const rx = 0.0068 * taper;
+      const rz = 0.088 * taper;
+      const cx = anchorX + Math.sin(t * Math.PI * 1.35) * 0.008 * swayDirX + t * 0.010 * swayDirX;
+      const cz = anchorZ + Math.cos(t * Math.PI * 1.1) * 0.09 * swayDirZ;
+      const ring: Array<[number, number]> = [];
+      for (let i = 0; i < sides; i++) {
+        const a = (i / sides) * Math.PI * 2 + t * 1.8;
+        ring.push([cx + Math.cos(a) * rx, cz + Math.sin(a) * rz]);
+      }
+      rings.push(ring);
+      ys.push(y);
+    }
+    for (let s = 0; s < stations; s++) {
+      b.ringBand(rings[s + 1], ys[s + 1], rings[s], ys[s], 0.0);
+    }
+    b.capRing(rings[stations], ys[stations], false, 0.0);
+  };
+
+  appendHangingVineTail(-0.365, 0.14, -0.34, -4.45, -1, 1);
+  appendHangingVineTail(0.365, -0.14, -0.34, -3.75, 1, -1);
+  appendHangingVineTail(-0.405, -0.18, -0.36, -2.95, -0.6, -0.8);
+  appendHangingVineTail(0.405, 0.18, -0.36, -3.25, 0.7, 0.9);
+
   return b.build();
 }
 

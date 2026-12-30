@@ -3726,7 +3726,7 @@ export class DiscoSynthAudio {
   }
 
   private triggerVolcanicCinderCrackle(time: number, intensity: number): void {
-    const dest = this.cabinBus ?? this.masterGain;
+    const dest = this.worldAmbienceBus ?? this.cabinBus ?? this.masterGain;
     if (!this.ctx || !dest || !this.dropletNoiseBuf || !Number.isFinite(time)) return;
     const safeInt = clamp(Number.isFinite(intensity) ? intensity : 0.3, 0.05, 1);
     const freq = 1950 + Math.random() * 2600;
@@ -3766,11 +3766,12 @@ export class DiscoSynthAudio {
   ): void {
     const headsetDest = this.headsetBus ?? this.masterGain;
     const cabinDest = this.cabinBus ?? this.masterGain;
+    const bodyDest = this.aircraftAudioActive ? cabinDest : (this.worldAmbienceBus ?? headsetDest);
     if (
       !this.initialized ||
       !this.ctx ||
       !headsetDest ||
-      !cabinDest ||
+      !bodyDest ||
       this.ctx.state !== 'running' ||
       this.muted ||
       this.paused
@@ -3793,7 +3794,7 @@ export class DiscoSynthAudio {
     const volScale = 0.085 + safeRank * 0.016;
 
     if (upper.includes('WHIP')) {
-      // Crisp whip-crack transient on cabinBus (distinct from lower Apex Whip punch)
+      // Crisp whip-crack transient on cabinBus (or worldAmbienceBus when exterior)
       const crackBuf = this.clapNoiseBuf ?? this.radioSquelchOpenBuf;
       if (crackBuf) {
         const src = this.ctx.createBufferSource();
@@ -3809,7 +3810,7 @@ export class DiscoSynthAudio {
         g.gain.exponentialRampToValueAtTime(0.0008, time + 0.085);
         src.connect(bp);
         bp.connect(g);
-        g.connect(cabinDest);
+        g.connect(bodyDest);
         src.onended = () => {
           src.disconnect();
           bp.disconnect();
@@ -3828,7 +3829,7 @@ export class DiscoSynthAudio {
         pg.gain.linearRampToValueAtTime(0.09, time + 0.006);
         pg.gain.exponentialRampToValueAtTime(0.0008, time + 0.11);
         p.connect(pg);
-        pg.connect(cabinDest);
+        pg.connect(bodyDest);
         p.onended = () => {
           p.disconnect();
           pg.disconnect();
@@ -3865,7 +3866,7 @@ export class DiscoSynthAudio {
       sweep.stop(time + 0.24);
 
       if (isStrafe) {
-        // Rising stereo air-slice sweep on cabinBus (reusing pre-allocated buffer)
+        // Rising stereo air-slice sweep on cabinBus (or worldAmbienceBus when exterior)
         const airBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
         if (airBuf) {
           const asrc = this.ctx.createBufferSource();
@@ -3886,7 +3887,7 @@ export class DiscoSynthAudio {
           }
           asrc.connect(abp);
           abp.connect(ag);
-          this.connectWithPan(ag, apan, cabinDest);
+          this.connectWithPan(ag, apan, bodyDest);
           asrc.onended = () => {
             asrc.disconnect();
             abp.disconnect();
@@ -3896,7 +3897,7 @@ export class DiscoSynthAudio {
           asrc.start(time);
         }
       } else if (isHydro) {
-        // Resonant hydrodynamic water whoosh on cabinBus (reusing pre-allocated buffers)
+        // Resonant hydrodynamic water whoosh on cabinBus (or worldAmbienceBus when exterior)
         const bodyBuf = this.waterSplashBodyBuf ?? this.waterSprayFoamBuf;
         if (bodyBuf) {
           const wsrc = this.ctx.createBufferSource();
@@ -3913,7 +3914,7 @@ export class DiscoSynthAudio {
           wg.gain.exponentialRampToValueAtTime(0.0008, time + 0.39);
           wsrc.connect(wbp);
           wbp.connect(wg);
-          wg.connect(cabinDest);
+          wg.connect(bodyDest);
           wsrc.onended = () => {
             wsrc.disconnect();
             wbp.disconnect();

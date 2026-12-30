@@ -622,7 +622,7 @@ export function createStardustMount(): StardustMountHandle {
 
     const padActive = currentRamp > 0.005;
     const pulse = 0.5 + 0.5 * Math.sin(currentSimTime * 2.6);
-    const ringRamp = smoothstep(0.08, 0.42, currentRamp);
+    const ringRamp = smoothstep(0.62, 0.88, currentRamp);
     plasmaPadGroup.visible = padActive;
     if (padActive) {
       const padScale = lerp(0.18, 1.0, smoothstep(0.0, 0.65, currentRamp));
@@ -645,7 +645,8 @@ export function createStardustMount(): StardustMountHandle {
         lerp(0.5, 1.0, currentRamp)
       );
       liftNodeRing.visible = ringRamp > 0.01;
-      liftNodeRing.scale.setScalar(lerp(0.4, 1.0, currentRamp));
+      const ringScale = Math.min(padScale * 0.86, lerp(0.35, 0.86, currentRamp));
+      liftNodeRing.scale.setScalar(ringScale);
       liftNodeRingMat.opacity = ringRamp * 0.72;
       liftNodeRingMat.emissiveIntensity = safeEmissive(
         ringRamp * (0.42 + 0.14 * (1 - pulse))

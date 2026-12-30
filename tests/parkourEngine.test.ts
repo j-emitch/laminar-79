@@ -1298,19 +1298,19 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       const uy = dy / dLen;
       const uz = dz / dLen;
 
-      // Exact front-braid live rope placement (-0.06m / +0.04m tangent, +0.039m rope normal, ±0.068m lateral)
+      // Exact front-braid live rope placement (-0.06m / +0.04m tangent, +0.018m rope normal, ±0.016m lateral)
       const nPerpX = -cosT * s.vineDirX;
       const nPerpY = -sinT;
       const nPerpZ = -cosT * s.vineDirZ;
-      expect(o.handTargetLX - ropeEndX).toBeCloseTo(-ux * 0.06 + nPerpX * 0.039 - 0.068, 4);
-      expect(o.handTargetRX - ropeEndX).toBeCloseTo(ux * 0.04 + nPerpX * 0.039 + 0.068, 4);
-      expect(o.handTargetLY - o.y).toBeCloseTo(1.66 - uy * 0.06 + nPerpY * 0.039, 4);
-      expect(o.handTargetRY - o.y).toBeCloseTo(1.66 + uy * 0.04 + nPerpY * 0.039, 4);
-      expect(o.handTargetLZ - ropeEndZ).toBeCloseTo(-uz * 0.06 + nPerpZ * 0.039, 4);
-      expect(o.handTargetRZ - ropeEndZ).toBeCloseTo(uz * 0.04 + nPerpZ * 0.039, 4);
+      expect(o.handTargetLX - ropeEndX).toBeCloseTo(-ux * 0.06 + nPerpX * 0.018 - 0.016, 4);
+      expect(o.handTargetRX - ropeEndX).toBeCloseTo(ux * 0.04 + nPerpX * 0.018 + 0.016, 4);
+      expect(o.handTargetLY - o.y).toBeCloseTo(1.66 - uy * 0.06 + nPerpY * 0.018, 4);
+      expect(o.handTargetRY - o.y).toBeCloseTo(1.66 + uy * 0.04 + nPerpY * 0.018, 4);
+      expect(o.handTargetLZ - ropeEndZ).toBeCloseTo(-uz * 0.06 + nPerpZ * 0.018, 4);
+      expect(o.handTargetRZ - ropeEndZ).toBeCloseTo(uz * 0.04 + nPerpZ * 0.018, 4);
       expect(o.handTargetRY).toBeGreaterThan(o.handTargetLY);
 
-      // Hands stay strictly 3.9cm along the rope outward normal (frontBias = 0.039m)
+      // Hands stay strictly 1.8cm along the rope outward normal (frontBias = 0.018m)
       const frontL =
         (o.handTargetLX - (ropeEndX - ux * 0.06)) * nPerpX +
         (o.handTargetLY - (ropeEndY - uy * 0.06)) * nPerpY +
@@ -1319,8 +1319,8 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
         (o.handTargetRX - (ropeEndX + ux * 0.04)) * nPerpX +
         (o.handTargetRY - (ropeEndY + uy * 0.04)) * nPerpY +
         (o.handTargetRZ - (ropeEndZ + uz * 0.04)) * nPerpZ;
-      expect(frontL).toBeCloseTo(0.039, 4);
-      expect(frontR).toBeCloseTo(0.039, 4);
+      expect(frontL).toBeCloseTo(0.018, 4);
+      expect(frontR).toBeCloseTo(0.018, 4);
 
       // Both hands remain comfortably inside clavicle-protracted arm reach (0.135 + 0.305 + 0.275 = 0.715m) from rest shoulders (±0.232, y + 1.359, 0)
       const reachL = Math.hypot(o.handTargetLX - (o.x - 0.232), o.handTargetLY - (o.y + 1.359), o.handTargetLZ - o.z);

@@ -1789,10 +1789,10 @@ export function buildHyperRealTerrain(
             vec3 polarRockP = vec3(vWorldPos.x * 0.58, vWorldPos.y * 1.12, vWorldPos.z * 0.58)
               + vec3((fBroad - 0.5) * 10.0, (fMed - 0.5) * 4.0, (fBroad - 0.5) * 10.0);
             float polarFacet = triplanarIceFacet(polarRockP, triW, 0.085);
-            float polarBlend = polarSnowShift * 0.85;
+            float polarBlend = polarSnowShift * 0.96;
             alpCragSharp = mix(alpCragSharp, polarFacet, polarBlend);
             alpCouloir = mix(alpCouloir, polarFacet, polarBlend);
-            alpCrevice = mix(alpCrevice, smoothstep(0.62, 0.94, polarFacet) * 0.65, polarBlend);
+            alpCrevice = mix(alpCrevice, smoothstep(0.66, 0.96, polarFacet) * 0.42, polarBlend);
           }
 
           vec3 alpGraniteCharcoal = vec3(0.11, 0.13, 0.16);
@@ -1821,9 +1821,10 @@ export function buildHyperRealTerrain(
           alpAlbedo = mix(alpAlbedo, alpCobble, alpBank * 0.78);
 
           if (polarSnowShift > 0.01) {
+            float polarStrata = mix(alpStrataB, alpCragSharp, polarSnowShift * 0.85);
             vec3 polarSlate = mix(vec3(0.055, 0.095, 0.165), vec3(0.22, 0.31, 0.43), alpCragSharp);
-            polarSlate = mix(polarSlate, vec3(0.32, 0.42, 0.54), smoothstep(0.62, 0.92, alpStrataB) * 0.45);
-            polarSlate *= 1.0 - alpCrevice * 0.48;
+            polarSlate = mix(polarSlate, vec3(0.32, 0.42, 0.54), smoothstep(0.62, 0.92, polarStrata) * 0.30);
+            polarSlate *= 1.0 - alpCrevice * 0.34;
             // Suppress green alpine meadow & warm cobble 100% on frozen polar fjord worlds
             alpAlbedo = mix(alpAlbedo, polarSlate, polarSnowShift);
           }
@@ -2065,8 +2066,14 @@ export function buildHyperRealTerrain(
         if (evalClassicBiomes && wDesert > 0.005) {
           float rippleWarp = fMed * 7.2 + vnoise2(pXZ * 0.055) * 2.6;
           ripplePhase = dot(pXZ, WIND_DIR) * 3.85 + rippleWarp + sin(dot(pXZ, CROSS_WIND) * 0.24) * 1.45;
+        }
+        // Compute pixel-footprint derivative in uniform control flow to eliminate midground grazing moire
+        float rippleFootprint = length(vec2(dFdx(ripplePhase), dFdy(ripplePhase)));
+        float rippleAA = 1.0 - smoothstep(0.85, 2.20, rippleFootprint);
+        float rippleAA2 = 1.0 - smoothstep(0.85, 2.20, rippleFootprint * 2.15);
+        if (evalClassicBiomes && wDesert > 0.005) {
           float windRipple = sin(ripplePhase);
-          float rippleCrest = pow(max(0.5 + 0.5 * windRipple, 0.0001), 1.45);
+          float rippleCrest = mix(0.4305, pow(max(0.5 + 0.5 * windRipple, 0.0001), 1.45), rippleAA);
 
           vec3 sandCrest = vec3(0.89, 0.69, 0.41);
           vec3 sandOchre = vec3(0.78, 0.53, 0.28);
@@ -2192,17 +2199,19 @@ export function buildHyperRealTerrain(
           float scoriaPocket = smoothstep(0.56, 0.88, fFine * 0.58 + obsFlowB * 0.42);
 
           // Glossy jet-black volcanic obsidian glass vs cool gunmetal charcoal basalt (ZERO flat brown walls!)
-          vec3 obsidianJet = vec3(0.024, 0.026, 0.036);
-          vec3 obsidianBlueSheen = vec3(0.082, 0.088, 0.120);
-          vec3 obsidianWarmGlint = vec3(0.145, 0.088, 0.078);
-          vec3 basaltCrevice = vec3(0.030, 0.035, 0.046);
+          vec3 obsidianJet = vec3(0.045, 0.048, 0.062);
+          vec3 obsidianBlueSheen = vec3(0.098, 0.106, 0.140);
+          vec3 obsidianWarmGlint = vec3(0.155, 0.096, 0.084);
+          vec3 basaltCrevice = vec3(0.042, 0.048, 0.062);
           vec3 basaltGunmetal = vec3(0.145, 0.152, 0.175);
           vec3 basaltIronEdge = vec3(0.255, 0.258, 0.280);
           vec3 tephraAsh = vec3(0.135, 0.126, 0.128);
           vec3 sulfurCrust = vec3(0.32, 0.27, 0.12);
 
+          float obsMicroGrain = clamp((fFine * 0.42 + fMicro * 0.58) * (0.65 + 0.35 * obsFlowB), 0.0, 1.0);
           vec3 obsCol = mix(obsidianJet, obsidianBlueSheen, smoothstep(0.28, 0.84, obsFlowA * 0.62 + obsFlowSheet * 0.38));
           obsCol = mix(obsCol, obsidianWarmGlint, smoothstep(0.72, 0.96, obsFlowB) * 0.38 * lowApron);
+          obsCol *= mix(1.0, 0.86 + 0.30 * obsMicroGrain, 0.35 + 0.65 * obsDistDamp);
 
           vec3 colBasalt = mix(basaltCrevice, basaltGunmetal, clamp(colFacet * 0.62 + triRockBase * 0.28 + colHash * 0.10, 0.0, 1.0));
           colBasalt = mix(colBasalt, basaltIronEdge, smoothstep(0.62, 0.92, colFacet) * 0.44);
@@ -2390,7 +2399,7 @@ export function buildHyperRealTerrain(
             cragSideZ += (triplanarCrag(alpNP + vec3(0.0, 0.0, eps), triW, 0.22) - alpNC) * alpMicroScale;
           }
           if (polarSnowShift > 0.01) {
-            float polarRockReliefScale = mix(1.0, 0.14, polarSnowShift * (0.55 + 0.45 * alpSnowMask));
+            float polarRockReliefScale = mix(1.0, 0.06, polarSnowShift * (0.72 + 0.28 * alpSnowMask));
             cragUp *= polarRockReliefScale;
             cragSideX *= polarRockReliefScale;
             cragSideZ *= polarRockReliefScale;
@@ -2477,8 +2486,8 @@ export function buildHyperRealTerrain(
 
         // Crisp anisotropic barchan dune wind-ripple normal perturbation (suppressed cleanly across mirror Salt Playa!)
         vec2 sandRippleGrad = vec2(0.0);
-        if (evalClassicBiomes && wDesert > 0.005 && microLodW > 0.005) {
-          float rippleDeriv = cos(ripplePhase) * 0.68 + cos(ripplePhase * 2.15 + fFine * 2.8) * 0.30;
+        if (evalClassicBiomes && wDesert > 0.005 && microLodW > 0.005 && rippleAA > 0.005) {
+          float rippleDeriv = cos(ripplePhase) * 0.68 * rippleAA + cos(ripplePhase * 2.15 + fFine * 2.8) * 0.30 * rippleAA2;
           sandRippleGrad = WIND_DIR * rippleDeriv * wDesert * (1.0 - desCliffMask) * (1.0 - saltPlayaMask) * 1.06 * microLodW;
         }
 

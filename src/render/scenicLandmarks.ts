@@ -780,6 +780,14 @@ function createGeologicalLandmarkMaterial(
         return cXY * tw.z + cZY * tw.x + cXZ * tw.y;
       }
 
+      float triCragRot(vec3 wp, vec3 tw, float sc) {
+        mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
+        float cXY = ridgedNoise2(rot * (wp.xy * sc) + vec2(0.0, wp.z * sc * 0.32));
+        float cZY = ridgedNoise2(rot * (wp.zy * sc) + vec2(wp.x * sc * 0.32, 0.0));
+        float cXZ = ridgedNoise2(rot * (wp.xz * sc));
+        return cXY * tw.z + cZY * tw.x + cXZ * tw.y;
+      }
+
       // 2D Hexagonal columnar basalt cleavage lattice:
       // returns vec4(jointCrack, cellHash, facetGradX, facetGradZ)
       vec4 evalHexBasalt(vec2 p) {
@@ -910,8 +918,11 @@ function createGeologicalLandmarkMaterial(
           float closeFracA = 0.5;
           float closeFracB = 0.5;
           if (closeFade > 0.005) {
-            closeFracA = triCrag(vWorldPos, triW, 0.58);
-            closeFracB = triFbm(vWorldPos + vec3(7.3, -4.1, 11.7), triW, 1.24);
+            mat2 karstRot = mat2(0.8, -0.6, 0.6, 0.8);
+            vec3 karstRotP = vec3(karstRot * vWorldPos.xy, vWorldPos.z);
+            karstRotP.xz = karstRot * karstRotP.xz;
+            closeFracA = triCragRot(vWorldPos, triW, 0.58);
+            closeFracB = triFbm(karstRotP + vec3(7.3, -4.1, 11.7), triW, 1.24);
           }
           float closeFrac = clamp(closeFracA * 0.62 + closeFracB * 0.38, 0.0, 1.0);
           float closeCrack = smoothstep(0.60, 0.94, closeFracA) * closeFade;
@@ -1056,6 +1067,23 @@ function createGeologicalLandmarkMaterial(
           float vertJoint = smoothstep(0.80, 0.96, fracRaw) * fracGate;
           float varnish = smoothstep(0.58, 0.88, ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.078 + warpXZ * 1.2, vWorldPos.y * 0.024)));
 
+          // Rotated 2-octave close-range (< 150m) triplanar sandstone fracture breakup & grain relief
+          float sandCloseFade = 1.0 - smoothstep(85.0, 150.0, distToCam);
+          float sandCloseA = 0.5;
+          float sandCloseB = 0.5;
+          if (sandCloseFade > 0.005) {
+            mat2 sandRot = mat2(0.8, -0.6, 0.6, 0.8);
+            vec3 sandRotA = vec3(vWorldPos.x * 0.92, vWorldPos.y * 1.38, vWorldPos.z * 0.92);
+            sandRotA.xz = sandRot * sandRotA.xz;
+            vec3 sandRotB = vec3(sandRot * vWorldPos.xy, vWorldPos.z);
+            sandRotB.xz = sandRot * sandRotB.xz;
+            sandCloseA = triCragRot(sandRotA, triW, 0.56);
+            sandCloseB = triFbm(sandRotB + vec3(-5.7, 3.4, 9.2), triW, 1.28);
+          }
+          float sandCloseFrac = clamp(sandCloseA * 0.58 + sandCloseB * 0.42, 0.0, 1.0);
+          float sandCloseCrack = smoothstep(0.62, 0.94, sandCloseA) * sandCloseFade;
+          float sandMicroRough = (sandCloseB - 0.5) * 0.18 * sandCloseFade;
+
           vec3 redDeep = vec3(0.37, 0.125, 0.064);
           vec3 terraMid = vec3(0.70, 0.295, 0.138);
           vec3 navajoBuff = vec3(0.85, 0.56, 0.31);
@@ -1064,13 +1092,15 @@ function createGeologicalLandmarkMaterial(
           sandCol *= 1.0 - crevice * 0.44;
           sandCol *= 1.0 - bedJoint * 0.26;
           sandCol *= 1.0 - vertJoint * 0.30;
+          sandCol *= mix(1.0, 0.80 + 0.36 * sandCloseFrac, sandCloseFade * 0.78);
+          sandCol *= 1.0 - sandCloseCrack * 0.26;
           // Dark vertical manganese desert varnish streaks on wind-sheltered flanks
           sandCol *= mix(1.0, 0.64, varnish * 0.48 * (1.0 - abs(baseN.y)));
 
           // Subtle pale sand dusting settled on flat top caprock shelves
           float sandCap = smoothstep(0.62, 0.90, max(baseN.y, faceN.y * 0.94)) * smoothstep(0.42, 0.80, triBase);
           albedo = mix(sandCol, vec3(0.87, 0.65, 0.39), sandCap * 0.40);
-          roughness = 0.87;
+          roughness = clamp(0.87 + sandMicroRough, 0.74, 0.96);
           specStrength = 0.09;
           float volMix = smoothstep(0.10, 0.55, uEmberIntensity);
           if (volMix > 0.001) {
@@ -1080,15 +1110,17 @@ function createGeologicalLandmarkMaterial(
             basaltCol *= 1.0 - crevice * 0.46;
             basaltCol *= 1.0 - bedJoint * 0.28;
             basaltCol *= 1.0 - vertJoint * 0.36;
+            basaltCol *= mix(1.0, 0.82 + 0.34 * sandCloseFrac, sandCloseFade * 0.65);
+            basaltCol *= 1.0 - sandCloseCrack * 0.24;
             albedo = mix(albedo, basaltCol, volMix);
-            roughness = mix(0.87, 0.48, volMix);
+            roughness = mix(roughness, clamp(0.48 + sandMicroRough * 0.75, 0.36, 0.66), volMix);
             specStrength = mix(0.09, 0.28, volMix);
             float crackVein = smoothstep(0.74, 0.96, max(max(crevice, vertJoint), bedJoint * 0.86));
             float veinPulse = 0.72 + 0.28 * sin(uTime * 1.85 + broadN * 6.283 + vWorldPos.y * 0.08);
             extraGlow += mix(vec3(0.92, 0.16, 0.02), vec3(1.42, 0.48, 0.08), crackVein) * crackVein * veinPulse * 0.42 * volMix * uEmberIntensity;
           }
-          derivHeight = bandB * 0.48 + triFine * 0.28 - bedJoint * 0.36 - vertJoint * 0.28;
-          derivStrength = 0.32;
+          derivHeight = bandB * 0.48 + triFine * 0.28 - bedJoint * 0.36 - vertJoint * 0.28 + (sandCloseFrac - 0.5) * 0.58 * sandCloseFade - sandCloseCrack * 0.28;
+          derivStrength = 0.32 + 0.08 * sandCloseFade;
           extraNormalBias = vec3(0.0, (bedPhase - 0.5) * bedJoint * 0.42, 0.0);
         } else {
           // ---- Style 4: VOLCANO VENT (Scorched Volcanic Caldera Rim & Glowing Geothermal Fissures) ----

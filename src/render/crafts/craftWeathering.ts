@@ -130,10 +130,15 @@ vec3 cwApplyWeathering(inout vec4 cwDiffuse, inout float cwRoughness, inout floa
     vec3 cwP = vWeatherLocalPos;
     vec3 cwFlowP = vec3(cwP.x * 3.6, cwP.y * 3.6, cwP.z * 0.72);
     float cwForward = smoothstep(0.15, 0.88, -cwN.z);
-    float cwAeroForward = smoothstep(0.22, 0.88, -cwN.z);
+    float cwAeroForward = smoothstep(0.14, 0.78, -cwN.z);
     float cwNoseGradient = 1.0 - smoothstep(-3.2, 1.2, cwP.z);
-    float cwFlatVerticalDamp = 1.0 - 0.62 * smoothstep(0.88, 0.99, -cwN.z) * smoothstep(-2.4, 0.6, cwP.z);
-    float cwScorchForward = clamp(cwAeroForward * (0.30 + 0.70 * cwNoseGradient) * cwFlatVerticalDamp, 0.0, 1.0);
+    float cwNoseTip = 1.0 - smoothstep(-5.8, -2.5, cwP.z);
+    float cwFlatVerticalDamp = 1.0 - 0.84 * smoothstep(0.86, 0.99, -cwN.z) * smoothstep(-3.0, -1.2, cwP.z);
+    float cwScorchForward = clamp(
+      max(cwAeroForward * (0.28 + 0.72 * cwNoseGradient), cwNoseTip * smoothstep(0.0, 0.30, -cwN.z) * 0.78) * cwFlatVerticalDamp,
+      0.0,
+      1.0
+    );
     float cwBelly = smoothstep(0.10, 0.88, -cwN.y);
     float cwScorchBelly = smoothstep(0.68, 0.96, -cwN.y);
     float cwDorsal = smoothstep(0.08, 0.78, cwN.y);
@@ -141,7 +146,7 @@ vec3 cwApplyWeathering(inout vec4 cwDiffuse, inout float cwRoughness, inout floa
 
     if (cwSandAmt > 0.002) {
       float cwSandNoise = cwFbm2(cwFlowP * 1.45 + vec3(4.1, 2.3, 1.7));
-      float cwSandMask = cwSandAmt * (0.10 + 0.42 * cwForward + 0.22 * cwFlank + 0.14 * cwBelly);
+      float cwSandMask = cwSandAmt * (0.10 + 0.42 * cwForward * cwFlatVerticalDamp + 0.22 * cwFlank + 0.14 * cwBelly);
       cwSandMask *= smoothstep(0.34, 0.84, cwSandNoise);
       cwSandMask = clamp(cwSandMask, 0.0, 0.36);
       vec3 cwSandAlbedo = vec3(0.68, 0.52, 0.34);

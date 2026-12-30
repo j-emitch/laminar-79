@@ -31,11 +31,19 @@ function glslSmoothstep(lo: number, hi: number, x: number): number {
 }
 
 function evalScorchForward(nz: number, pz: number): number {
-  const aeroForward = glslSmoothstep(0.22, 0.88, -nz);
+  const aeroForward = glslSmoothstep(0.14, 0.78, -nz);
   const noseGradient = 1.0 - glslSmoothstep(-3.2, 1.2, pz);
+  const noseTip = 1.0 - glslSmoothstep(-5.8, -2.5, pz);
   const flatVerticalDamp =
-    1.0 - 0.62 * glslSmoothstep(0.88, 0.99, -nz) * glslSmoothstep(-2.4, 0.6, pz);
-  return Math.max(0, Math.min(1, aeroForward * (0.3 + 0.7 * noseGradient) * flatVerticalDamp));
+    1.0 - 0.84 * glslSmoothstep(0.86, 0.99, -nz) * glslSmoothstep(-3.0, -1.2, pz);
+  const tipStagnation = noseTip * glslSmoothstep(0.0, 0.3, -nz) * 0.78;
+  return Math.max(
+    0,
+    Math.min(
+      1,
+      Math.max(aeroForward * (0.28 + 0.72 * noseGradient), tipStagnation) * flatVerticalDamp
+    )
+  );
 }
 
 describe('r14 crafts geometry & weathering fixes', () => {
@@ -120,11 +128,13 @@ describe('r14 crafts geometry & weathering fixes', () => {
 
   it('weights scorchForward by axial nose gradient, damps flat vertical mid-body intakes, and keeps lo < hi smoothsteps', () => {
     expect(CRAFT_WEATHERING_CACHE_KEY).toBe('craft-weather-pbr-v1');
-    expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain('cwAeroForward = smoothstep(0.22, 0.88, -cwN.z)');
+    expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain('cwAeroForward = smoothstep(0.14, 0.78, -cwN.z)');
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain('cwNoseGradient = 1.0 - smoothstep(-3.2, 1.2, cwP.z)');
+    expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain('cwNoseTip = 1.0 - smoothstep(-5.8, -2.5, cwP.z)');
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain(
-      'cwFlatVerticalDamp = 1.0 - 0.62 * smoothstep(0.88, 0.99, -cwN.z) * smoothstep(-2.4, 0.6, cwP.z)'
+      'cwFlatVerticalDamp = 1.0 - 0.84 * smoothstep(0.86, 0.99, -cwN.z) * smoothstep(-3.0, -1.2, cwP.z)'
     );
+    expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain('cwForward * cwFlatVerticalDamp');
     expect(CRAFT_WEATHERING_FRAGMENT_PARS).toContain(
       'cwScorchEmissive = min(cwEmberColor * cwHotCore * 0.48, vec3(0.65))'
     );
@@ -176,8 +186,14 @@ describe('r14 crafts geometry & weathering fixes', () => {
       expect(mat.opacity).toBe(0);
       expect(mat.emissiveIntensity).toBe(0);
 
+      // Below idle walk-around threshold (0.62): rampDeploy = 0.25 stays hidden
+      mount.visual.setParkedPose(pos, 0, 0.5, 0.25, false);
+      expect(ring.visible).toBe(false);
+      expect(mat.opacity).toBe(0);
+      expect(mat.emissiveIntensity).toBe(0);
+
       // Mid-beam & full-beam: smoothly visible and bloom-safe
-      mount.visual.setParkedPose(pos, 0, 0.8, 0.25, false);
+      mount.visual.setParkedPose(pos, 0, 0.8, 0.75, false);
       expect(ring.visible).toBe(true);
       expect(mat.opacity).toBeGreaterThan(0.2);
       expect(mat.opacity).toBeLessThan(0.72);

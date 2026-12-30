@@ -1245,7 +1245,7 @@ class LaminarApp {
         }
       }
     }
-    const pieces = this.sim.getParkourCourse()?.pieces;
+    const pieces = this.sim.getParkourPhysicsPieces();
     if (pieces && pieces.length > 0) {
       for (let i = 0; i < pieces.length; i++) {
         const p = pieces[i];
@@ -1308,7 +1308,7 @@ class LaminarApp {
   }
 
   private isNearVineAnchor(x: number, z: number, radiusM = 14): boolean {
-    const pieces = this.sim.getParkourCourse()?.pieces;
+    const pieces = this.sim.getParkourPhysicsPieces();
     if (!pieces || pieces.length === 0) return false;
     const rSq = radiusM * radiusM;
     for (let i = 0; i < pieces.length; i++) {
@@ -1570,7 +1570,7 @@ class LaminarApp {
   }
 
   private pushOut1PCameraFromParkourWalls(pos: Vec3): void {
-    const pieces = this.sim.getParkourCourse()?.pieces;
+    const pieces = this.sim.getParkourPhysicsPieces();
     if (!pieces || pieces.length === 0) return;
     const minClear = 0.24; // >= 0.22m clearance against steep -82° lookdown and walls
     for (let i = 0; i < pieces.length; i++) {
@@ -3198,6 +3198,15 @@ class LaminarApp {
     this.speederScene.setPureFlow?.(Boolean(this.sim.encounter.hudDisabledPureFlow));
     this.renderer.setParkedCraftMount?.(null);
     this.hud.setWrongModeHint?.(null);
+    const hudScratch = this.onFootHudScratch;
+    hudScratch.interactPrompt = '';
+    hudScratch.interactCategory = undefined;
+    hudScratch.interactActionVerb = '';
+    hudScratch.interactLabel = '';
+    hudScratch.interactRequiredTool = 'none';
+    hudScratch.interactRequiredToolMissing = false;
+    hudScratch.interactRequiredToolHint = '';
+    hudScratch.interactHoldProgress = 0;
     this.audio.setWorldAmbienceActive?.(false);
     this.audio.setAircraftAudioActive(true);
     this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
@@ -4285,6 +4294,15 @@ class LaminarApp {
       this.parkedCraftPosScratch.y = stageY;
       this.parkedCraftPosScratch.z = stageZ;
       this.reclampParkedCraftLateral(this.parkedCraftPosScratch, ofs.pos.y, 2.5, craftYaw);
+      const reclampedSurf = this.sampleCraftParkingSurface(
+        this.parkedCraftPosScratch.x,
+        ofs.pos.y,
+        this.parkedCraftPosScratch.z,
+        s
+      );
+      stageY = reclampedSurf.y;
+      stageOnWater = reclampedSurf.onWater;
+      this.parkedCraftPosScratch.y = stageY;
       this.orchestrator.state.parkedCraftPos.x = this.parkedCraftPosScratch.x;
       this.orchestrator.state.parkedCraftPos.y = this.parkedCraftPosScratch.y;
       this.orchestrator.state.parkedCraftPos.z = this.parkedCraftPosScratch.z;

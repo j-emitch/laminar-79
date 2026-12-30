@@ -84,9 +84,9 @@ describe('Wave 14A world polish regressions', () => {
       /const pieces =\s*typeof this\.sim\.getParkourPhysicsPieces === 'function'\s*\?\s*this\.sim\.getParkourPhysicsPieces\(\)\s*:\s*this\.sim\.getParkourCourse\(\)\?\.pieces;/
     );
 
-    // handleCraftRecall reclamps scratch pos and copies clamped x/y/z into orchestrator state before parkPlayerCraftAt
+    // handleCraftRecall reclamps scratch pos, re-samples stageY/onWater, and copies clamped x/y/z into orchestrator state before parkPlayerCraftAt
     expect(mainSource).toMatch(
-      /this\.reclampParkedCraftLateral\(this\.parkedCraftPosScratch, ofs\.pos\.y, 2\.5, craftYaw\);\s*this\.orchestrator\.state\.parkedCraftPos\.x = this\.parkedCraftPosScratch\.x;\s*this\.orchestrator\.state\.parkedCraftPos\.y = this\.parkedCraftPosScratch\.y;\s*this\.orchestrator\.state\.parkedCraftPos\.z = this\.parkedCraftPosScratch\.z;[\s\S]{0,200}this\.sim\.parkPlayerCraftAt\(this\.parkedCraftPosScratch, craftYaw, stageOnWater\);/
+      /this\.reclampParkedCraftLateral\(this\.parkedCraftPosScratch, ofs\.pos\.y, 2\.5, craftYaw\);\s*const reclampedSurf = this\.sampleCraftParkingSurface\(\s*this\.parkedCraftPosScratch\.x,\s*ofs\.pos\.y,\s*this\.parkedCraftPosScratch\.z,\s*s\s*\);\s*stageY = reclampedSurf\.y;\s*stageOnWater = reclampedSurf\.onWater;\s*this\.parkedCraftPosScratch\.y = stageY;\s*this\.orchestrator\.state\.parkedCraftPos\.x = this\.parkedCraftPosScratch\.x;\s*this\.orchestrator\.state\.parkedCraftPos\.y = this\.parkedCraftPosScratch\.y;\s*this\.orchestrator\.state\.parkedCraftPos\.z = this\.parkedCraftPosScratch\.z;[\s\S]{0,200}this\.sim\.parkPlayerCraftAt\(this\.parkedCraftPosScratch, craftYaw, stageOnWater\);/
     );
 
     // Duplicate fallback loop inside sampleParkourDeckSupport is removed
@@ -133,7 +133,7 @@ describe('Wave 14A world polish regressions', () => {
     const revealed = toAntiSpoilerSecretCard(shrine, new Set([shrine.id]));
     expect(revealed.altClaimModes).toEqual(['windsurf']);
 
-    // Direct claim evaluator accepts hoverboard and windsurf, rejects on_foot with wrongModeHint='hoverboard'
+    // Direct claim evaluator accepts hoverboard and windsurf, rejects on_foot with wrongModeHint='hoverboard / windsurf'
     const out = createEmptyClaimResult();
     checkSecretDiscoveryClaim(
       { worldId: 'twin_mirrors', pos: shrine.pos, activeMode: 'hoverboard', includeOuterFrontier: true },
@@ -155,7 +155,7 @@ describe('Wave 14A world polish regressions', () => {
       out
     );
     expect(out.claimed).toBe(false);
-    expect(out.wrongModeHint).toBe('hoverboard');
+    expect(out.wrongModeHint).toBe('hoverboard / windsurf');
 
     // Engine windsurf step actually records the discovery in expedition mode
     const sim = createSimForWorld('twin_mirrors', true);
@@ -425,33 +425,85 @@ describe('Wave 14A world polish regressions', () => {
     handle.dispose();
   });
 
-  it('5. allows Vulcan cinder crackles in exterior/on-foot mode alongside magma rumble', () => {
+  it('5. allows Vulcan cinder crackles in exterior/on-foot mode and routes them to worldAmbienceBus', () => {
     expect(synthSource).not.toMatch(/!exteriorMode\s*&&\s*safeVolcanic\s*>\s*0\.18/);
     expect(synthSource).toMatch(/if\s*\(safeVolcanic\s*>\s*0\.18\s*&&\s*now\s*-\s*this\.lastCinderCrackleTime\s*>=\s*0\.22\)/);
+    expect(synthSource).toMatch(
+      /private triggerVolcanicCinderCrackle\([\s\S]*?const dest = this\.worldAmbienceBus \?\? this\.cabinBus \?\? this\.masterGain;/
+    );
 
     const synth = new DiscoSynthAudio();
+    const worldAmbienceBus = { tag: 'worldAmbienceBus' };
+    const cabinBus = { tag: 'cabinBus' };
+    const masterGain = { tag: 'masterGain' };
+    const connectedDests: unknown[] = [];
+    const startedTimes: number[] = [];
+    const makeParam = () => ({
+      value: 0,
+      setTargetAtTime: () => {},
+      setValueAtTime: () => {},
+      linearRampToValueAtTime: () => {},
+      exponentialRampToValueAtTime: () => {},
+    });
+    const makeNode = (kind: string) => ({
+      kind,
+      type: '',
+      buffer: null as unknown,
+      frequency: makeParam(),
+      Q: { value: 0 },
+      gain: makeParam(),
+      pan: { value: 0 },
+      onended: null as (() => void) | null,
+      connect(dest: unknown) {
+        connectedDests.push(dest);
+        return dest;
+      },
+      disconnect() {},
+      start(t: number) {
+        startedTimes.push(t);
+      },
+    });
     const internal = synth as unknown as {
       initialized: boolean;
-      ctx: { state: string; currentTime: number } | null;
+      ctx: {
+        state: string;
+        currentTime: number;
+        createBufferSource: () => unknown;
+        createBiquadFilter: () => unknown;
+        createGain: () => unknown;
+        createStereoPanner: () => unknown;
+      } | null;
+      worldAmbienceBus: unknown;
+      cabinBus: unknown;
+      masterGain: unknown;
+      dropletNoiseBuf: unknown;
       volcanicGain: { gain: { value: number; setTargetAtTime: () => void } };
       volcanicSubFilter: { frequency: { value: number; setTargetAtTime: () => void } };
       volcanicMidFilter: { frequency: { value: number; setTargetAtTime: () => void } };
       muted: boolean;
       paused: boolean;
       lastCinderCrackleTime: number;
-      triggerVolcanicCinderCrackle: (now: number, factor: number) => void;
     };
     const stubParam = () => ({ value: 0, setTargetAtTime: () => {} });
     internal.initialized = true;
-    internal.ctx = { state: 'running', currentTime: 10 };
+    internal.ctx = {
+      state: 'running',
+      currentTime: 10,
+      createBufferSource: () => makeNode('src'),
+      createBiquadFilter: () => makeNode('bp'),
+      createGain: () => makeNode('gain'),
+      createStereoPanner: () => makeNode('panner'),
+    };
+    internal.worldAmbienceBus = worldAmbienceBus;
+    internal.cabinBus = cabinBus;
+    internal.masterGain = masterGain;
+    internal.dropletNoiseBuf = { length: 1024 };
     internal.volcanicGain = { gain: stubParam() };
     internal.volcanicSubFilter = { frequency: stubParam() };
     internal.volcanicMidFilter = { frequency: stubParam() };
     internal.muted = false;
     internal.paused = false;
     internal.lastCinderCrackleTime = -10;
-    const crackleSpy = vi.fn();
-    internal.triggerVolcanicCinderCrackle = crackleSpy;
     const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
 
     try {
@@ -466,7 +518,11 @@ describe('Wave 14A world polish regressions', () => {
           worldVolcanicFactor: 0.7,
         } as Parameters<DiscoSynthAudio['updateWorldAmbience']>[1]
       );
-      expect(crackleSpy).toHaveBeenCalledTimes(1);
+      expect(startedTimes).toHaveLength(1);
+      expect(startedTimes[0]).toBe(10);
+      expect(connectedDests).toContain(worldAmbienceBus);
+      expect(connectedDests).not.toContain(cabinBus);
+      expect(connectedDests).not.toContain(masterGain);
     } finally {
       randSpy.mockRestore();
       synth.dispose();

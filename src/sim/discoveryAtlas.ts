@@ -25,7 +25,8 @@ export type SecretClaimMode =
   | 'parkour'
   | 'submerged'
   | 'low_pass'
-  | 'hoverboard';
+  | 'hoverboard'
+  | 'windsurf';
 
 export type SecretBand = 'inner_mid' | 'outer_frontier';
 
@@ -90,7 +91,7 @@ export interface SecretSiteDef extends AtlasEntryBase {
   /** Passive Harmonic Resonance Scanner detection radius (400..1500 m). */
   readonly scannerRadiusM: number;
   readonly claimMode: SecretClaimMode;
-  readonly altClaimModes?: readonly (SecretClaimMode | 'windsurf')[];
+  readonly altClaimModes?: readonly SecretClaimMode[];
   /** Physical claim radius (< 100 m). */
   readonly claimRadiusM: number;
 }
@@ -108,7 +109,7 @@ export interface RedactedSecretAtlasCard {
   readonly clue: string;
   readonly tellKind: WorldTellKind;
   readonly claimMode: SecretClaimMode;
-  readonly altClaimModes?: readonly (SecretClaimMode | 'windsurf')[];
+  readonly altClaimModes?: readonly SecretClaimMode[];
 }
 
 export interface DiscoveredSecretAtlasCard extends Omit<RedactedSecretAtlasCard, 'discovered'> {
@@ -135,7 +136,7 @@ export interface HarmonicScannerOutput {
 export interface SecretClaimContext {
   worldId: FlightWorld;
   pos: Readonly<Vec3>;
-  activeMode: SecretClaimMode | 'windsurf';
+  activeMode: SecretClaimMode;
   aglM?: number;
   waterDepthM?: number;
   discoveredSet?: ReadonlySet<string>;
@@ -147,7 +148,7 @@ export interface SecretClaimResult {
   claimed: boolean;
   secretId: SecretSiteId | null;
   entry: SecretSiteDef | null;
-  wrongModeHint: SecretClaimMode | null;
+  wrongModeHint: string | null;
 }
 
 function freezePos(x: number, y: number, z: number): Readonly<Vec3> {
@@ -216,7 +217,7 @@ function t3(def: {
   scannerFreqHz: number;
   scannerRadiusM: number;
   claimMode: SecretClaimMode;
-  altClaimModes?: readonly (SecretClaimMode | 'windsurf')[];
+  altClaimModes?: readonly SecretClaimMode[];
   claimRadiusM: number;
 }): SecretSiteDef {
   return Object.freeze({
@@ -1051,7 +1052,7 @@ export function checkSecretDiscoveryClaim(
   if (!sites || sites.length === 0) return out;
 
   const includeOuterFrontier = ctx.includeOuterFrontier ?? true;
-  let wrongHint: SecretClaimMode | null = null;
+  let wrongHint: string | null = null;
   let nearestDist = Infinity;
 
   for (let i = 0; i < sites.length; i++) {
@@ -1070,7 +1071,18 @@ export function checkSecretDiscoveryClaim(
     if (!modeMatches) {
       if (dist < nearestDist) {
         nearestDist = dist;
-        wrongHint = site.claimMode;
+        if (site.altClaimModes && site.altClaimModes.length > 0) {
+          let combined = site.claimMode as string;
+          for (let k = 0; k < site.altClaimModes.length; k++) {
+            const alt = site.altClaimModes[k];
+            if (alt !== site.claimMode && !combined.split(' / ').includes(alt)) {
+              combined += ` / ${alt}`;
+            }
+          }
+          wrongHint = combined;
+        } else {
+          wrongHint = site.claimMode;
+        }
       }
       continue;
     }

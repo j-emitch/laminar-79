@@ -1213,8 +1213,8 @@ function finalizeOutput(
     const uz = invD > 0 ? dz * invD : 0;
     const gripBackStack = 0.06;
     const gripFwdStack = 0.04;
-    const frontBias = 0.039;
-    const gripLateral = 0.068;
+    const frontBias = 0.018;
+    const gripLateral = 0.016;
     const nPerpX = -cosT * state.vineDirX;
     const nPerpY = -sinT;
     const nPerpZ = -cosT * state.vineDirZ;
@@ -1285,7 +1285,8 @@ function applyApproachPreReach(
       if (w > 0) {
         const rx = -dirZ;
         const rz = dirX;
-        const latOffset = 0.18;
+        const isBlock = p.kind === 'vault_block';
+        const latOffset = isBlock ? 0.22 : 0.18;
         const hy = p.kind === 'vault_rail' ? p.deckY + 0.135 : p.deckY + 0.026;
         const nearInset = p.kind === 'vault_rail' ? Math.min(0.08, p.depth * 0.22) : Math.min(0.22, p.depth * 0.45);
         const rawHx = _faceScratch.faceX + dirX * nearInset;
@@ -1307,6 +1308,12 @@ function applyApproachPreReach(
         out.handTargetLY = hy;
         out.handTargetLZ = hz - rz * latOffset;
         out.contactLockL = w;
+        if (isBlock) {
+          out.handTargetRX = hx + rx * latOffset;
+          out.handTargetRY = hy;
+          out.handTargetRZ = hz + rz * latOffset;
+          out.contactLockR = w;
+        }
         return;
       }
     }

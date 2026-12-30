@@ -356,32 +356,32 @@ const MACH_CONE_FRAG = /* glsl */ `
     float diamondWave = 0.74 + 0.26 * sin(vUv.y * (20.0 + uMach * 14.0) - uFlowPhase * 15.0 + sin(ang * 3.0) * 0.9);
     float wisps = streakA * streakB * diamondWave;
 
-    // Grazing Fresnel rim frames the pillars & wing roots while central 24° windscreen stays clear
+    // Raised grazing rim floor so sideways wing/pillar glances read clearly while central 24° windscreen stays clear
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
-    float rim = pow(max(1.0 - ndotv, 1e-4), 1.15) * 0.80 + 0.20;
+    float rim = pow(max(1.0 - ndotv, 1e-4), 0.95) * 0.52 + 0.48;
 
     // Strict central 24° full-cone clear sightline guard (sin 12° ≈ 0.2079 < 0.22)
     float offAxis = length(vViewPos.xy) / max(length(vViewPos), 1e-4);
     float centerClear = smoothstep(0.22, 0.36, offAxis);
 
-    float alpha = axial * wisps * rim * centerClear * uIntensity * (0.28 + 0.14 * lipCore);
+    float alpha = axial * wisps * rim * centerClear * uIntensity * (0.48 + 0.26 * lipCore);
     if (alpha < 0.005) discard;
 
-    // Crisp sunlit white-cyan condensation halo without additive whiteout glare
-    vec3 baseCol = mix(vec3(0.84, 0.95, 1.0), uSunTint, 0.28);
-    vec3 shockCol = mix(baseCol, uShockTint, 0.42);
-    vec3 finalCol = min(shockCol * (0.95 + 0.22 * lipCore), vec3(1.05, 1.08, 1.10));
-    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.42));
+    // Crisp backlit cool-white condensation veil with subtle cyan shock-edge tint (NormalBlending)
+    vec3 baseCol = mix(vec3(0.88, 0.96, 1.0), uSunTint, 0.18);
+    vec3 shockCol = mix(baseCol, uShockTint, 0.28 + 0.20 * lipCore);
+    vec3 finalCol = min(shockCol * (0.96 + 0.14 * lipCore), vec3(1.0));
+    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.56));
   }
 `;
 
 /**
  * Single merged double-collar Prandtl-Glauert transonic condensation cone (`BufferGeometry`,
- * 1 draw call total). Spans `z ∈ [-2.6, +1.8]` over the wing strakes & outer canopy bow with
- * inner forward lip radius `>= 2.20m` flaring smoothly to `4.85m` aft so the central 24° forward
- * windscreen sightline stays completely unobstructed from the pilot's eye `(0, 0.06, 0.08)`.
+ * 1 draw call total). Spans `z ∈ [-4.1, -0.2]` so `v=0.10..0.35` frames the A-pillars, canopy
+ * bow & wing roots at ~26°–44° off-axis from the pilot's eye `(0, 0.06, 0.08)` while staying
+ * strictly outside the central 24° forward windscreen sightline and inside a 16:9 cockpit FOV.
  */
 function createMachConeCollarGeometry(): THREE.BufferGeometry {
   const collars: ReadonlyArray<{
@@ -394,8 +394,8 @@ function createMachConeCollarGeometry(): THREE.BufferGeometry {
     radSegs: number;
     axialSegs: number;
   }> = [
-    { zFront: -2.6, zAft: 1.8, rFront: 2.28, rAft: 4.85, shoulder: 0.06, uOffset: 0.0, radSegs: 48, axialSegs: 10 },
-    { zFront: -2.35, zAft: 1.05, rFront: 2.2, rAft: 4.18, shoulder: 0.04, uOffset: 0.5, radSegs: 40, axialSegs: 8 },
+    { zFront: -4.1, zAft: -0.2, rFront: 1.72, rAft: 3.65, shoulder: 0.08, uOffset: 0.0, radSegs: 48, axialSegs: 12 },
+    { zFront: -3.75, zAft: -0.65, rFront: 1.58, rAft: 3.15, shoulder: 0.05, uOffset: 0.5, radSegs: 40, axialSegs: 10 },
   ];
 
   let totalVerts = 0;
@@ -824,10 +824,10 @@ export class AeroVisualsSystem {
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
     });
     this.machConeMesh = new THREE.Mesh(this.machConeGeo, this.machConeMat);
-    this.machConeMesh.position.set(0, -0.18, 0);
+    this.machConeMesh.position.set(0, 0.0, 0);
     this.machConeMesh.frustumCulled = false;
     this.machConeMesh.renderOrder = 4;
     this.machConeMesh.visible = false;
@@ -1100,7 +1100,7 @@ export class AeroVisualsSystem {
       } else {
         this.machConeUniforms.uShockTint.value.setRGB(0.68, 0.92, 1.0);
       }
-      // Subtle Mach angle sweep sin(mu) ~ 1/M while preserving >= 2.15m inner forward lip radius
+      // Subtle Mach angle sweep sin(mu) ~ 1/M while preserving >= 1.50m inner forward lip radius & central 24° clearance
       const coneScaleXY = clamp(1.04 - smoothstep(0.92, 1.35, mach) * 0.06, 0.98, 1.06);
       const coneScaleZ = clamp(0.98 + smoothstep(0.85, 1.35, mach) * 0.08, 0.98, 1.06);
       this.machConeMesh.scale.set(coneScaleXY, coneScaleXY, coneScaleZ);

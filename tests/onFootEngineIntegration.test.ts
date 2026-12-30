@@ -619,7 +619,10 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
             ofsPos.z - secret.pos.z
           );
           if (postDist <= secret.claimRadiusM) {
-            expect(sim.getWrongModeHint()).toBe(secret.claimMode);
+            const expectedHint = secret.altClaimModes?.length
+              ? [secret.claimMode, ...secret.altClaimModes].join(' / ')
+              : secret.claimMode;
+            expect(sim.getWrongModeHint()).toBe(expectedHint);
             checkedWrongModeHints += 1;
           }
           expect(sim.getDiscoveredSecrets().has(secret.id)).toBe(false);

@@ -2180,6 +2180,10 @@ export class FlightHud {
         this.lastOnFootInteractVis = false;
         this.onFootInteractEl.hidden = true;
       }
+      if (this.lastOnFootInteractText !== '') {
+        this.lastOnFootInteractText = '';
+        this.onFootInteractTextEl.textContent = '';
+      }
       if (this.lastOnFootToolPromptVis) {
         this.lastOnFootToolPromptVis = false;
         this.onFootToolPromptEl.hidden = true;
@@ -2475,6 +2479,9 @@ export class FlightHud {
         this.lastOnFootInteractText = promptClean;
         this.onFootInteractTextEl.textContent = promptClean;
       }
+    } else if (this.lastOnFootInteractText !== '') {
+      this.lastOnFootInteractText = '';
+      this.onFootInteractTextEl.textContent = '';
     }
 
     // 5. Stamina & thermal heat/frost slim bars
@@ -3690,7 +3697,7 @@ export class FlightHud {
       const corrColor =
         entryCorridor === 'STEEP'
           ? reentryHeat > 0.3
-            ? '#ff4d6d'
+            ? '#ff859d'
             : '#ffaa44'
           : entryCorridor === 'SHALLOW'
             ? '#ffbe4d'
@@ -3712,17 +3719,22 @@ export class FlightHud {
         this.lastOrbitalTail = tailStr;
         this.orbitalTailEl.textContent = tailStr;
       }
-      const orbitalColor =
-        entryCorridor === 'STEEP' && reentryHeat > 0.32
-          ? '#ff4d6d'
-          : reentryHeat > 0.32
-            ? '#ff7a45'
-            : karmanFrac >= 0.95
-              ? '#ffd166'
-              : '#38f8b0';
+      const steepHot = entryCorridor === 'STEEP' && reentryHeat > 0.32;
+      const orbitalColor = steepHot
+        ? '#ff859d'
+        : reentryHeat > 0.32
+          ? '#ff7a45'
+          : karmanFrac >= 0.95
+            ? '#ffd166'
+            : '#38f8b0';
       if (orbitalColor !== this.lastOrbitalColor) {
         this.lastOrbitalColor = orbitalColor;
         this.orbitalPillEl.style.color = orbitalColor;
+        this.orbitalPillEl.style.textShadow = steepHot
+          ? '0 1px 2px rgba(0, 0, 0, 0.96), 0 0 6px rgba(0, 0, 0, 0.88), 0 0 10px rgba(255, 77, 109, 0.52)'
+          : reentryHeat > 0.32
+            ? '0 1px 2px rgba(0, 0, 0, 0.96), 0 0 6px rgba(0, 0, 0, 0.85), 0 0 10px rgba(255, 122, 69, 0.45)'
+            : 'var(--hmd-shadow-amber)';
       }
     }
 
@@ -4465,7 +4477,7 @@ export class FlightHud {
     const alertLeft = w * 0.24;
     const alertRight = w * 0.76;
     const alertSafeY =
-      (heroActive ? Math.max(286, Math.round(h * 0.375)) : Math.max(242, Math.round(h * 0.305))) +
+      (heroActive ? Math.max(304, Math.round(h * 0.42)) : Math.max(236, Math.round(h * 0.33))) +
       Math.max(0, m.topExtent - 14);
     if (alertActive && m.x + m.halfW * 0.6 > alertLeft && m.x - m.halfW * 0.6 < alertRight) {
       if (m.y < alertSafeY) {

@@ -228,8 +228,8 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
 
         if (worldZ < minZ) minZ = worldZ;
         if (worldZ > maxZ) maxZ = worldZ;
-        if (worldZ <= -2.3) minForwardLipR = Math.min(minForwardLipR, r);
-        if (worldZ >= 1.75) maxAftR = Math.max(maxAftR, r);
+        if (worldZ <= -3.7) minForwardLipR = Math.min(minForwardLipR, r);
+        if (worldZ >= -0.25) maxAftR = Math.max(maxAftR, r);
 
         const dzForward = eyeZ - worldZ;
         if (dzForward > 0) {
@@ -239,21 +239,26 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
         }
       }
 
-      // Forward-swept collar spans z ∈ [-2.6, +1.8] with inner forward lip >= 2.15m and aft flare ~4.85m
-      expect(minZ).toBeGreaterThanOrEqual(-2.61);
-      expect(minZ).toBeLessThanOrEqual(-2.55);
-      expect(maxZ).toBeGreaterThanOrEqual(1.75);
-      expect(maxZ).toBeLessThanOrEqual(1.81);
-      expect(minForwardLipR).toBeGreaterThanOrEqual(2.15);
-      expect(maxAftR).toBeGreaterThanOrEqual(4.8);
-      expect(maxAftR).toBeLessThanOrEqual(4.9);
+      // Forward-swept collar spans z ∈ [-4.1, -0.2] with inner forward lip >= 1.55m and aft flare ~3.65m
+      expect(coneMesh.position.x).toBe(0);
+      expect(coneMesh.position.y).toBe(0);
+      expect(coneMesh.position.z).toBe(0);
+      expect(minZ).toBeGreaterThanOrEqual(-4.11);
+      expect(minZ).toBeLessThanOrEqual(-4.05);
+      expect(maxZ).toBeGreaterThanOrEqual(-0.25);
+      expect(maxZ).toBeLessThanOrEqual(-0.19);
+      expect(minForwardLipR).toBeGreaterThanOrEqual(1.55);
+      expect(maxAftR).toBeGreaterThanOrEqual(3.6);
+      expect(maxAftR).toBeLessThanOrEqual(3.7);
 
       // Strictly outside central 24° full-cone (12° half-angle) forward windscreen sightline
       expect(minSightlineDeg).toBeGreaterThan(12);
 
       const mat = coneMesh.material as THREE.ShaderMaterial;
+      expect(mat.blending).toBe(THREE.NormalBlending);
       expect(mat.fragmentShader).toContain('offAxis');
       expect(mat.fragmentShader).toContain('centerClear');
+      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.56)');
 
       // Check peak intensity at M 0.99..1.04 sits cleanly inside [0.55, 0.85] without whiteout glare
       const { craft } = createCalibrationSim();
@@ -283,9 +288,9 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
       expect(coneMesh.visible).toBe(true);
       expect(group.visible).toBe(true);
 
-      // Verify scaled forward lip stays >= 2.15m under peak supersonic tightening
+      // Verify scaled forward lip stays >= 1.50m under peak supersonic tightening
       settleIntensity(1.35, 1, 0);
-      expect(minForwardLipR * coneMesh.scale.x).toBeGreaterThanOrEqual(2.15);
+      expect(minForwardLipR * coneMesh.scale.x).toBeGreaterThanOrEqual(1.5);
 
       // Idempotent disposal
       aero.dispose();
@@ -295,7 +300,7 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
     }
   });
 
-  it('positions .hud-alert-stack at top >= 34% across base and crew-flight rules while preserving .crew-flight .hud-radio', () => {
+  it('positions .hud-alert-stack at top 28% and .stage-hero at 26% while preserving .crew-flight .hud-radio', () => {
     const css = fs.readFileSync(path.join(REPO_ROOT, 'src/style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const parseTopPct = (block: string): number | null => {
       const m = block.match(/\btop\s*:\s*([0-9.]+)%/i);
@@ -304,13 +309,17 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
 
     const baseAlert = css.match(/\.hud-alert-stack\s*\{([^}]*)\}/);
     expect(baseAlert, 'base .hud-alert-stack rule must exist').not.toBeNull();
-    expect(parseTopPct(baseAlert![1])).toBeGreaterThanOrEqual(34);
+    expect(parseTopPct(baseAlert![1])).toBe(28);
 
     const crewAlertMatches = [...css.matchAll(/\.crew-flight\s+\.hud-alert-stack\s*\{([^}]*)\}/g)];
     expect(crewAlertMatches.length).toBeGreaterThanOrEqual(2);
     for (const m of crewAlertMatches) {
-      expect(parseTopPct(m[1])).toBeGreaterThanOrEqual(34);
+      expect(parseTopPct(m[1])).toBe(28);
     }
+
+    const heroRule = css.match(/\.hud-directive-banner\.stage-hero\s*\{([^}]*)\}/);
+    expect(heroRule, '.hud-directive-banner.stage-hero rule must exist').not.toBeNull();
+    expect(parseTopPct(heroRule![1])).toBe(26);
 
     const crewRadioMatches = [...css.matchAll(/\.crew-flight\s+\.hud-radio\s*\{([^}]*)\}/g)];
     expect(crewRadioMatches.length).toBeGreaterThanOrEqual(2);

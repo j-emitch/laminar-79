@@ -726,6 +726,7 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
     const ribAngle = ((i + 0.5) / LOUVER_COUNT) * Math.PI * 2;
     const strake = new THREE.Mesh(strakeGeoShared, lilacTrimMat);
     strake.position.set(Math.sin(ribAngle) * 3.52, 1.72, Math.cos(ribAngle) * 3.52);
+    strake.rotation.order = 'YXZ';
     strake.rotation.set(0.32, ribAngle, 0);
     strake.receiveShadow = true;
     staticHullGroup.add(strake);
@@ -744,6 +745,7 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
       const r = LOUVER_RING_RADIUS + rOff;
       const rim = new THREE.Mesh(ventRimGeoShared, lilacTrimMat);
       rim.position.set(sa * r, LOUVER_RING_Y - rOff * 0.31, ca * r);
+      rim.rotation.order = 'YXZ';
       rim.rotation.set(0.32, pinAngle, 0);
       rim.receiveShadow = true;
       staticHullGroup.add(rim);

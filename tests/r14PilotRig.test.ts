@@ -81,19 +81,27 @@ describe('Round 14 Wave 14A pilot rig, chirality, zero-GC & 100° FOV safety', (
     }
   });
 
-  it('enforces zero arrow-function closures and zero tuple returns inside applyPoseAndKinematics() and update()', () => {
+  it('enforces zero arrow-function closures and zero tuple returns across update() call graph', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'pilot', 'pilot3dModel.ts'), 'utf8');
-    const applyBody = extractFunctionBody(
-      src,
-      'function applyPoseAndKinematics(pose: Pilot3DPoseKind, params: Pilot3DPoseParams, dt: number): void'
-    );
-    const updateBody = extractFunctionBody(src, 'function update(');
-
-    expect(applyBody).not.toContain('=>');
-    expect(updateBody).not.toContain('=>');
-    expect(applyBody).not.toMatch(/return\s*\[/);
-    expect(updateBody).not.toMatch(/return\s*\[/);
-    expect(src).not.toMatch(/const vinePronActive[\s\S]{0,160}locState\.handLockR > 0\.05\);/);
+    const signatures = [
+      'function ensureUncrossedFootTarget(',
+      'function stepSingleFootPin(',
+      'function applyContactPinningAndSlope(',
+      'function applyPoseAndKinematics(pose: Pilot3DPoseKind, params: Pilot3DPoseParams, dt: number): void',
+      'function applyFirstPersonShoulderPullback(',
+      'function update(',
+    ];
+    for (const sig of signatures) {
+      const body = extractFunctionBody(src, sig);
+      expect(body, `${sig} must contain zero arrow closures`).not.toContain('=>');
+      expect(body, `${sig} must contain zero tuple returns`).not.toMatch(/return\s*\[/);
+    }
+    const vinePronIdx = src.indexOf('const vinePronActive =');
+    expect(vinePronIdx).toBeGreaterThan(-1);
+    const vinePronStmt = src.slice(vinePronIdx, src.indexOf(';', vinePronIdx) + 1);
+    expect(vinePronStmt).toContain("pose === 'airborne_fall'");
+    expect(vinePronStmt).toContain('!locState.grounded');
+    expect(vinePronStmt).toContain('locState.handLockR > 0.05');
   });
 
   it('keeps elbow armor pad on upperGroup (off pronating foreGroup) and <= 36 drawables', () => {

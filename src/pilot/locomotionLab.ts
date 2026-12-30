@@ -611,6 +611,9 @@ export interface RealRigChecksSummary {
   vineMaxWidthPitch22Pct?: number;
   vineMinElbowDeg?: number;
   vinePalmTowardRopeDot?: number;
+  vineThumbUpValid?: boolean;
+  vineMinThumbUpDotL?: number;
+  vineMinThumbUpDotR?: number;
   vineFingerMinDistM?: number;
   vineFingerMaxDistM?: number;
   vineFingerCoreClearMinM?: number;
@@ -621,6 +624,9 @@ export interface RealRigChecksSummary {
   vineHandsMinYNdc?: number;
   vineHandsMaxYNdc?: number;
   wallRunPalmDot?: number;
+  wallRunThumbValid?: boolean;
+  wallRunMinThumbDirDot?: number;
+  wallRunMinThumbY?: number;
   wallRunMaxGap?: number;
   wallRunMaxPenetrationM?: number;
   wallRunHandInFov?: boolean;
@@ -628,10 +634,17 @@ export interface RealRigChecksSummary {
   speedVaultLiveMaxErrM?: number;
   speedVaultMinHandClearanceM?: number;
   speedVaultHandInFov?: boolean;
+  speedVaultRightHandLowValid?: boolean;
+  speedVaultRightHandMaxSpineY?: number;
+  upperArmsVisibleIn1P?: boolean;
   handChiralityValid?: boolean;
   handChiralityDotL?: number;
   handChiralityDotR?: number;
+  embodiedChiralityValid?: boolean;
+  embodiedChiralityDotL?: number;
+  embodiedChiralityDotR?: number;
   kongVaultDualPalmValid?: boolean;
+  kongVaultPreReachRightTicks?: number;
   kongVaultMinPalmDownDot?: number;
   kongVaultMaxFingerCurlRad?: number;
   kongVaultMaxForePronAbsRad?: number;
@@ -3020,6 +3033,56 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         `realRig handChiralityValid failed (dotL=${rrc.handChiralityDotL}, dotR=${rrc.handChiralityDotR})`
       );
     }
+    if (rrc.embodiedChiralityValid !== undefined) {
+      recordRealRig(
+        'embodiedChirality',
+        rrc.embodiedChiralityValid,
+        rrc.embodiedChiralityValid ? 1 : 0,
+        1,
+        'bool',
+        `realRig embodiedChiralityValid failed (dotL=${rrc.embodiedChiralityDotL}, dotR=${rrc.embodiedChiralityDotR})`
+      );
+    }
+    if (rrc.upperArmsVisibleIn1P !== undefined) {
+      recordRealRig(
+        'upperArmsVisibleIn1P',
+        rrc.upperArmsVisibleIn1P,
+        rrc.upperArmsVisibleIn1P ? 1 : 0,
+        1,
+        'bool',
+        'realRig upperArmsVisibleIn1P failed (upperGroup hidden in 1P)'
+      );
+    }
+    if (rrc.vineThumbUpValid !== undefined) {
+      recordRealRig(
+        'vineThumbUp',
+        rrc.vineThumbUpValid,
+        Math.min(rrc.vineMinThumbUpDotL ?? 0, rrc.vineMinThumbUpDotR ?? 0),
+        0.5,
+        'dot',
+        `realRig vineThumbUpValid failed (dotL=${rrc.vineMinThumbUpDotL}, dotR=${rrc.vineMinThumbUpDotR})`
+      );
+    }
+    if (rrc.wallRunThumbValid !== undefined) {
+      recordRealRig(
+        'wallRunThumb',
+        rrc.wallRunThumbValid,
+        rrc.wallRunMinThumbDirDot ?? 0,
+        0.4,
+        'dot',
+        `realRig wallRunThumbValid failed (dirDot=${rrc.wallRunMinThumbDirDot}, minY=${rrc.wallRunMinThumbY})`
+      );
+    }
+    if (rrc.speedVaultRightHandLowValid !== undefined) {
+      recordRealRig(
+        'speedVaultRightHandLow',
+        rrc.speedVaultRightHandLowValid,
+        rrc.speedVaultRightHandMaxSpineY ?? 1,
+        PILOT_RIG_METRICS.headPivotY - 0.12,
+        'm',
+        `realRig speedVaultRightHandLowValid failed (maxSpineY=${rrc.speedVaultRightHandMaxSpineY})`
+      );
+    }
     if (rrc.kongVaultDualPalmValid !== undefined) {
       recordRealRig(
         'kongVaultDualPalm',
@@ -3027,7 +3090,7 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         rrc.kongVaultMinPalmDownDot ?? 0,
         0.85,
         'dot',
-        `realRig kongVaultDualPalmValid failed (minPalmDown=${rrc.kongVaultMinPalmDownDot}, maxFingerCurl=${rrc.kongVaultMaxFingerCurlRad}, maxForePron=${rrc.kongVaultMaxForePronAbsRad})`
+        `realRig kongVaultDualPalmValid failed (preR=${rrc.kongVaultPreReachRightTicks}, minPalmDown=${rrc.kongVaultMinPalmDownDot}, maxFingerCurl=${rrc.kongVaultMaxFingerCurlRad}, maxForePron=${rrc.kongVaultMaxForePronAbsRad})`
       );
     }
     if (rrc.vineLiveArmKinematicsValid !== undefined) {
@@ -3141,9 +3204,10 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
     let realRigChecks: RealRigChecksSummary | undefined;
     let rigLoadError: unknown = null;
     try {
-      const [pilotMod, threeMod] = await Promise.all([
+      const [pilotMod, threeMod, ikHandsMod] = await Promise.all([
         import('./pilot3dModel'),
         import('three'),
+        import('../cockpit/ikHands'),
       ]);
       const model = pilotMod.createPilot3DModel();
       try {
@@ -3263,7 +3327,13 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           quickTurnPressed: false,
         };
         const VINE_ROPE_RADIUS_M = 0.025;
+        let upperArmsVisibleIn1P = true;
         const scanFrustumMeshPass = (sinP: number, cosP: number) => {
+          const upArmL = model.group.getObjectByName('pilot3d_arm_upper_l');
+          const upArmR = model.group.getObjectByName('pilot3d_arm_upper_r');
+          if (!upArmL?.visible || !upArmR?.visible) {
+            upperArmsVisibleIn1P = false;
+          }
           model.group.traverse((obj) => {
             const mesh = obj as {
               isMesh?: boolean;
@@ -3479,7 +3549,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let prevChestSZ = Infinity;
         const chestObj = model.group.getObjectByName('pilot3d_chest_armor')!;
         const recessSimTime = simTime;
-        for (const deg of [-20, -22, -25, -26, -35, -45, -50, -65, -82]) {
+        for (const deg of [-8, -12, -16, -20, -22, -25, -26, -35, -45, -50, -65, -82]) {
           model.setLocomotionContext({ eyePitchRad: deg * DEG_TO_RAD });
           model.update('standing_idle', baseParams, dt, recessSimTime);
           if (!chestObj.visible) chestContinuousRecessPassed = false;
@@ -4034,7 +4104,11 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let vineHandsInFrontOfRope = true;
         let vineHandsMinYNdc = Infinity;
         let vineHandsMaxYNdc = -Infinity;
+        let vineMinThumbUpDotL = Infinity;
+        let vineMinThumbUpDotR = Infinity;
         let wallRunPalmDot = Infinity;
+        let wallRunMinThumbDirDot = Infinity;
+        let wallRunMinThumbY = Infinity;
         let wallRunMaxGap = -Infinity;
         let wallRunMaxPenetrationM = -Infinity;
         let wallRunHandInFov = true;
@@ -4042,6 +4116,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let speedVaultLiveMaxErrM = 0;
         let speedVaultMinHandClearanceM = Infinity;
         let speedVaultHandInFov = true;
+        let speedVaultRightHandLowValid = true;
+        let speedVaultRightHandMaxSpineY = -Infinity;
         let speedVaultPlantSamples = 0;
         let vineLiveConvergeErr60msM = 0;
         let vineLivePreWarmAirTicks = 0;
@@ -4052,6 +4128,10 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let handChiralityDotL = 0;
         let handChiralityDotR = 0;
         let handChiralityValid = false;
+        let embodiedChiralityDotL = 0;
+        let embodiedChiralityDotR = 0;
+        let embodiedChiralityValid = false;
+        let kongVaultPreReachRightTicks = 0;
         let kongVaultMinPalmDownDot = Infinity;
         let kongVaultMaxFingerCurlRad = -Infinity;
         let kongVaultMaxForePronAbsRad = 0;
@@ -4170,6 +4250,15 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               ] as const) {
                 handObj.getWorldQuaternion(vHandQ);
                 vPalmTmp.set(0, 0, -1).applyQuaternion(vHandQ);
+                const vThumbObj = ikRig.group.getObjectByName(`pilot3d_thumb_${sideTag}`)!;
+                const vThumbPos = vThumbObj.getWorldPosition(vVert);
+                vU1.subVectors(vThumbPos, hp).normalize();
+                const thumbDotU = vU1.x * unx + vU1.y * uny + vU1.z * unz;
+                if (sideTag === 'l') {
+                  if (thumbDotU < vineMinThumbUpDotL) vineMinThumbUpDotL = thumbDotU;
+                } else {
+                  if (thumbDotU < vineMinThumbUpDotR) vineMinThumbUpDotR = thumbDotU;
+                }
                 // Measure palm-to-rope alignment & surface error at actual palm grip pad center (0, -0.044, -0.015)
                 vEl.set(0, -0.044, -0.015).applyQuaternion(vHandQ).add(hp);
                 const sProj = clamp(((vEl.x - ropeLowWrap.x) * abxW + (vEl.y - ropeLowWrap.y) * abyW + (vEl.z - ropeLowWrap.z) * abzW) / abLenSqW, 0, 1);
@@ -4189,6 +4278,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                   fObj.traverse((ch) => {
                     const m = ch as {
                       isMesh?: boolean;
+                      isSkinnedMesh?: boolean;
+                      getVertexPosition?: (idx: number, dst: typeof vVert) => typeof vVert;
                       visible: boolean;
                       geometry?: { getAttribute: (n: string) => { count: number; getX: (k: number) => number; getY: (k: number) => number; getZ: (k: number) => number } | undefined };
                       matrixWorld: typeof ch.matrixWorld;
@@ -4196,8 +4287,13 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                     if (!m.isMesh || !m.visible || !m.geometry) return;
                     const pa = m.geometry.getAttribute('position');
                     if (!pa) return;
+                    const useSkin = m.isSkinnedMesh === true && typeof m.getVertexPosition === 'function';
                     for (let k = 0; k < pa.count; k++) {
-                      vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+                      if (useSkin) {
+                        m.getVertexPosition!(k, vVert).applyMatrix4(m.matrixWorld);
+                      } else {
+                        vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+                      }
                       const d = distPointToSeg(vVert, ropeLowWrap, anchor);
                       if (d < handMinD) handMinD = d;
                       if (d > handMaxD) handMaxD = d;
@@ -4535,6 +4631,14 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                   vPalmTmp.set(0, 0, -1).applyQuaternion(vHandQ);
                   const palmDotTick = vPalmTmp.x * side;
                   if (palmDotTick < wallRunPalmDot) wallRunPalmDot = palmDotTick;
+                  const thumbName = side < 0 ? 'pilot3d_thumb_l' : 'pilot3d_thumb_r';
+                  const thumbObj = ikRig.group.getObjectByName(thumbName)!;
+                  const hP = handObj.getWorldPosition(vHa);
+                  const tP = thumbObj.getWorldPosition(vVert);
+                  vU1.subVectors(tP, hP).normalize();
+                  const thumbDirDot = vU1.x * wallStLab.wallDirX + vU1.z * wallStLab.wallDirZ;
+                  if (thumbDirDot < wallRunMinThumbDirDot) wallRunMinThumbDirDot = thumbDirDot;
+                  if (vU1.y < wallRunMinThumbY) wallRunMinThumbY = vU1.y;
                 }
                 // Check hand visible in yawed 1P FOV: <= 100ms (i=5) when grazing INTO wall, <= 250ms (i=15) when entering facing away
                 const checkTick = entryYaw * side < 0 ? 5 : 15;
@@ -4577,6 +4681,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             rootObj.traverse((ch) => {
               const m = ch as {
                 isMesh?: boolean;
+                isSkinnedMesh?: boolean;
+                getVertexPosition?: (idx: number, dst: typeof vVert) => typeof vVert;
                 visible: boolean;
                 name: string;
                 geometry?: { getAttribute: (n: string) => { count: number; getX: (k: number) => number; getY: (k: number) => number; getZ: (k: number) => number } | undefined };
@@ -4585,8 +4691,13 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               if (!m.isMesh || !m.visible || !m.geometry) return;
               const pa = m.geometry.getAttribute('position');
               if (!pa) return;
+              const useSkin = m.isSkinnedMesh === true && typeof m.getVertexPosition === 'function';
               for (let k = 0; k < pa.count; k++) {
-                vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+                if (useSkin) {
+                  m.getVertexPosition!(k, vVert).applyMatrix4(m.matrixWorld);
+                } else {
+                  vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+                }
                 if (checkBandOnly && Math.abs(vVert.z - railZ) > zBand) continue;
                 if (vVert.y < minY) minY = vVert.y;
               }
@@ -4659,10 +4770,14 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                   const hLObj = ikRig.group.getObjectByName('pilot3d_hand_l')!;
                   const hRObj = ikRig.group.getObjectByName('pilot3d_hand_r')!;
                   const bandOnly = tV < 0.15;
+                  // Check rail clearance on the planted vaulting left hand; unpinned right hand is hip counterbalance
                   const clearL = scanVaultHandMinY(hLObj, vaultRailPiece.z, vaultRailPiece.obb.hz, bandOnly) - vaultRailPiece.deckY;
-                  const clearR = scanVaultHandMinY(hRObj, vaultRailPiece.z, vaultRailPiece.obb.hz, bandOnly) - vaultRailPiece.deckY;
                   if (Number.isFinite(clearL) && clearL < speedVaultMinHandClearanceM) speedVaultMinHandClearanceM = clearL;
-                  if (Number.isFinite(clearR) && clearR < speedVaultMinHandClearanceM) speedVaultMinHandClearanceM = clearR;
+                  const hRSpineY = hRObj.position.y;
+                  if (hRSpineY > speedVaultRightHandMaxSpineY) speedVaultRightHandMaxSpineY = hRSpineY;
+                  if (hRSpineY >= PILOT_RIG_METRICS.headPivotY - 0.12) {
+                    speedVaultRightHandLowValid = false;
+                  }
                 }
                 if (inVault && tV >= 0.15 && tV <= 0.50 && tL) {
                   speedVaultPlantSamples++;
@@ -4695,45 +4810,79 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           }
           if (speedVaultPlantSamples === 0) {
             speedVaultHandInFov = false;
+            speedVaultRightHandLowValid = false;
             speedVaultLiveMaxErrM = 1;
           } else {
             speedVaultLiveMaxErrM = vaultTrueMaxErrM;
           }
-          // Two-handed kong_vault on cal_vault_block_1 (both palms palmDotDown >= 0.85,
-          // both finger blocks <= 0.05 rad, and zero vine pronation).
-          // Note: parkourEngine.ts vault_block pre-reach currently sets contactLockL only (not R)
-          // during sprint approach, so settled dual-hand plant validates the rig orientation directly.
+          // Live sprinting -> kong_vault on cal_vault_block_1 (verifying vault_block dual-hand pre-reach
+          // plus settled dual-hand plant palms palmDotDown >= 0.85, finger blocks <= 0.05 rad, zero vine pronation).
           {
             const kongBlockPiece = calCourseLab.pieces.find((p) => p.id === 'cal_vault_block_1');
             if (!kongBlockPiece) throw new Error('missing cal_vault_block_1 piece in Calibration course');
             const kongBaseY = kongBlockPiece.deckY - 1.08;
+            const kStLab = createParkourState();
+            const kOutLab = createParkourOutput();
+            kStLab.mode = 'ground';
+            kStLab.grounded = true;
+            kStLab.x = kongBlockPiece.x;
+            kStLab.y = kongBaseY;
+            kStLab.z = kongBlockPiece.z + kongBlockPiece.obb.hz + 2.4;
+            kStLab.vx = 0;
+            kStLab.vy = 0;
+            kStLab.vz = -8.2;
+            kStLab.yawRad = 0;
+            kStLab.lastUpHeld = true;
             ikRig.setFirstPersonMode(true);
             ikRig.resetContactPinState();
-            ikRig.group.position.set(kongBlockPiece.x, kongBaseY + 0.4, kongBlockPiece.z + 0.35);
+            ikRig.group.position.set(kStLab.x, kStLab.y, kStLab.z);
             ikRig.group.rotation.y = 0;
-            const kL = { x: kongBlockPiece.x - 0.22, y: kongBlockPiece.deckY + 0.03, z: kongBlockPiece.z };
-            const kR = { x: kongBlockPiece.x + 0.22, y: kongBlockPiece.deckY + 0.03, z: kongBlockPiece.z };
+            // Warm live sprint gait cleanly away from the block
+            for (let i = 0; i < 24; i++) {
+              ikRig.setLocomotionContext({ eyePitchRad: 0, grounded: true, forwardSpeedMps: 8.2 });
+              ikRig.update('sprinting', { ...baseParams, walkPhase: i * 0.14, airborne: false }, ON_FOOT_FIXED_DT, 24.5 + i * ON_FOOT_FIXED_DT);
+            }
             const vUpperX = new threeMod.Vector3();
             const vForeZ = new threeMod.Vector3();
             const vUpperQ = new threeMod.Quaternion();
             const vForeQ = new threeMod.Quaternion();
-            for (let i = 0; i < 40; i++) {
+            let enteredKong = false;
+            for (let i = 0; i < 100; i++) {
+              stepParkour(
+                kStLab,
+                kOutLab,
+                { ...vineInpLab, upHeld: true, upPressed: false },
+                [kongBlockPiece],
+                () => kongBaseY,
+                () => -500,
+                9.81,
+                ON_FOOT_FIXED_DT
+              );
+              if (kStLab.mode === 'ground' && kOutLab.contactLockR > 0.01) {
+                kongVaultPreReachRightTicks++;
+              }
+              const inKong = (kStLab.mode as string) === 'vault';
+              if (inKong) enteredKong = true;
+              const tV = inKong ? kStLab.stateTimer / Math.max(0.08, kStLab.vaultDuration) : 0;
+              ikRig.group.position.set(kStLab.x, kStLab.y, kStLab.z);
+              const tL = kOutLab.contactLockL > 0.01 ? { x: kOutLab.handTargetLX, y: kOutLab.handTargetLY, z: kOutLab.handTargetLZ } : null;
+              const tR = kOutLab.contactLockR > 0.01 ? { x: kOutLab.handTargetRX, y: kOutLab.handTargetRY, z: kOutLab.handTargetRZ } : null;
               ikRig.setLocomotionContext({
                 eyePitchRad: 0,
-                grounded: false,
-                forwardSpeedMps: 8.2,
-                handTargetL: kL,
-                handTargetR: kR,
-                handLockL: 1,
-                handLockR: 1,
+                grounded: kStLab.grounded,
+                forwardSpeedMps: Math.hypot(kStLab.vx, kStLab.vz),
+                handTargetL: tL,
+                handTargetR: tR,
+                handLockL: kOutLab.contactLockL,
+                handLockR: kOutLab.contactLockR,
               });
               ikRig.update(
-                'vaulting',
-                { ...baseParams, walkPhase: 0.3 * TWO_PI, airborne: true },
+                inKong ? 'vaulting' : 'sprinting',
+                { ...baseParams, walkPhase: inKong ? tV * TWO_PI : (24 + i) * 0.14, airborne: !kStLab.grounded },
                 ON_FOOT_FIXED_DT,
                 25 + i * ON_FOOT_FIXED_DT
               );
-              if (i >= 24) {
+              if (inKong && tV >= 0.16 && tV <= 0.29) {
                 kongVaultSamples++;
                 ikRig.group.updateMatrixWorld(true);
                 for (const sTag of ['l', 'r'] as const) {
@@ -4763,13 +4912,15 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             if (!Number.isFinite(kongVaultMinPalmDownDot)) kongVaultMinPalmDownDot = 0;
             if (!Number.isFinite(kongVaultMaxFingerCurlRad)) kongVaultMaxFingerCurlRad = 1;
             kongVaultDualPalmValid =
+              enteredKong &&
+              kongVaultPreReachRightTicks > 0 &&
               kongVaultSamples > 0 &&
               kongVaultMinPalmDownDot >= 0.85 &&
               kongVaultMaxFingerCurlRad <= 0.05 &&
               kongVaultMaxForePronAbsRad <= 0.05;
           }
-          // Hand chirality invariant in handGroup local space (fingerDir=(0,-1,0), palmN=(0,0,-1), cross=(+1,0,0)):
-          // thumbRel · cross < -0.02 on L, > +0.02 on R, and indexRel.x matches thumbRel.x sign.
+          // Hand chirality invariant in handGroup local space:
+          // Pilot3DModel (fingerDir=(0,-1,0), palmN=(0,0,-1), cross=(+1,0,0)): thumbRel.x < -0.02 L / > +0.02 R.
           {
             const hLObj = ikRig.group.getObjectByName('pilot3d_hand_l')!;
             const tLObj = ikRig.group.getObjectByName('pilot3d_thumb_l')!;
@@ -4789,6 +4940,32 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               handChiralityDotR > 0.02 &&
               iLLoc.x < 0 &&
               iRLoc.x > 0;
+          }
+          // EmbodiedPilotRig chirality invariant (fingerDir=(0,0,-1), palmN=(0,-1,0), cross=(-1,0,0)):
+          // thumbRel · cross < -0.02 on L (thumbRel.x > +0.02), > +0.02 on R (thumbRel.x < -0.02), and index sign matches thumb.
+          {
+            const embRig = new ikHandsMod.EmbodiedPilotRig();
+            try {
+              const embAny = embRig as unknown as {
+                leftArm: { handGroup: typeof ikRig.group; thumbBasePivot: typeof ikRig.group; fingers: Array<{ proxPivot: typeof ikRig.group }> };
+                rightArm: { handGroup: typeof ikRig.group; thumbBasePivot: typeof ikRig.group; fingers: Array<{ proxPivot: typeof ikRig.group }> };
+              };
+              embRig.group.updateMatrixWorld(true);
+              const crossE = new threeMod.Vector3(0, 0, -1).cross(new threeMod.Vector3(0, -1, 0)); // (-1, 0, 0)
+              const tLPos = embAny.leftArm.handGroup.worldToLocal(embAny.leftArm.thumbBasePivot.getWorldPosition(new threeMod.Vector3()));
+              const iLPos = embAny.leftArm.handGroup.worldToLocal(embAny.leftArm.fingers[0].proxPivot.getWorldPosition(new threeMod.Vector3()));
+              const tRPos = embAny.rightArm.handGroup.worldToLocal(embAny.rightArm.thumbBasePivot.getWorldPosition(new threeMod.Vector3()));
+              const iRPos = embAny.rightArm.handGroup.worldToLocal(embAny.rightArm.fingers[0].proxPivot.getWorldPosition(new threeMod.Vector3()));
+              embodiedChiralityDotL = tLPos.dot(crossE);
+              embodiedChiralityDotR = tRPos.dot(crossE);
+              embodiedChiralityValid =
+                embodiedChiralityDotL < -0.02 &&
+                embodiedChiralityDotR > 0.02 &&
+                Math.sign(iLPos.x) === Math.sign(tLPos.x) &&
+                Math.sign(iRPos.x) === Math.sign(tRPos.x);
+            } finally {
+              embRig.dispose();
+            }
           }
           // Static mantling hand IK check
           ikRig.setFirstPersonMode(false);
@@ -4820,16 +4997,23 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         if (!Number.isFinite(vineEyeMinClearanceM)) vineEyeMinClearanceM = 0;
         if (!Number.isFinite(vineMinElbowDeg)) vineMinElbowDeg = 0;
         if (!Number.isFinite(vinePalmTowardRopeDot)) vinePalmTowardRopeDot = 0;
+        if (!Number.isFinite(vineMinThumbUpDotL)) vineMinThumbUpDotL = 0;
+        if (!Number.isFinite(vineMinThumbUpDotR)) vineMinThumbUpDotR = 0;
         if (!Number.isFinite(vineFingerMinDistM)) vineFingerMinDistM = 1;
         if (!Number.isFinite(vineFingerMaxDistM)) vineFingerMaxDistM = 1;
         if (!Number.isFinite(vineFingerCoreClearMinM)) vineFingerCoreClearMinM = 0;
         if (!Number.isFinite(vineHandsMinYNdc)) vineHandsMinYNdc = 0;
         if (!Number.isFinite(vineHandsMaxYNdc)) vineHandsMaxYNdc = 0;
         if (!Number.isFinite(wallRunPalmDot)) wallRunPalmDot = 0;
+        if (!Number.isFinite(wallRunMinThumbDirDot)) wallRunMinThumbDirDot = 0;
+        if (!Number.isFinite(wallRunMinThumbY)) wallRunMinThumbY = -1;
         if (!Number.isFinite(wallRunMaxGap)) wallRunMaxGap = 1;
         if (!Number.isFinite(wallRunMaxPenetrationM)) wallRunMaxPenetrationM = 0;
         if (!Number.isFinite(vaultPalmDownY)) vaultPalmDownY = 0;
         if (!Number.isFinite(speedVaultMinHandClearanceM)) speedVaultMinHandClearanceM = -1;
+        if (!Number.isFinite(speedVaultRightHandMaxSpineY)) speedVaultRightHandMaxSpineY = 1;
+        const vineThumbUpValid = vineMinThumbUpDotL > 0.5 && vineMinThumbUpDotR > 0.5;
+        const wallRunThumbValid = wallRunMinThumbDirDot > 0.4 && wallRunMinThumbY >= -0.2;
         const handTargetIkPassed =
           maxHandTargetIkErrorM <= 0.025 &&
           vineRopeChordMaxDistM <= 0.025 &&
@@ -4839,6 +5023,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineMaxWidthApexPct <= 5.5 &&
           vineMinElbowDeg >= 28 &&
           vinePalmTowardRopeDot >= 0.65 &&
+          vineThumbUpValid &&
           vineFingerMinDistM <= 0.028 &&
           vineFingerMaxDistM <= 0.048 &&
           vineFingerCoreClearMinM >= 0.008 &&
@@ -4847,6 +5032,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineHandsMinYNdc >= -0.55 &&
           vineHandsMaxYNdc <= 0.25 &&
           wallRunPalmDot >= 0.88 &&
+          wallRunThumbValid &&
           wallRunMaxGap <= 0.02 &&
           wallRunMaxPenetrationM >= -0.025 &&
           wallRunMaxPenetrationM <= 0.005 &&
@@ -4854,7 +5040,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vaultPalmDownY <= -0.82 &&
           speedVaultLiveMaxErrM <= 0.025 &&
           speedVaultMinHandClearanceM >= -0.005 &&
-          speedVaultHandInFov;
+          speedVaultHandInFov &&
+          speedVaultRightHandLowValid;
 
         // Live stepOnFootLocomotion slide & crouch pose parity + 100ms post-entry sprint->slide gate + 3P scarf floor y >= 0
         const scRig = pilotMod.createPilot3DModel();
@@ -5606,8 +5793,13 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             speedVaultLiveMaxErrM <= 0.025 &&
             speedVaultMinHandClearanceM >= -0.005 &&
             speedVaultHandInFov &&
+            speedVaultRightHandLowValid &&
+            vineThumbUpValid &&
+            wallRunThumbValid &&
             handChiralityValid &&
+            embodiedChiralityValid &&
             kongVaultDualPalmValid &&
+            upperArmsVisibleIn1P &&
             vineLiveArmKinematicsValid &&
             hoseHiddenIn1P &&
             secondaryHiddenIn1P &&
@@ -5649,6 +5841,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineMaxWidthPitch22Pct: roundMetric(vineMaxWidthPitch22Pct),
           vineMinElbowDeg: roundMetric(vineMinElbowDeg),
           vinePalmTowardRopeDot: roundMetric(vinePalmTowardRopeDot),
+          vineThumbUpValid,
+          vineMinThumbUpDotL: roundMetric(vineMinThumbUpDotL),
+          vineMinThumbUpDotR: roundMetric(vineMinThumbUpDotR),
           vineFingerMinDistM: roundMetric(vineFingerMinDistM),
           vineFingerMaxDistM: roundMetric(vineFingerMaxDistM),
           vineFingerCoreClearMinM: roundMetric(vineFingerCoreClearMinM),
@@ -5659,6 +5854,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineHandsMinYNdc: roundMetric(vineHandsMinYNdc),
           vineHandsMaxYNdc: roundMetric(vineHandsMaxYNdc),
           wallRunPalmDot: roundMetric(wallRunPalmDot),
+          wallRunThumbValid,
+          wallRunMinThumbDirDot: roundMetric(wallRunMinThumbDirDot),
+          wallRunMinThumbY: roundMetric(wallRunMinThumbY),
           wallRunMaxGap: roundMetric(wallRunMaxGap),
           wallRunMaxPenetrationM: roundMetric(wallRunMaxPenetrationM),
           wallRunHandInFov,
@@ -5666,10 +5864,17 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           speedVaultLiveMaxErrM: roundMetric(speedVaultLiveMaxErrM),
           speedVaultMinHandClearanceM: roundMetric(speedVaultMinHandClearanceM),
           speedVaultHandInFov,
+          speedVaultRightHandLowValid,
+          speedVaultRightHandMaxSpineY: roundMetric(speedVaultRightHandMaxSpineY),
+          upperArmsVisibleIn1P,
           handChiralityValid,
           handChiralityDotL: roundMetric(handChiralityDotL),
           handChiralityDotR: roundMetric(handChiralityDotR),
+          embodiedChiralityValid,
+          embodiedChiralityDotL: roundMetric(embodiedChiralityDotL),
+          embodiedChiralityDotR: roundMetric(embodiedChiralityDotR),
           kongVaultDualPalmValid,
+          kongVaultPreReachRightTicks,
           kongVaultMinPalmDownDot: roundMetric(kongVaultMinPalmDownDot),
           kongVaultMaxFingerCurlRad: roundMetric(kongVaultMaxFingerCurlRad),
           kongVaultMaxForePronAbsRad: roundMetric(kongVaultMaxForePronAbsRad),

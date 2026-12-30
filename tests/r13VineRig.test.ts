@@ -308,8 +308,14 @@ describe('Round 13 Wave 13A vine rig & entry continuity', () => {
               if (!m.isMesh || !m.visible || !m.geometry) return;
               const pa = m.geometry.getAttribute('position');
               if (!pa) return;
+              const sk = m as THREE.SkinnedMesh;
+              const useSkin = sk.isSkinnedMesh && typeof sk.getVertexPosition === 'function';
               for (let k = 0; k < pa.count; k++) {
-                vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+                if (useSkin) {
+                  sk.getVertexPosition(k, vVert).applyMatrix4(m.matrixWorld);
+                } else {
+                  vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+                }
                 const d = distPointToSeg(vVert, ropeLow, anchor);
                 if (d < handMinD) handMinD = d;
                 if (d > handMaxD) handMaxD = d;

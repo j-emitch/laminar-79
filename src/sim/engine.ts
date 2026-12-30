@@ -253,6 +253,34 @@ export const FIXED_DT = 1 / 120;
 export const GRAVITY = 9.80665;
 const UNIT_Y: Vec3 = { x: 0, y: 1, z: 0 };
 
+function segmentPointDistSq(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  px: number,
+  py: number,
+  pz: number
+): number {
+  const sx = bx - ax;
+  const sy = by - ay;
+  const sz = bz - az;
+  const lenSq = sx * sx + sy * sy + sz * sz;
+  if (lenSq < 1e-6) {
+    const dx = px - bx;
+    const dy = py - by;
+    const dz = pz - bz;
+    return dx * dx + dy * dy + dz * dz;
+  }
+  const t = clamp(((px - ax) * sx + (py - ay) * sy + (pz - az) * sz) / lenSq, 0, 1);
+  const cx = px - (ax + sx * t);
+  const cy = py - (ay + sy * t);
+  const cz = pz - (az + sz * t);
+  return cx * cx + cy * cy + cz * cz;
+}
+
 export interface CraftSpawnConfig {
   id: string;
   name: string;
@@ -548,7 +576,7 @@ export class FluidSimEngine {
   private _interactableEvents: InteractableEvent[] = [];
   private _lastDiscoveryEvent: DiscoveryEvent | null = null;
   private _discoveryEvents: DiscoveryEvent[] = [];
-  private _wrongModeHint: SecretClaimMode | null = null;
+  private _wrongModeHint: string | null = null;
   private _recentParkourVerbTimer = 0;
   private readonly _soloJetFlowScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private _prevThinIcePatchId = '';
@@ -2000,7 +2028,7 @@ export class FluidSimEngine {
     return out;
   }
 
-  public getWrongModeHint(): SecretClaimMode | null {
+  public getWrongModeHint(): string | null {
     return this._wrongModeHint;
   }
 
@@ -2866,7 +2894,7 @@ export class FluidSimEngine {
       secretId: id,
       name: entry ? entry.name : id,
       worldId: this.getActiveWorldId(),
-      claimMode: entry ? entry.claimMode : fallbackMode,
+      claimMode: fallbackMode,
       pos: entry
         ? { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z }
         : { x: fallbackPos.x, y: fallbackPos.y, z: fallbackPos.z },
@@ -3119,7 +3147,7 @@ export class FluidSimEngine {
       cCtx.discoveredSet = secretFilter;
       cCtx.includeOuterFrontier = includeOuterFrontier;
       checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
-      if (!this.recordDiscoveryFromClaim(ws.pos, 'hoverboard')) {
+      if (!this.recordDiscoveryFromClaim(ws.pos, 'windsurf')) {
         this._wrongModeHint = this._lastClaimResult.wrongModeHint;
       }
     }
@@ -5876,23 +5904,36 @@ export class FluidSimEngine {
     // 4. Check Calibration Rings sequentially (Act 00: 5-step guided cockpit submersion)
     const player = this.getPlayer();
     if (player && this.vehicleMode === 'aircraft' && this.encounter.calibrationRings.length > 0) {
-      const activeRing = this.encounter.calibrationRings.find((r) => !r.passed);
+      const rings = this.encounter.calibrationRings;
+      let activeRing: (typeof rings)[number] | null = null;
+      for (let i = 0; i < rings.length; i++) {
+        if (!rings[i].passed) {
+          activeRing = rings[i];
+          break;
+        }
+      }
       if (activeRing) {
-        const segmentPointDist = (a: Vec3, b: Vec3, p: Vec3): number => {
-          const seg = vSub(b, a);
-          const lenSq = seg.x * seg.x + seg.y * seg.y + seg.z * seg.z;
-          if (lenSq < 1e-6) return vLen(vSub(p, b));
-          const toP = vSub(p, a);
-          const t = clamp((toP.x * seg.x + toP.y * seg.y + toP.z * seg.z) / lenSq, 0, 1);
-          return vLen(vSub(p, vAddScaled(a, seg, t)));
-        };
-
+        const rx = activeRing.pos.x;
+        const ry = activeRing.pos.y;
+        const rz = activeRing.pos.z;
         if (activeRing.requiresDiscHit) {
+          const hitRad = activeRing.radius + 9.5;
+          const hitRadSq = hitRad * hitRad;
           for (let i = this.projectiles.length - 1; i >= 0; i--) {
             const d = this.projectiles[i];
             if (
               d.ownerId === player.id &&
-              segmentPointDist(d.prevPos, d.pos, activeRing.pos) < activeRing.radius + 9.5
+              segmentPointDistSq(
+                d.prevPos.x,
+                d.prevPos.y,
+                d.prevPos.z,
+                d.pos.x,
+                d.pos.y,
+                d.pos.z,
+                rx,
+                ry,
+                rz
+              ) < hitRadSq
             ) {
               activeRing.passed = true;
               this.recentHitConfirm = true;
@@ -5902,9 +5943,24 @@ export class FluidSimEngine {
               break;
             }
           }
-        } else if (segmentPointDist(player.prevPos, player.pos, activeRing.pos) < activeRing.radius + 8.0) {
-          activeRing.passed = true;
-          this.recentHitConfirm = true;
+        } else {
+          const passRad = activeRing.radius + 8.0;
+          if (
+            segmentPointDistSq(
+              player.prevPos.x,
+              player.prevPos.y,
+              player.prevPos.z,
+              player.pos.x,
+              player.pos.y,
+              player.pos.z,
+              rx,
+              ry,
+              rz
+            ) < passRad * passRad
+          ) {
+            activeRing.passed = true;
+            this.recentHitConfirm = true;
+          }
         }
       }
     }

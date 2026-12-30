@@ -776,7 +776,7 @@ body {
 /* --- Collimated Helmet Visor Hazard Warning Optics & Whisper-Crisp Atmospheric Cues (ZERO pills!) --- */
 .hud-alert-stack {
   position: absolute;
-  top: 34.5%;
+  top: 28.0%;
   width: min(560px, 54vw);
   text-align: center;
   left: 50%;
@@ -933,7 +933,7 @@ body {
 
 /* Leave the lower edge of the rear-view mirror clear during crew flight and alert banners. */
 .crew-flight .hud-alert-stack {
-  top: 34.5%;
+  top: 28.0%;
 }
 
 .crew-flight .hud-radio {
@@ -942,7 +942,7 @@ body {
 
 @media (min-height: 680px) {
   .crew-flight .hud-alert-stack {
-    top: 34.5%;
+    top: 28.0%;
   }
 
   .crew-flight .hud-radio {
@@ -1182,7 +1182,7 @@ body {
 }
 
 .hud-directive-banner.stage-hero {
-  top: 21%;
+  top: 26%;
   width: min(540px, 54vw);
 }
 

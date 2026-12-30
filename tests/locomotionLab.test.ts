@@ -470,7 +470,7 @@ describe('Animation & Locomotion Lab', () => {
 
           const sinP = Math.sin(pitchRad);
           const cosP = Math.cos(pitchRad);
-          const tanV = Math.tan((75 * 0.5 * Math.PI) / 180);
+          const tanV = Math.tan((100 * 0.5 * Math.PI) / 180);
           const tanH = tanV * (16 / 9);
           let minZInFov = Infinity;
           let straddleTris = 0;
@@ -1048,12 +1048,12 @@ describe('Animation & Locomotion Lab', () => {
         rig.group.updateMatrixWorld(true);
         rig.getFirstPersonEyeWorldPos(eye, 0);
         const hL = rig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(new THREE.Vector3()).sub(eye);
-        const hR = rig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new THREE.Vector3()).sub(eye);
+        const hRObj = rig.group.getObjectByName('pilot3d_hand_r')!;
         expect(hL.z).toBeLessThan(-0.18);
-        expect(hR.z).toBeLessThan(-0.10);
+        expect(hRObj.position.y).toBeLessThan(0.478 - 0.12);
       }
 
-      // 5. Pure getFirstPersonEyeWorldPos + continuous chest recess over -22° -> -50°
+      // 5. Pure getFirstPersonEyeWorldPos + continuous chest recess over -8° -> -82°
       const chest = rig.group.getObjectByName('pilot3d_chest_armor')!;
       rig.setLocomotionContext({ eyePitchRad: 0 });
       rig.update('standing_idle', baseParams, dt, 2.0);
@@ -1062,7 +1062,7 @@ describe('Animation & Locomotion Lab', () => {
       expect(chest.visible).toBe(true);
       expect(chest.position.z).toBe(zBefore);
       let prevChestZ = -Infinity;
-      for (const deg of [-20, -25, -35, -45, -50, -82]) {
+      for (const deg of [-8, -12, -16, -20, -25, -35, -45, -50, -82]) {
         rig.setLocomotionContext({ eyePitchRad: (deg * Math.PI) / 180 });
         rig.update('standing_idle', baseParams, dt, 2.1);
         expect(chest.visible).toBe(true);

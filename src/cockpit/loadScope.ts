@@ -10,10 +10,71 @@ import { loadWarning, routeAction, routeLabel, timedAction, type Instruments } f
 
 const G_GRID = [-15, -10, -5, 0, 5, 10, 15] as const;
 
+interface PeakState {
+  peak: number;
+  peakX: number;
+}
+
+function gToY(g: number, compact: boolean, factor: number): number {
+  return compact ? 169 - (g * 1.4) / factor : 124 - (g * 3.25) / factor;
+}
+
+function drawScopeLabel(
+  ctx: CanvasRenderingContext2D,
+  s: string,
+  x: number,
+  y: number,
+  size: number,
+  color: string,
+  width = 472
+): void {
+  ctx.font = 'bold ' + size + 'px monospace';
+  ctx.fillStyle = color;
+  ctx.fillText(s, x, y, width);
+}
+
+function plotScopeTrace(
+  ctx: CanvasRenderingContext2D,
+  trace: Trace,
+  values: Float64Array,
+  origin: number,
+  color: string,
+  thickness: number,
+  start: number,
+  width: number,
+  compact: boolean,
+  factor: number,
+  trackSeat: Float64Array | null,
+  peakState: PeakState
+): void {
+  ctx.beginPath();
+  ctx.lineWidth = thickness;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = color;
+  for (let j = trace.count; j > 0; j--) {
+    const i = (trace.head + SIZE - j) % SIZE;
+    const x = start + ((trace.time[i] - origin) * width) / SPAN;
+    if (x < start - 1e-6 || x > 497) continue;
+    const value = values[i];
+    ctx.lineTo(x, gToY(value, compact, factor));
+    if (
+      trackSeat !== null &&
+      values === trackSeat &&
+      loadWarning(value) &&
+      Math.abs(value) > Math.abs(peakState.peak)
+    ) {
+      peakState.peak = value;
+      peakState.peakX = x;
+    }
+  }
+  ctx.stroke();
+}
+
 // Local visual comparison only. A pass must traverse the producer's load, release and
 // exit phases in order, then settle. Never award a rating or infer a pass from boost.
 export class LoadScope {
   private readonly fallback = new Trace();
+  private readonly peakState: PeakState = { peak: 0, peakX: 0 };
   private history?: Trace;
   get live() { return this.history ?? this.fallback; }
   private readonly references = new Map<string, Trace>();
@@ -161,11 +222,6 @@ export class LoadScope {
     const steadiness = clamp(data.motorSteadiness ?? 1, 0, 1);
     const unsteady = steadiness < 0.92;
     const pulse = 0.5 + 0.5 * Math.sin(now * 10);
-    const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
-      ctx.font = 'bold ' + size + 'px monospace';
-      ctx.fillStyle = color;
-      ctx.fillText(s, x, y, width);
-    };
     ctx.save();
     ctx.textAlign = 'left';
     ctx.fillStyle = '#03131b';
@@ -231,10 +287,9 @@ export class LoadScope {
     }
     const range = Math.max(1, -low / (compact ? 6 : 15), high / (compact ? 13 : 15));
     const factor = 2 ** Math.ceil(Math.log2(range));
-    const y = (g: number) => compact ? 169 - g * 1.4 / factor : 124 - g * 3.25 / factor;
     // Translucent safe physiological envelope (-2.6g .. +7.5g)
-    const ySafeTop = y(7.5);
-    const ySafeBot = y(-2.6);
+    const ySafeTop = gToY(7.5, compact, factor);
+    const ySafeBot = gToY(-2.6, compact, factor);
     ctx.fillStyle = data.agsmActive ? 'rgba(88, 255, 174, 0.08)' : 'rgba(84, 255, 235, 0.045)';
     ctx.fillRect(start, ySafeTop, width, ySafeBot - ySafeTop);
     if (data.agsmActive) {
@@ -247,7 +302,7 @@ export class LoadScope {
     for (const g of G_GRID) {
       if (compact && g !== 0) continue;
       ctx.fillStyle = g === 0 ? '#427386' : '#16343f';
-      ctx.fillRect(start, y(g * factor), width, g === 0 ? 4 : 2);
+      ctx.fillRect(start, gToY(g * factor, compact, factor), width, g === 0 ? 4 : 2);
     }
     ctx.fillStyle = compact ? '#6095a9' : '#387280';
     for (let i = 0; i <= SPAN; i++) {
@@ -265,46 +320,35 @@ export class LoadScope {
       ctx.lineWidth = 2.5;
       ctx.strokeRect(start, top, width, height);
     }
-    let peak = 0;
-    let peakX = 0;
-    const plot = (trace: Trace, values: Float64Array, origin: number, color: string, thickness: number) => {
-      ctx.beginPath();
-      ctx.lineWidth = thickness;
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = color;
-      for (let j = trace.count; j > 0; j--) {
-        const i = (trace.head + SIZE - j) % SIZE;
-        const x = start + (trace.time[i] - origin) * width / SPAN;
-        if (x < start - 1e-6 || x > 497) continue;
-        const value = values[i];
-        ctx.lineTo(x, y(value));
-        if (values === this.live.seat && loadWarning(value) &&
-            Math.abs(value) > Math.abs(peak)) {
-          peak = value;
-          peakX = x;
-        }
-      }
-      ctx.stroke();
-    };
-    plot(this.live, this.live.hull, now - SPAN, gold, stacked ? 8 : compact ? 14 : 12);
-    plot(
+    this.peakState.peak = 0;
+    this.peakState.peakX = 0;
+    plotScopeTrace(ctx, this.live, this.live.hull, now - SPAN, gold, stacked ? 8 : compact ? 14 : 12, start, width, compact, factor, null, this.peakState);
+    plotScopeTrace(
+      ctx,
       this.live,
       this.live.seat,
       now - SPAN,
       steadiness < 0.65 ? '#ff9f66' : cyan,
-      stacked ? 4 : compact ? 7 : 6
+      stacked ? 4 : compact ? 7 : 6,
+      start,
+      width,
+      compact,
+      factor,
+      this.live.seat,
+      this.peakState
     );
+    const { peak, peakX } = this.peakState;
     // Crisp live electron-tip dots on Hull-G and Seat-G traces
     if (this.live.count > 0) {
       const tipIdx = (this.live.head + SIZE - 1) % SIZE;
       const tipX = clamp(start + (this.live.time[tipIdx] - (now - SPAN)) * width / SPAN, start, 496);
       ctx.fillStyle = '#fff2c2';
       ctx.beginPath();
-      ctx.arc(tipX, y(this.live.hull[tipIdx]), compact ? 4 : 5, 0, Math.PI * 2);
+      ctx.arc(tipX, gToY(this.live.hull[tipIdx], compact, factor), compact ? 4 : 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = data.overload ? '#ff9bb8' : steadiness < 0.65 ? amber : '#d6ffff';
       ctx.beginPath();
-      ctx.arc(tipX, y(this.live.seat[tipIdx]), compact ? 3 : 3.5, 0, Math.PI * 2);
+      ctx.arc(tipX, gToY(this.live.seat[tipIdx], compact, factor), compact ? 3 : 3.5, 0, Math.PI * 2);
       ctx.fill();
     }
     // A hard excursion reads even at 720p. Show the unsafe portions of
@@ -316,19 +360,19 @@ export class LoadScope {
       if (!loadWarning(g)) continue;
       const x = start + (this.live.time[index] - now + SPAN) * width / SPAN;
       if (x < start - 1e-6 || x > 497) continue;
-      ctx.fillRect(x - 5, y(g) - 6, 11, 12);
+      ctx.fillRect(x - 5, gToY(g, compact, factor) - 6, 11, 12);
     }
     // A tall red cursor and a white centre tie the signed peak label
     // to its actual instant. Even one tick survives at cockpit distance.
     // Paint the white peak centre last so a fresh record never
     // disappears behind the red live writing head.
     ctx.fillStyle = data.overload ? red : white;
-    ctx.fillRect(487, y(seat) - 7, 16, 14);
+    ctx.fillRect(487, gToY(seat, compact, factor) - 7, 16, 14);
     if (peak) {
       ctx.fillStyle = red;
       ctx.fillRect(peakX - 5, top, 10, height);
       ctx.fillStyle = white;
-      ctx.fillRect(peakX - 6, y(peak) - 4, 12, 8);
+      ctx.fillRect(peakX - 6, gToY(peak, compact, factor) - 4, 12, 8);
     }
     ctx.restore();
 
@@ -339,34 +383,34 @@ export class LoadScope {
     // At 720p the two columns need an eight-pixel gutter or the
     // load units can appear to run directly into the track numbers.
     const loadWidth = partOfHeader ? 153 : motion ? 210 : 222;
-    const loadSize = expanded ? 28 : 22;
-    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, loadSize, gold, loadWidth);
-    label('SEAT ' + seat.toFixed(1) + 'g', expanded ? 16 : partOfHeader ? 180 : 267,
+    const loadSize = expanded ? 24 : 20;
+    drawScopeLabel(ctx, 'HULL ' + hull.toFixed(1) + 'g', 16, 60, loadSize, gold, loadWidth);
+    drawScopeLabel(ctx, 'SEAT ' + seat.toFixed(1) + 'g', expanded ? 16 : partOfHeader ? 180 : 267,
       expanded ? 100 : 60, loadSize, data.overload ? red : cyan, loadWidth);
-    if (expanded) label(SPAN + 's · ±' + 15 * factor + 'g', 16, 178, 35, cyan, 220);
+    if (expanded) drawScopeLabel(ctx, SPAN + 's · ±' + 15 * factor + 'g', 16, 178, 35, cyan, 220);
     if (motion) {
       const r = formationReadings(c);
       ctx.fillStyle = '#092331';
       ctx.fillRect(238, 31, 267, 104);
       ctx.fillStyle = '#357289';
       ctx.fillRect(235, 31, 4, 104);
-      label(r.arc + ' ' + r.range, 248, 60, 35, gold, 118);
-      label(r.closure, 380, 60, 35, white, 118);
-      label(r.speed, 248, 99, 37, white, 165);
-      label('m/s', 428, 99, 34, cyan, 70);
-      label(r.side + ' ' + r.vertical, 248, 132, 34, cyan, 250);
+      drawScopeLabel(ctx, r.arc + ' ' + r.range, 248, 60, 35, gold, 118);
+      drawScopeLabel(ctx, r.closure, 380, 60, 35, white, 118);
+      drawScopeLabel(ctx, r.speed, 248, 99, 37, white, 165);
+      drawScopeLabel(ctx, 'm/s', 428, 99, 34, cyan, 70);
+      drawScopeLabel(ctx, r.side + ' ' + r.vertical, 248, 132, 34, cyan, 250);
     }
     const showFactor = stacked && !checking && factor > 1;
     if (peak) {
       const x = expanded ? 12 : partOfHeader ? 343 : 245;
-      const topY = expanded ? 108 : partOfHeader ? 42 : 67;
+      const topY = expanded ? 108 : partOfHeader ? 44 : 67;
       const w = expanded ? 222 : partOfHeader ? 158 : showFactor ? 186 : 251;
       ctx.fillStyle = '#491627';
-      ctx.fillRect(x, topY, w, partOfHeader ? 22 : 37);
+      ctx.fillRect(x, topY, w, partOfHeader ? 20 : 37);
       ctx.fillStyle = red;
-      ctx.fillRect(x, topY, 6, partOfHeader ? 22 : 37);
-      label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g',
-        x + 10, expanded ? 139 : partOfHeader ? 59 : 98, partOfHeader ? 21 : 37, white, w - 14);
+      ctx.fillRect(x, topY, 6, partOfHeader ? 20 : 37);
+      drawScopeLabel(ctx, 'PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g',
+        x + 10, expanded ? 139 : partOfHeader ? 59 : 98, partOfHeader ? 19 : 37, white, w - 14);
     }
     const best = this.best;
     if (best && !compact && !expanded) {
@@ -379,15 +423,15 @@ export class LoadScope {
       ctx.rect(start, top, width, height);
       ctx.clip();
       ctx.setLineDash([9, 8]);
-      plot(best, best.hull, offset, 'rgba(227,210,255,0.64)', 5);
+      plotScopeTrace(ctx, best, best.hull, offset, 'rgba(227,210,255,0.64)', 5, start, width, compact, factor, null, this.peakState);
       ctx.restore();
-      label('BEST', 22, 96, 26, '#decaf3');
+      drawScopeLabel(ctx, 'BEST', 22, 96, 26, '#decaf3');
     }
     if (data.throughWater !== null && !report && !data.overload && !data.recovering && !data.blackout) {
       ctx.fillStyle = '#0b2834';
       ctx.fillRect(14, 70, 484, 38);
       const limit = data.couplingLimit === null ? '' : ' · TOW <' + data.couplingLimit;
-      label('WATER ' + data.throughWater.toFixed(1) + ' M/S' + limit, 18, 101, 36, data.tooFast ? red : white);
+      drawScopeLabel(ctx, 'WATER ' + data.throughWater.toFixed(1) + ' M/S' + limit, 18, 101, 36, data.tooFast ? red : white);
     }
     // Keep timed stick advice, wind work and the bottom action on separate
     // lines. The full history returns on overload or a recovery command.
@@ -399,17 +443,17 @@ export class LoadScope {
       // The active throw and its duration share the action strip. Keep
       // the instrument rows for physical targets and work in either mode.
       const target = glide.preferFine && glide.fine ? glide.target.replace(/^\[\d\] /, '') : glide.target;
-      if (target) label(target, 18, 100, 34, white);
-      if (glide.receipt) label(glide.receipt, 18, 133, 30, cyan);
+      if (target) drawScopeLabel(ctx, target, 18, 100, 34, white);
+      if (glide.receipt) drawScopeLabel(ctx, glide.receipt, 18, 133, 30, cyan);
     }
     if (stacked) {
       const r = formationReadings(c);
-      label(r.arc + ' ' + r.range, 16, 90, 33, gold, 220);
-      label(r.side + ' ' + r.vertical, 16, 119, 33, cyan, 220);
-      label(r.closure, 16, 149, 33, white, 220);
-      label(r.speed, 16, 178, 33, white, 148);
-      label('m/s', 171, 178, 30, cyan, 63);
-      if (showFactor) label('×' + factor, peak ? 441 : 245, 98, 36, white, peak ? 57 : 250);
+      drawScopeLabel(ctx, r.arc + ' ' + r.range, 16, 90, 33, gold, 220);
+      drawScopeLabel(ctx, r.side + ' ' + r.vertical, 16, 119, 33, cyan, 220);
+      drawScopeLabel(ctx, r.closure, 16, 149, 33, white, 220);
+      drawScopeLabel(ctx, r.speed, 16, 178, 33, white, 148);
+      drawScopeLabel(ctx, 'm/s', 171, 178, 30, cyan, 63);
+      if (showFactor) drawScopeLabel(ctx, '×' + factor, peak ? 441 : 245, 98, 36, white, peak ? 57 : 250);
       if (!peak && !checking && !showFactor) {
         ctx.fillStyle = '#235161';
         ctx.fillRect(245, 82, 251, 7);
@@ -426,11 +470,11 @@ export class LoadScope {
       ctx.fillStyle = '#19335d';
       const diveTrack = contact && data.wet;
       ctx.fillRect(x, row, diveTrack ? 488 : stacked ? 251 : 220, 36);
-      label(contact ? 'TAIL LIVE' : 'NO TRACK', x + 8, row + 30, 35, white, 204);
+      drawScopeLabel(ctx, contact ? 'TAIL LIVE' : 'NO TRACK', x + 8, row + 30, 35, white, 204);
       if (diveTrack) {
         // Keep speed, bed, depth and guidance in their dedicated rows.
         const r = formationReadings(c);
-        label(r.arc + ' ' + r.range + ' ' + r.side, 233, row + 30, 35, cyan, 260);
+        drawScopeLabel(ctx, r.arc + ' ' + r.range + ' ' + r.side, 233, row + 30, 35, cyan, 260);
       }
     }
     if (report) {
@@ -440,7 +484,7 @@ export class LoadScope {
       ctx.fillRect(8, 64, 496, 115);
       const row = report.length <= 3 ? 36 : 28;
       const first = 121 - (report.length - 1) * row / 2 + row / 3;
-      report.forEach((line, i) => label(line, 16, first + i * row, row, white, 480));
+      for (let i = 0; i < report.length; i++) drawScopeLabel(ctx, report[i], 16, first + i * row, row, white, 480);
     } else {
       // Crisp AGSM brace pill (upper-left beside BEST if present)
       if (data.agsmActive) {
@@ -450,7 +494,7 @@ export class LoadScope {
         ctx.strokeStyle = emerald;
         ctx.lineWidth = 2;
         ctx.strokeRect(ax + 1, 75, 70, 22);
-        label('AGSM', ax + 11, 93, 21, '#e8fff5', 56);
+        drawScopeLabel(ctx, 'AGSM', ax + 11, 93, 21, '#e8fff5', 56);
       }
 
       // Upper-margin telemetry strip (y=38, size 17 bold, span ~26..38 — clear of tab bar y=0..21 and HULL/SEAT cap top ~44)
@@ -459,15 +503,15 @@ export class LoadScope {
         const heat = clamp(data.reentryHeat ?? flight.reentryHeat ?? 0, 0, 1);
         const chain = flight.flowChain ?? 0;
         if (heat > 0.12) {
-          label(`HEAT ${Math.round(heat * 100)}%`, 16, 38, 17, heat > 0.55 ? '#ff94b4' : gold, 94);
+          drawScopeLabel(ctx, `HEAT ${Math.round(heat * 100)}%`, 16, 38, 17, heat > 0.55 ? '#ff94b4' : gold, 94);
           ctx.fillStyle = 'rgba(255, 148, 180, 0.24)';
           ctx.fillRect(114, 29, 86, 5);
           ctx.fillStyle = heat > 0.65 ? '#ff94b4' : heat > 0.35 ? amber : gold;
           ctx.fillRect(114, 29, 86 * heat, 5);
         } else if (chain >= 1) {
-          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 38, 17, '#b8f6ff', 152);
+          drawScopeLabel(ctx, `CHAIN x${Math.min(10, Math.round(chain))}`, 16, 38, 17, '#b8f6ff', 152);
         } else if (showOrbitalScope && flight.karmanAltitudeM != null && data.air) {
-          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 38, 17, '#b8f6ff', 168);
+          drawScopeLabel(ctx, `KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 38, 17, '#b8f6ff', 168);
         }
       }
 
@@ -476,7 +520,7 @@ export class LoadScope {
       if (showOrbitalScope && !motion && (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12)) {
         const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : (data.atmosphereLayer ?? 'TROPO');
         ctx.textAlign = 'right';
-        label(
+        drawScopeLabel(ctx, 
           `KRM ${karmanPct}% · ${layerTag}`,
           496,
           38,
@@ -494,7 +538,7 @@ export class LoadScope {
         ctx.strokeStyle = steadiness < 0.65 ? red : amber;
         ctx.lineWidth = 1.5;
         ctx.strokeRect(22, 152, 126, 21);
-        label(
+        drawScopeLabel(ctx, 
           `STEADY ${Math.round(steadiness * 100)}%`,
           29,
           168,
@@ -513,7 +557,7 @@ export class LoadScope {
         ctx.lineWidth = 2;
         ctx.strokeRect(px + 1, 150, 114, 22);
         ctx.textAlign = 'center';
-        label('PERFECT', px + 58, 168, 20, '#fff7cc', 108);
+        drawScopeLabel(ctx, 'PERFECT', px + 58, 168, 20, '#fff7cc', 108);
         ctx.textAlign = 'left';
       } else if (data.timingGrade === 'CLEAN') {
         const px = 212;
@@ -523,7 +567,7 @@ export class LoadScope {
         ctx.lineWidth = 1.5;
         ctx.strokeRect(px + 1, 153, 86, 19);
         ctx.textAlign = 'center';
-        label('CLEAN', px + 44, 168, 16, '#ccffea', 80);
+        drawScopeLabel(ctx, 'CLEAN', px + 44, 168, 16, '#ccffea', 80);
         ctx.textAlign = 'left';
       }
     }
@@ -534,8 +578,8 @@ export class LoadScope {
       : data.redout > 0.04 ? 'RED ' + Math.round(100 * data.redout) + '%'
       : effort > 0.2 ? 'EFFORT ' + Math.round(100 * effort) + '%'
       : rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g';
-    label(gauge, 16, 212, 33, stress > 0.04 ? red : effort > 0.2 ? gold : white, 234);
-    label(reserve === null ? 'RSV —' : 'RSV ' + Math.round(reserve * 100) + '%', 265, 212, 35, reserveColor, 226);
+    drawScopeLabel(ctx, gauge, 16, 212, 33, stress > 0.04 ? red : effort > 0.2 ? gold : white, 234);
+    drawScopeLabel(ctx, reserve === null ? 'RSV —' : 'RSV ' + Math.round(reserve * 100) + '%', 265, 212, 35, reserveColor, 226);
     ctx.fillStyle = '#254854';
     ctx.fillRect(16, 220, 480, 9);
     ctx.fillStyle = reserveColor;
@@ -571,30 +615,30 @@ export class LoadScope {
       // readout instead of crushing a full bearing, mode and horizon.
       const width = answer ? clamp(Math.round(456 * direction.length / (direction.length + answer.length)),
         154, 251) : 214;
-      label(direction, 16, 177, 36, white, width);
+      drawScopeLabel(ctx, direction, 16, 177, 36, white, width);
       if (answer) {
         const boundary = 16 + width + 12;
         ctx.fillStyle = gold;
         ctx.fillRect(boundary - 2, 150, 4, 27);
-        label(answer, boundary + 12, 177, 36, lunar && rim ? red : cyan, 496 - boundary - 12);
+        drawScopeLabel(ctx, answer, boundary + 12, 177, 36, lunar && rim ? red : cyan, 496 - boundary - 12);
       }
     }
     if (heldRisk) {
       const risk = held > 7.5 && !data.overload;
-      label('IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
+      drawScopeLabel(ctx, 'IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
     } else if (paired && bearing) {
       ctx.fillStyle = '#113744';
       ctx.fillRect(12, 231, 488, 38);
       if (lunar) {
-        label(lunar[1].replace(' IN ', ' '), 16, 264, 36, /IMPACT|WING HIT/.test(lunar[1]) ? red : white, 245);
-        label(lunar[2], 272, 264, 36, cyan, 224);
+        drawScopeLabel(ctx, lunar[1].replace(' IN ', ' '), 16, 264, 36, /IMPACT|WING HIT/.test(lunar[1]) ? red : white, 245);
+        drawScopeLabel(ctx, lunar[2], 272, 264, 36, cyan, 224);
       } else {
-        label(prediction ? (split < 0 ? prediction : prediction.slice(0, split)) : bearing, 18, 264, 38, rim ? red : white);
+        drawScopeLabel(ctx, prediction ? (split < 0 ? prediction : prediction.slice(0, split)) : bearing, 18, 264, 38, rim ? red : white);
       }
     } else if (story && !data.wet) {
       ctx.fillStyle = '#113744';
       ctx.fillRect(12, 231, 488, 38);
-      label(story, 18, 264, 37, white);
+      drawScopeLabel(ctx, story, 18, 264, 37, white);
     } else if (paired && !route) {
       // During a stable rendezvous the action strip already runs the
       // five-second clock. Show the two live limits beside it, and keep
@@ -605,21 +649,21 @@ export class LoadScope {
       if (sahara && wakePhase(c) === 'earned' && c.pilotCue !== 'VELVET · COOLING') {
         // Preserve the stamp without attaching a success word to an
         // amber loss. Leave the full signed value and its units visible.
-        label(line.replace('TRAIL · WAKE ', 'TRAIL '), 16, 262, 37, contactColor(c), 322);
+        drawScopeLabel(ctx, line.replace('TRAIL · WAKE ', 'TRAIL '), 16, 262, 37, contactColor(c), 322);
         ctx.fillStyle = '#123848';
         ctx.fillRect(351, 233, 145, 36);
-        label(c.wingmate?.carry?.earned ? 'CARRY ✓' : 'LIFT ✓', 361, 262, 34, white, 125);
+        drawScopeLabel(ctx, c.wingmate?.carry?.earned ? 'CARRY ✓' : 'LIFT ✓', 361, 262, 34, white, 125);
       } else {
-        label(line + (sahara ? wakeProgress(c) : ''), 16, 262, 37, contactColor(c));
+        drawScopeLabel(ctx, line + (sahara ? wakeProgress(c) : ''), 16, 262, 37, contactColor(c));
       }
     } else {
-      label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
+      drawScopeLabel(ctx, status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }
     // The full-width emergency strip is composited last, in every CRT mode.
     const action = chorusGuidance(flight) || (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
-    if (report) label('VHF 243 · R TO REPEAT', 16, 302, 34, gold);
-    else if (!data.hazard && !data.recovering && !timedAction(data) && !crewWarning(flight)) label(action ?? '', 16, 302, 37, gold);
+    if (report) drawScopeLabel(ctx, 'VHF 243 · R TO REPEAT', 16, 302, 34, gold);
+    else if (!data.hazard && !data.recovering && !timedAction(data) && !crewWarning(flight)) drawScopeLabel(ctx, action ?? '', 16, 302, 37, gold);
     ctx.restore();
   }
 }

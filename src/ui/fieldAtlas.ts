@@ -49,6 +49,7 @@ export const CLAIM_MODE_LABELS: Readonly<Record<SecretClaimMode, string>> = Obje
   submerged: 'SUBMERGED',
   low_pass: 'LOW PASS',
   hoverboard: 'HOVERBOARD',
+  windsurf: 'WINDSURF',
 });
 
 export interface FieldAtlasState {
@@ -985,11 +986,18 @@ export function createFieldAtlas(
           el('span', 'fa-tag', 'DISCOVERED')
         );
         const clue = el('p', 'fa-secret-clue', cardData.clue);
+        const claimModesText =
+          cardData.altClaimModes && cardData.altClaimModes.length > 0
+            ? [cardData.claimMode, ...cardData.altClaimModes]
+                .filter((mode, idx, arr) => arr.indexOf(mode) === idx)
+                .map((mode) => CLAIM_MODE_LABELS[mode])
+                .join(' / ')
+            : CLAIM_MODE_LABELS[cardData.claimMode];
         const meta = el('div', 'fa-secret-tell-meta');
         meta.append(
           el('span', 'fa-tag is-cyan', TELL_KIND_LABELS[cardData.tellKind]),
           el('span', 'fa-tag is-muted', cardData.band === 'outer_frontier' ? 'OUTER FRONTIER' : 'INNER / MID'),
-          el('span', 'fa-tag is-muted', CLAIM_MODE_LABELS[cardData.claimMode]),
+          el('span', 'fa-tag is-muted', claimModesText),
           el('span', 'fa-coords', `${cardData.regionLabel} · ${formatSecretCoords(cardData.pos)}`)
         );
         if (isExpeditionLocked) {
