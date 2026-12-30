@@ -1093,7 +1093,7 @@ export function createFieldAtlas(
     const key = ke.key;
     const isCloseKey =
       key === 'Escape' ||
-      key === 'F2' ||
+      (key === 'F2' && !ke.metaKey && !ke.ctrlKey && !ke.altKey) ||
       ((key === 'm' || key === 'M') && !ke.metaKey && !ke.ctrlKey && !ke.altKey && !isEditable);
 
     if (isCloseKey) {

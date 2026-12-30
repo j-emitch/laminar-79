@@ -71,6 +71,9 @@ import {
 import {
   ANTENNA_SEGMENTS,
   ANTENNA_SIDES,
+  FOREARM_BOT_RADIUS_M,
+  FOREARM_TOP_RADIUS_M,
+  FOREARM_Z_SCALE,
   FP_CHEST_RECESS_END_RAD,
   FP_CHEST_RECESS_START_RAD,
   FP_EYE_DOWN_DROP_M,
@@ -1466,8 +1469,10 @@ export function createPilot3DModel(
     const bicepSeamGeo = new THREE.TorusGeometry(0.041, 0.0045, 6, 14);
     bicepSeamGeo.rotateX(Math.PI * 0.5);
     addColoredPart(upperGroup, bicepSeamGeo, COL_SUIT_RIB, 0, -UPPER_ARM_LEN * 0.42, 0);
-    // Compact elbow armor pad lives on non-pronating upperGroup so forearm pronation never shears it
-    addColoredPart(upperGroup, new THREE.BoxGeometry(0.044, 0.046, 0.016), COL_ARMOR, 0, -UPPER_ARM_LEN + 0.006, 0.021);
+    // Low-profile contoured elbow armor shell lives on non-pronating upperGroup so forearm pronation never shears it
+    const elbowPadGeo = new THREE.SphereGeometry(0.038, 10, 8);
+    elbowPadGeo.scale(0.95, 1.10, 0.42);
+    addColoredPart(upperGroup, elbowPadGeo, COL_ARMOR, 0, -UPPER_ARM_LEN + 0.004, 0.023);
 
     // Keep named elbowGroup for hierarchy compatibility; meshes folded into foreGroup (-2 drawables)
     const elbowGroup = new THREE.Group();
@@ -1478,9 +1483,22 @@ export function createPilot3DModel(
     foreGroup.name = side < 0 ? 'pilot3d_arm_fore_l' : 'pilot3d_arm_fore_r';
     spinePivot.add(foreGroup);
 
-    addColoredPart(foreGroup, new THREE.SphereGeometry(0.045, 10, 8), COL_SUIT_RIB, 0, 0, 0, 0, 0, 0, 0.88, 0.88, 0.64);
-    const foreArmGeo = new THREE.CylinderGeometry(0.044, 0.031, FORE_ARM_LEN, 12);
-    foreArmGeo.scale(1.0, 1.0, 0.72);
+    addColoredPart(foreGroup, new THREE.SphereGeometry(0.0405, 12, 10), COL_SUIT, 0, 0, 0);
+    const foreArmGeo = new THREE.CylinderGeometry(
+      FOREARM_TOP_RADIUS_M,
+      FOREARM_BOT_RADIUS_M,
+      FORE_ARM_LEN,
+      12,
+      4
+    );
+    const forePos = foreArmGeo.getAttribute('position');
+    for (let i = 0; i < forePos.count; i++) {
+      const y = forePos.getY(i);
+      const t = clamp((FORE_ARM_LEN * 0.5 - y) / FORE_ARM_LEN, 0, 1);
+      forePos.setZ(i, forePos.getZ(i) * (1.0 + (FOREARM_Z_SCALE - 1.0) * t));
+    }
+    forePos.needsUpdate = true;
+    foreArmGeo.computeVertexNormals();
     foreArmGeo.translate(0, -FORE_ARM_LEN * 0.5, 0);
     addColoredPart(foreGroup, foreArmGeo, COL_SUIT, 0, 0, 0);
     const cuffGeo = new THREE.CylinderGeometry(0.036, 0.032, 0.068, 12);
@@ -2884,12 +2902,12 @@ export function createPilot3DModel(
         targetPose.rightFootPos.set(0.15, ANKLE_HEIGHT + reachL * 0.34, -0.24 - reachL * 0.12);
         targetPose.leftFootRot.set(-0.28, 0.05, 0);
         targetPose.rightFootRot.set(-0.28, -0.05, 0);
-        targetPose.leftHandPos.set(-0.27, 0.48 + reachL * 0.34, -0.34);
-        targetPose.rightHandPos.set(0.27, 0.48 + reachR * 0.34, -0.34);
+        targetPose.leftHandPos.set(-0.29, 0.28 + reachL * 0.22, -0.49 - reachL * 0.04);
+        targetPose.rightHandPos.set(0.29, 0.28 + reachR * 0.22, -0.49 - reachR * 0.04);
         targetPose.leftHandRot.set(1.25, 0.08, -0.08);
         targetPose.rightHandRot.set(1.25, -0.08, 0.08);
-        targetPose.leftElbowPole.set(-0.58, -0.42, 0.7);
-        targetPose.rightElbowPole.set(0.58, -0.42, 0.7);
+        targetPose.leftElbowPole.set(-0.68, -0.58, 0.32);
+        targetPose.rightElbowPole.set(0.68, -0.58, 0.32);
         targetPose.leftKneePole.set(-0.22, 0.2, -0.95);
         targetPose.rightKneePole.set(0.22, 0.2, -0.95);
         targetPose.fingerCurlL = 0.92;
@@ -2914,14 +2932,14 @@ export function createPilot3DModel(
         targetPose.leftFootRot.set(-0.52, 0.05, 0);
         targetPose.rightFootRot.set(-0.48, -0.05, 0);
         const liftOut = clamp((phaseU - 0.45) / 0.18, 0, 1);
-        const vaultHandY = 0.43 + sweepBell * 0.08 + liftOut * 0.26;
-        const vaultHandZ = -0.57 - sweepBell * 0.06;
-        targetPose.leftHandPos.set(-0.20, vaultHandY, vaultHandZ);
+        const vaultHandY = 0.31 + sweepBell * 0.06 + liftOut * 0.04;
+        const vaultHandZ = -0.58 - sweepBell * 0.05 - liftOut * 0.04;
+        targetPose.leftHandPos.set(-0.25 - liftOut * 0.05, vaultHandY, vaultHandZ);
         // Unpinned right arm tucked cleanly at lower chest/hip counterbalance as a neutral inward thumb-up fist
         targetPose.rightHandPos.set(0.29, 0.16 + sweepBell * 0.04, -0.14);
         targetPose.leftHandRot.set(-0.88, 0.12, 2.38);
         targetPose.rightHandRot.set(-0.35, -1.25, 0.15);
-        targetPose.leftElbowPole.set(-0.78, 0.56, 0.24);
+        targetPose.leftElbowPole.set(-0.76, -0.42, 0.48);
         targetPose.rightElbowPole.set(0.65, -0.35, 0.68);
         targetPose.leftKneePole.set(-0.2, 0.35, -0.92);
         targetPose.rightKneePole.set(0.2, 0.35, -0.92);
@@ -2958,8 +2976,8 @@ export function createPilot3DModel(
         targetPose.pelvisRot.set(-0.98, 0.22, 0.28);
         targetPose.spineRot.set(-0.56, -0.18, -0.22);
         targetPose.headRot.set(-0.34, 0.12, 0);
-        targetPose.leftFootPos.set(-0.11, 0.34, -0.26);
-        targetPose.rightFootPos.set(0.11, 0.36, -0.22);
+        targetPose.leftFootPos.set(-0.11, 0.38, -0.28);
+        targetPose.rightFootPos.set(0.11, 0.40, -0.25);
         targetPose.leftFootRot.set(-0.35, 0.08, 0);
         targetPose.rightFootRot.set(-0.35, -0.08, 0);
         targetPose.leftHandPos.set(-0.18, 0.06, -0.32);
@@ -2968,8 +2986,8 @@ export function createPilot3DModel(
         targetPose.rightHandRot.set(0.75, -0.2, 0.2);
         targetPose.leftElbowPole.set(-0.7, -0.25, 0.66);
         targetPose.rightElbowPole.set(0.7, -0.25, 0.66);
-        targetPose.leftKneePole.set(-0.16, 0.68, -0.72);
-        targetPose.rightKneePole.set(0.16, 0.68, -0.72);
+        targetPose.leftKneePole.set(-0.14, 0.78, -0.62);
+        targetPose.rightKneePole.set(0.14, 0.78, -0.62);
         targetPose.fingerCurlL = 0.85;
         targetPose.fingerCurlR = 0.85;
         break;
@@ -3015,19 +3033,19 @@ export function createPilot3DModel(
         targetPose.rightFootRot.set(-0.68, -0.05, 0);
         // Alternating freestyle crawl stroke in prone spinePivot frame (+Y = forward ahead of head, -Z = down into water)
         targetPose.leftHandPos.set(
-          -(0.26 + 0.04 * Math.max(0, -c) + 0.06 * Math.max(0, c)),
-          0.42 + 0.40 * s,
-          -0.32 - 0.10 * Math.max(0, -c) + 0.04 * Math.max(0, c)
+          -(0.28 + 0.02 * Math.max(0, -c) + 0.04 * Math.max(0, c)),
+          0.42 + 0.38 * s,
+          -0.42 - 0.08 * Math.max(0, -c) + 0.02 * Math.max(0, c)
         );
         targetPose.rightHandPos.set(
-          0.26 + 0.04 * Math.max(0, -rC) + 0.06 * Math.max(0, rC),
-          0.42 + 0.40 * rS,
-          -0.32 - 0.10 * Math.max(0, -rC) + 0.04 * Math.max(0, rC)
+          0.28 + 0.02 * Math.max(0, -rC) + 0.04 * Math.max(0, rC),
+          0.42 + 0.38 * rS,
+          -0.42 - 0.08 * Math.max(0, -rC) + 0.02 * Math.max(0, rC)
         );
         targetPose.leftHandRot.set(0.35, 0.1, -0.1);
         targetPose.rightHandRot.set(0.35, -0.1, 0.1);
-        targetPose.leftElbowPole.set(-0.42, 0.08, 0.64);
-        targetPose.rightElbowPole.set(0.42, 0.08, 0.64);
+        targetPose.leftElbowPole.set(-0.76, -0.06, -0.18);
+        targetPose.rightElbowPole.set(0.76, -0.06, -0.18);
         targetPose.leftKneePole.set(-0.12, -0.45, -0.88);
         targetPose.rightKneePole.set(0.12, -0.45, -0.88);
         targetPose.fingerCurlL = 0.08;
@@ -3657,6 +3675,7 @@ export function createPilot3DModel(
 
   const sLegSlewOut = { kneeFlex: 0, slewValid: false, bootValid: false };
   const sArmSlewOut = { elbowFlex: 0, slewValid: false, forePron: 0 };
+  const sKongLeftElbowPole = new THREE.Vector3(-0.78, 0.56, 0.24);
   const sKongRightElbowPole = new THREE.Vector3(0.78, 0.56, 0.24);
 
   // Swing-phase hip-driven FK blending smoothly into contact-pinned IK at touchdown (footLock < 0.5)
@@ -4958,7 +4977,9 @@ export function createPilot3DModel(
       currentPose.leftHandPos,
       UPPER_ARM_LEN,
       FORE_ARM_LEN,
-      currentPose.leftElbowPole,
+      vaultPalmOrientL && (pose === 'vaulting' || locState.handLockL > 0.35)
+        ? sKongLeftElbowPole
+        : currentPose.leftElbowPole,
       ELBOW_IK_LIMITS,
       prevBendArmL,
       leftArm.upperGroup,

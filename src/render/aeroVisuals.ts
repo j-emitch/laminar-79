@@ -1101,6 +1101,10 @@ export class AeroVisualsSystem {
       this.rightUniforms.uSunTint.value.copy(sunColor);
     }
 
+    const rawReentry = opts?.reentryHeatFactor ?? player.aero.reentryHeatFactor ?? 0;
+    const reentryGlow = Number.isFinite(rawReentry) ? clamp(rawReentry, 0, 1) : 0;
+    const airGate = smoothstep(0.005, 0.06, player.flowSample?.density ?? 1.225);
+
     // 1A. Prandtl-Glauert Transonic Mach Vapor Collar (frames pillars & wing roots at M 0.94..1.14, peaks at M 0.99..1.04)
     const rawMach = player.aero.machNumber ?? player.aero.airspeed / 340.3;
     const mach = Number.isFinite(rawMach) ? Math.max(0, rawMach) : 0;
@@ -1110,10 +1114,17 @@ export class AeroVisualsSystem {
     const transonicSurge = 0.78 * smoothstep(0.89, 0.99, mach);
     const transonicRise = Math.min(1, preTransonic + transonicSurge);
     const supersonicTaper = 1.0 - 0.74 * smoothstep(1.04, 1.24, mach);
+    const supersonicDecay = 1.0 - smoothstep(1.08, 1.38, mach);
+    const reentrySuppression = 1.0 - smoothstep(0.08, 0.25, reentryGlow);
     const targetMachCone =
       mach > 0.68
         ? clamp(
-            transonicRise * supersonicTaper * (0.68 + shockComp * 0.11 + cond * 0.05),
+            transonicRise *
+              supersonicTaper *
+              airGate *
+              supersonicDecay *
+              reentrySuppression *
+              (0.68 + shockComp * 0.11 + cond * 0.05),
             0,
             0.84
           )
@@ -1155,13 +1166,10 @@ export class AeroVisualsSystem {
     }
     this.prevTimingGrade = timingGrade;
 
-    const rawReentry = opts?.reentryHeatFactor ?? player.aero.reentryHeatFactor ?? 0;
-    const reentryGlow = Number.isFinite(rawReentry) ? clamp(rawReentry, 0, 1) : 0;
     const rawVolcanic = opts?.worldVolcanicFactor ?? player.aero.worldVolcanicFactor ?? 0;
     const volcanicGlow = Number.isFinite(rawVolcanic) ? clamp(rawVolcanic, 0, 1) : 0;
     const rawAurora = opts?.worldAuroraFactor ?? player.aero.worldAuroraFactor ?? 0;
     const auroraGlow = Number.isFinite(rawAurora) ? clamp(rawAurora, 0, 1) : 0;
-    const airGate = smoothstep(0.005, 0.06, player.flowSample?.density ?? 1.225);
     const isSoloExpedition = Boolean(player.flight?.expedition && !player.flight?.chorus);
     const karmanAltRaw = player.flight?.karmanAltitudeM;
     const karmanAlt =

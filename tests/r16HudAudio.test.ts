@@ -322,7 +322,8 @@ describe('R16 mirror-clear HUD scaling, compound mode hints, contrast, toast dis
     hud.update(sim, superRenderer, superSignals, dossier, FAKE_JEV, FIXED_DT);
     expect(setPropertySpy).toHaveBeenCalledTimes(1);
 
-    // Verify marker exclusion alertSafeY tracks lastAlertTopPct (38.2 + 5.5 = 43.7%; hero 38.2 + 16.0 = 54.2%)
+    // Verify marker exclusion alertSafeY tracks lastAlertTopPct (38.2 + 5.5 = 43.7%;
+    // hero 38.2 + 16.0 = 54.2% + full topExtent 14 = 404 > glareshield 393.3 -> lateral clearance past 0.80*w)
     const internal = hud as unknown as {
       lastAlertTopPct: number;
       lastDirVis: boolean;
@@ -348,7 +349,8 @@ describe('R16 mirror-clear HUD scaling, compound mode hints, contrast, toast dis
     internal.lastDirSuppressed = false;
     const heroMarker = { x: 640, y: 200, halfW: 54, topExtent: 14, botExtent: 38 };
     internal.applyMarkerExclusionZones(heroMarker, 1280, 720, 188);
-    expect(heroMarker.y).toBe(Math.round(720 * ((38.2 + 16.0) / 100)));
+    expect(heroMarker.y).toBeCloseTo(720 * 0.54625, 2);
+    expect(heroMarker.x - heroMarker.halfW).toBeGreaterThanOrEqual(1280 * 0.80);
 
     // Leaving cockpit mode resets --hud-alert-top back to 31.0%
     hud.setSpeederModeActive(true);

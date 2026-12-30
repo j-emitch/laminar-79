@@ -7,13 +7,12 @@ import { ANATOMICAL_ROM_RAD } from '../src/pilot/pilotIkRig';
 import { createOnFootLocomotionAux, stepOnFootLocomotion } from '../src/sim/onFootLocomotion';
 import { createParkourOutput, createParkourState, stepParkour } from '../src/sim/parkourEngine';
 import { buildVelvetShearCourse } from '../src/sim/surface/parkourCoursesB';
-import { VINE_ROPE_TAIL_EXT_M } from '../src/render/surface/parkourMeshes';
+import { VINE_ROPE_RADIUS_M, VINE_ROPE_TAIL_EXT_M } from '../src/render/surface/parkourMeshes';
 import { createEmptyOnFootControl, createEmptyOnFootState } from '../src/sim/vehicleMode';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const ON_FOOT_FIXED_DT = 1 / 120;
 const DT_60 = 1 / 60;
-const VINE_ROPE_RADIUS_M = 0.025;
 
 const BASE_PARAMS: Pilot3DPoseParams = {
   leanX: 0,

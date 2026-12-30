@@ -4647,14 +4647,15 @@ export class FlightHud {
     // 2. Active .hud-alert-stack / Tier 1 HERO Directive Banner zero-collision exclusion band
     const heroActive = this.lastDirVis && this.lastDirStage === 'hero' && !this.lastDirSuppressed;
     const alertActive = this.isAlertStackVisible() || heroActive;
-    const alertLeft = w * 0.24;
-    const alertRight = w * 0.76;
+    const alertLeft = heroActive ? w * 0.20 : w * 0.24;
+    const alertRight = heroActive ? w * 0.80 : w * 0.76;
+    const alertHalfW = heroActive ? m.halfW : m.halfW * 0.6;
     const alertSafeY =
       (heroActive
         ? Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))
         : Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))) +
-      Math.max(0, m.topExtent - 14);
-    if (alertActive && m.x + m.halfW * 0.6 > alertLeft && m.x - m.halfW * 0.6 < alertRight) {
+      (heroActive ? m.topExtent : Math.max(0, m.topExtent - 14));
+    if (alertActive && m.x + alertHalfW > alertLeft && m.x - alertHalfW < alertRight) {
       if (m.y < alertSafeY) {
         m.y = alertSafeY;
       }
@@ -4726,14 +4727,19 @@ export class FlightHud {
     if (m.x + m.halfW * 0.55 > mirrorLeft && m.x - m.halfW * 0.55 < mirrorRight && m.y < mirrorSafeY) {
       m.y = mirrorSafeY;
     }
-    if (alertActive && m.x + m.halfW * 0.6 > alertLeft && m.x - m.halfW * 0.6 < alertRight && m.y < alertSafeY) {
+    if (
+      alertActive &&
+      m.x + alertHalfW > alertLeft &&
+      m.x - alertHalfW < alertRight &&
+      (m.y < alertSafeY || alertSafeY > glareshieldMaxY)
+    ) {
       if (alertSafeY <= glareshieldMaxY) {
         m.y = alertSafeY;
       } else {
         // Ultra-short viewport fallback: clear alert stack laterally
         const pushRight = m.x >= w * 0.5;
         m.x = clamp(
-          pushRight ? alertRight + m.halfW * 0.6 + 6 : alertLeft - m.halfW * 0.6 - 6,
+          pushRight ? alertRight + alertHalfW + 6 : alertLeft - alertHalfW - 6,
           minEdgeX,
           maxEdgeX
         );
@@ -5018,8 +5024,8 @@ export class FlightHud {
     const mirrorRight = w * 0.74;
     const heroActive = this.lastDirVis && this.lastDirStage === 'hero' && !this.lastDirSuppressed;
     const alertActive = this.isAlertStackVisible() || heroActive;
-    const alertLeft = w * 0.24;
-    const alertRight = w * 0.76;
+    const alertLeft = heroActive ? w * 0.20 : w * 0.24;
+    const alertRight = heroActive ? w * 0.80 : w * 0.76;
     const baseMinY = Math.max(56, Math.round(h * 0.076));
     const baseAlertY = heroActive
       ? Math.max(286, Math.round(h * ((this.lastAlertTopPct + 14.5) / 100)))
@@ -5048,14 +5054,18 @@ export class FlightHud {
           );
           const inMirrorX =
             b.x + b.halfW * 0.55 > mirrorLeft && b.x - b.halfW * 0.55 < mirrorRight;
+          const bAlertHalfW = heroActive ? b.halfW : b.halfW * 0.6;
           const inAlertX =
-            alertActive && b.x + b.halfW * 0.6 > alertLeft && b.x - b.halfW * 0.6 < alertRight;
+            alertActive && b.x + bAlertHalfW > alertLeft && b.x - bAlertHalfW < alertRight;
           let floorY = baseMinY + b.topExtent;
           if (inMirrorX) {
             floorY = Math.max(floorY, baseMirrorY + Math.max(0, b.topExtent - 16));
           }
           if (inAlertX) {
-            floorY = Math.max(floorY, baseAlertY + Math.max(0, b.topExtent - 14));
+            floorY = Math.max(
+              floorY,
+              baseAlertY + (heroActive ? b.topExtent : Math.max(0, b.topExtent - 14))
+            );
           }
 
           const origBx = b.x;

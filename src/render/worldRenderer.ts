@@ -2061,6 +2061,7 @@ export class WorldRenderer {
     }
     this.sunDir.normalize();
     this.skyDome.applyClimate(climate);
+    this.worldInteractionsVisual?.setSunDir?.(this.sunDir);
 
     // 2. Drive scene DirectionalLight sun & HemisphereLight sky/ground-bounce from live climate!
     const cid = climate.id as string;
@@ -2975,6 +2976,30 @@ export class WorldRenderer {
     this.encounterDisposables = [];
   }
 
+  private collectWorldInstancedDisposables(): void {
+    // Geometry disposal alone does not free instanceMatrix or instanceColor.
+    // Skip descendants of depths.root because DepthScenery owns and disposes its own forest mesh.
+    const depthsRoot = this.depths?.root ?? null;
+    this.worldGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.InstancedMesh)) return;
+      if (depthsRoot) {
+        let p: THREE.Object3D | null = obj;
+        let inDepths = false;
+        while (p) {
+          if (p === depthsRoot) {
+            inDepths = true;
+            break;
+          }
+          p = p.parent;
+        }
+        if (inDepths) return;
+      }
+      if (!this.encounterDisposables.includes(obj)) {
+        this.encounterDisposables.push(obj);
+      }
+    });
+  }
+
   private configureCockpitShadowLayer(cockpit: ActiveCockpit): void {
     let sunBounce: THREE.DirectionalLight | null = null;
     let canopyUniforms: Record<string, THREE.IUniform> | null = null;
@@ -3159,6 +3184,14 @@ export class WorldRenderer {
     if (this.cockpitSunLightMode === 'near_cascade') {
       this.setCockpitSunLightMode('cockpit');
     }
+    const cockpitExt = cockpit as ActiveCockpit & {
+      disposableTextures?: ReadonlyArray<{ dispose(): void }>;
+      pilotRig?: { group?: THREE.Object3D; dispose?(): void };
+    };
+    if (cockpitExt.pilotRig) {
+      cockpitExt.pilotRig.dispose?.();
+      cockpitExt.pilotRig.group?.removeFromParent?.();
+    }
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
     const insts = new Set<THREE.InstancedMesh>();
@@ -3197,10 +3230,6 @@ export class WorldRenderer {
     for (const mat of mats) mat.dispose();
     // Dispose strictly per-cockpit CRT texture plus any uncached procedural textures
     // owned by the cockpit build (shared PBR maps and mirrorRT.texture live elsewhere).
-    const cockpitExt = cockpit as ActiveCockpit & {
-      disposableTextures?: ReadonlyArray<{ dispose(): void }>;
-      pilotRig?: { dispose?(): void };
-    };
     const textures = new Set<{ dispose(): void }>();
     if (cockpit.crt?.texture) textures.add(cockpit.crt.texture);
     if (Array.isArray(cockpitExt.disposableTextures)) {
@@ -3210,7 +3239,6 @@ export class WorldRenderer {
       }
     }
     for (const tex of textures) tex.dispose();
-    cockpitExt.pilotRig?.dispose?.();
   }
 
   private attachMirrorPlasmaVeil(root: THREE.Group): void {
@@ -4989,12 +5017,7 @@ export class WorldRenderer {
       this.rivalVisuals.set(enemy.id, this.createRivalMesh(enemy));
     }
 
-    // Geometry disposal alone does not free instanceMatrix or instanceColor.
-    this.worldGroup.traverse(obj => {
-      if (obj instanceof THREE.InstancedMesh && !this.encounterDisposables.includes(obj)) {
-        this.encounterDisposables.push(obj);
-      }
-    });
+    this.collectWorldInstancedDisposables();
 
     // Mount self-disposing HC2 visual systems AFTER encounterDisposables traversal to prevent double-disposal.
     if (hasReliefTerrain && terrain && !this.speederScene) {
@@ -5044,6 +5067,7 @@ export class WorldRenderer {
           climate,
           enableReflections: true,
         });
+        this.worldInteractionsVisual.setSunDir?.(this.sunDir);
         this.worldGroup.add(this.worldInteractionsVisual.group);
       }
     }

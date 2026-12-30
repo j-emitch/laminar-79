@@ -262,8 +262,11 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
       expect(mat.fragmentShader).toContain('centerClear');
       expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.66)');
 
-      // Check peak intensity at M 0.99..1.04 sits cleanly inside [0.55, 0.85] without whiteout glare
+      // Check peak intensity at M 0.99..1.04 sits cleanly inside [0.55, 0.85] without whiteout glare.
+      // createCalibrationSim() spawns at y=1450m (vacuum above Karman line), so test the vapor collar at stratospheric density.
       const { craft } = createCalibrationSim();
+      craft.flowSample.density = 0.6;
+      craft.aero.reentryHeatFactor = 0;
       const sunDir = { x: 0.3, y: 0.8, z: 0.2 };
       const sunColor = new THREE.Color(0xfff4e0);
       const settleIntensity = (mach: number, shockCompression: number, cond: number): number => {

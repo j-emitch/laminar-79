@@ -1595,7 +1595,7 @@ function buildSkirtGeometry(): THREE.BufferGeometry {
   return b.build();
 }
 
-/** Chamfered weathered cedar vertical gantry post (exact [-0.5, +0.5], wood cue 0.0, slim head collar 0.22). */
+/** Chamfered weathered cedar vertical gantry post (exact [-0.5, +0.5], continuous wood cue 0.0). */
 function buildVinePostGeometry(): THREE.BufferGeometry {
   const b = new UnitGeometryBuilder();
   const makeChamferedPostRing = (halfR: number, chamferFrac = 0.22): Array<[number, number]> => {
@@ -1622,8 +1622,8 @@ function buildVinePostGeometry(): THREE.BufferGeometry {
   b.ringBand(footBase, -0.50, footTop, -0.42, 0.0);
   b.ringBand(footTop, -0.42, shaftBot, -0.39, 0.0);
   b.ringBand(shaftBot, -0.39, shaftTop, 0.40, 0.0);
-  b.ringBand(shaftTop, 0.40, collarRing, 0.412, 0.22);
-  b.ringBand(collarRing, 0.412, collarRing, 0.442, 0.22);
+  b.ringBand(shaftTop, 0.40, collarRing, 0.412, 0.0);
+  b.ringBand(collarRing, 0.412, collarRing, 0.442, 0.0);
   b.ringBand(collarRing, 0.442, capRingPts, 0.455, 0.0);
   b.ringBand(capRingPts, 0.455, capRingPts, 0.50, 0.0);
   b.capRing(footBase, -0.50, false, 0.0);

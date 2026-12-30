@@ -183,7 +183,11 @@ describe('Round 16 Wave 16A pilot vine circumferential grip & P2 polish', () => 
 
     const pilotSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'pilot', 'pilot3dModel.ts'), 'utf8');
     expect(pilotSrc).not.toContain('clamp(raw, -3.05, 3.05)');
-    expect(pilotSrc).toContain('new THREE.CylinderGeometry(0.044, 0.031, FORE_ARM_LEN, 12)');
+    expect(pilotSrc).toContain('addColoredPart(foreGroup, new THREE.SphereGeometry(0.0405, 12, 10), COL_SUIT, 0, 0, 0);');
+    expect(pilotSrc).toContain('FOREARM_TOP_RADIUS_M,');
+    expect(pilotSrc).toContain('FOREARM_BOT_RADIUS_M,');
+    expect(pilotSrc).toContain('FOREARM_Z_SCALE');
+    expect(pilotSrc).toContain('foreArmGeo.computeVertexNormals();');
     expect(pilotSrc).toContain('new THREE.CylinderGeometry(0.036, 0.032, 0.068, 12)');
 
     const secSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'pilot', 'secondaryPhysics.ts'), 'utf8');

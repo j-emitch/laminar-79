@@ -5001,6 +5001,8 @@ export class FluidSimEngine {
       let reentryAxialG = 0;
       if (craft.isPlayer && this.vehicleMode === 'aircraft' && expedition && !flight.chorus) {
         const preSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
+        const prevHeat = flight.reentryHeat ?? 0;
+        let isActiveChronosDive = false;
         if (craft.pos.y > 0.38 * atmoProfile.karmanAltitudeM) {
           computeHighAltMachAssist(
             craft.pos.y,
@@ -5012,11 +5014,14 @@ export class FluidSimEngine {
             preSpeed,
             wrench.speedOfSound
           );
-          const isActiveChronosDive =
+          isActiveChronosDive =
             craft.tier === 'chronos_dart' &&
             (this._highAltMachOut.regime === 'CHRONOS_DIVE' ||
               this._highAltMachOut.regime === 'STEEP_REENTRY') &&
-            (craft.controls.throttle >= 0.75 || prop.boostActive || craft.controls.pitch < -0.25);
+            (prop.boostActive ||
+              craft.controls.pitch < -0.25 ||
+              (craft.controls.pitchCommand ?? 0) < -0.25 ||
+              (prevHeat < 0.35 && craft.controls.throttle >= 0.75));
           if (
             this._highAltMachOut.active &&
             this._highAltMachOut.extraAccelMs2 > 0 &&
@@ -5068,7 +5073,6 @@ export class FluidSimEngine {
           this._highAltMachOut.regime = 'NONE';
         }
 
-        const prevHeat = flight.reentryHeat ?? 0;
         const curSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
         if (
           craft.vel.y < 3.2 &&
@@ -5103,11 +5107,6 @@ export class FluidSimEngine {
             this._reentryForcesOut,
             estAeroNormalG
           );
-          const isActiveChronosDive =
-            craft.tier === 'chronos_dart' &&
-            (this._highAltMachOut.regime === 'CHRONOS_DIVE' ||
-              this._highAltMachOut.regime === 'STEEP_REENTRY') &&
-            (craft.controls.throttle >= 0.75 || prop.boostActive || craft.controls.pitch < -0.25);
           const dragSurgeAccel =
             isActiveChronosDive && craft.pos.y < 0.90 * atmoProfile.karmanAltitudeM
               ? this._reentryForcesOut.dragSurgeAccel * 0.22
@@ -5663,7 +5662,11 @@ export class FluidSimEngine {
         hasReentryOverride && this._reentryTestHasMach
           ? this._reentryTestMach
           : wrench.machNumber;
-      const rawAtmosphereLayer = classifyAtmosphereLayer(craft.pos.y, atmoProfile);
+      const layerAlt =
+        hasReentryOverride && this._reentryTestHasKarman
+          ? this._reentryTestKarman * atmoProfile.karmanAltitudeM
+          : craft.pos.y;
+      const rawAtmosphereLayer = classifyAtmosphereLayer(layerAlt, atmoProfile);
       const atmosphereLayer =
         !expedition && rawAtmosphereLayer === 'EXOSPHERE' ? 'MESOSPHERE' : rawAtmosphereLayer;
       const entryCorridor = evaluateEntryCorridor(

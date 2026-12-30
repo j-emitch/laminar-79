@@ -14,6 +14,7 @@ import {
   stepOnFootHeadKinematics,
 } from '../src/cockpit/headKinematics';
 import { createMountOrchestrator } from '../src/boarding/mountOrchestrator';
+import { ON_FOOT_NEAR_PLANE_M } from '../src/pilot/pilotConstants';
 import { SECRET_SITE_IDS } from '../src/sim/discoveryAtlas';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import {
@@ -35,7 +36,7 @@ describe('main.ts Hill Climb II integration contracts', () => {
       /case 'toggle_on_foot':/,
       /stepOnFootHeadKinematics\(/,
       /setExternalCameraOverride\(/,
-      /ON_FOOT_NEAR_PLANE = 0\.13/,
+      /ON_FOOT_NEAR_PLANE = ON_FOOT_NEAR_PLANE_M/,
       /setFirstPersonPilot\?\.\(/,
       /setVisorVisible\?\.\(/,
       /updateVisorFromLocomotion\?\.\(/,
@@ -60,6 +61,7 @@ describe('main.ts Hill Climb II integration contracts', () => {
     for (const pattern of requiredPatterns) {
       expect(mainSource).toMatch(pattern);
     }
+    expect(ON_FOOT_NEAR_PLANE_M).toBe(0.13);
     expect(mainSource).not.toMatch(/nearPlane\s*[:=]\s*0\.0[0-7]/);
   });
 

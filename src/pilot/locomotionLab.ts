@@ -85,6 +85,9 @@ import {
   ON_FOOT_MAX_FOV_DEG,
 } from '../cockpit/headKinematics';
 import {
+  FOREARM_BOT_RADIUS_M,
+  FOREARM_TOP_RADIUS_M,
+  FOREARM_Z_SCALE,
   FP_EYE_DOWN_DROP_M,
   FP_EYE_DOWN_FORWARD_SHIFT_M,
   FP_EYE_OFFSET_X,
@@ -2774,6 +2777,16 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         `realRig nearPlaneStraddlingTris ${rrc.nearPlaneStraddlingTris} > 0`
       );
     }
+    if (rrc.frustumPoseCount !== undefined) {
+      recordRealRig(
+        'frustumPoseCount',
+        rrc.frustumPoseCount >= 22,
+        rrc.frustumPoseCount,
+        22,
+        'poses',
+        `realRig frustumPoseCount ${rrc.frustumPoseCount} < 22`
+      );
+    }
     if (rrc.liveMaxJointAngVelRadS !== undefined) {
       recordRealRig(
         'liveJointAngVel',
@@ -3462,6 +3475,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           'stumble',
           'bracing',
           'turn_pivot',
+          'boarding_climb',
         ] as const;
         let minEyeClearanceM = Infinity;
         let nearPlaneStraddlingTris = 0;
@@ -3560,8 +3574,10 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             }
           });
         };
+        const sweepPhases = [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5] as const;
         for (const pose of frustumPoses) {
           const vineThetas = pose === 'vine_swing' ? [-0.85, -0.45, 0, 0.45, 0.85] : [0];
+          const posePhases = pose === 'vine_swing' ? ([0] as const) : sweepPhases;
           for (const theta of vineThetas) {
             let vineTL = { x: 0, y: 0, z: 0 };
             let vineTR = { x: 0, y: 0, z: 0 };
@@ -3581,82 +3597,87 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
               vineStLab.stateTimer = 0.2;
               vineStLab.lastUpHeld = true;
               stepParkour(vineStLab, vineOutLab, vineInpLab, vsCourseLab.pieces, () => 0, () => -500, 9.81, dt);
-              model.resetContactPinState();
-              model.group.position.set(vineStLab.x, vineStLab.y, vineStLab.z);
-              model.group.rotation.y = vineStLab.yawRad;
               vineTL = { x: vineOutLab.handTargetLX, y: vineOutLab.handTargetLY, z: vineOutLab.handTargetLZ };
               vineTR = { x: vineOutLab.handTargetRX, y: vineOutLab.handTargetRY, z: vineOutLab.handTargetRZ };
-            } else {
-              model.resetContactPinState();
-              model.group.position.set(0, 0, 0);
-              model.group.rotation.y = 0;
             }
-            for (let i = 0; i < 45; i++) {
-              simTime += dt;
+            for (const phase of posePhases) {
               if (pose === 'vine_swing') {
-                model.setLocomotionContext({
-                  eyePitchRad: 0,
-                  handTargetL: vineTL,
-                  handTargetR: vineTR,
-                  handLockL: 1,
-                  handLockR: 1,
-                });
-              } else if (pose === 'scanning') {
-                model.setLocomotionContext({ eyePitchRad: 0, activeTool: 'scanner', scanPulse: 0.5 });
+                model.resetContactPinState();
+                model.group.position.set(vineStLab.x, vineStLab.y, vineStLab.z);
+                model.group.rotation.y = vineStLab.yawRad;
               } else {
-                model.setLocomotionContext({ eyePitchRad: 0 });
+                model.resetContactPinState();
+                model.group.position.set(0, 0, 0);
+                model.group.rotation.y = 0;
               }
-              model.update(
-                pose,
-                {
-                  ...baseParams,
-                  crouch: pose === 'crouching' ? 0.55 : pose === 'sliding' ? 0.8 : 0,
-                  walkPhase: pose === 'vine_swing' ? theta * 1.2 : 0,
-                  airborne: pose === 'vine_swing' || pose === 'vaulting',
-                },
-                dt,
-                simTime
-              );
-            }
-            for (const pitchDeg of sweepPitchesDeg) {
-              const pRad = pitchDeg * DEG_TO_RAD;
-              const sinP = Math.sin(pRad);
-              const cosP = Math.cos(pRad);
-              if (pose === 'vine_swing') {
-                model.setLocomotionContext({
-                  eyePitchRad: pRad,
-                  handTargetL: vineTL,
-                  handTargetR: vineTR,
-                  handLockL: 1,
-                  handLockR: 1,
-                });
-              } else if (pose === 'scanning') {
-                model.setLocomotionContext({ eyePitchRad: pRad, activeTool: 'scanner', scanPulse: 0.5 });
-              } else {
-                model.setLocomotionContext({ eyePitchRad: pRad });
+              const wp = pose === 'vine_swing' ? theta * 1.2 : phase;
+              for (let i = 0; i < 45; i++) {
+                simTime += dt;
+                if (pose === 'vine_swing') {
+                  model.setLocomotionContext({
+                    eyePitchRad: 0,
+                    handTargetL: vineTL,
+                    handTargetR: vineTR,
+                    handLockL: 1,
+                    handLockR: 1,
+                  });
+                } else if (pose === 'scanning') {
+                  model.setLocomotionContext({ eyePitchRad: 0, activeTool: 'scanner', scanPulse: 0.5 });
+                } else {
+                  model.setLocomotionContext({ eyePitchRad: 0 });
+                }
+                model.update(
+                  pose,
+                  {
+                    ...baseParams,
+                    crouch: pose === 'crouching' ? 0.55 : pose === 'sliding' ? 0.8 : 0,
+                    walkPhase: wp,
+                    airborne: pose === 'vine_swing' || pose === 'vaulting',
+                  },
+                  dt,
+                  simTime
+                );
               }
-              model.update(
-                pose,
-                {
-                  ...baseParams,
-                  crouch: pose === 'crouching' ? 0.55 : pose === 'sliding' ? 0.8 : 0,
-                  walkPhase: pose === 'vine_swing' ? theta * 1.2 : 0,
-                  airborne: pose === 'vine_swing' || pose === 'vaulting',
-                },
-                dt,
-                (simTime += dt)
-              );
-              model.group.updateMatrixWorld(true);
-              model.getFirstPersonEyeWorldPos(eyePos, pRad);
-              scanFrustumMeshPass(sinP, cosP);
-            }
-            if (pose === 'hoverboard_stance' || pose === 'windsurf_stance') {
-              const neutralRad = pose === 'hoverboard_stance' ? -0.14 : -0.12;
-              model.setLocomotionContext({ eyePitchRad: neutralRad });
-              model.update(pose, { ...baseParams, crouch: 0, walkPhase: 0, airborne: false }, dt, (simTime += dt));
-              model.group.updateMatrixWorld(true);
-              model.getFirstPersonEyeWorldPos(eyePos, neutralRad);
-              scanFrustumMeshPass(Math.sin(neutralRad), Math.cos(neutralRad));
+              for (const pitchDeg of sweepPitchesDeg) {
+                const pRad = pitchDeg * DEG_TO_RAD;
+                const sinP = Math.sin(pRad);
+                const cosP = Math.cos(pRad);
+                if (pose === 'vine_swing') {
+                  model.setLocomotionContext({
+                    eyePitchRad: pRad,
+                    handTargetL: vineTL,
+                    handTargetR: vineTR,
+                    handLockL: 1,
+                    handLockR: 1,
+                  });
+                } else if (pose === 'scanning') {
+                  model.setLocomotionContext({ eyePitchRad: pRad, activeTool: 'scanner', scanPulse: 0.5 });
+                } else {
+                  model.setLocomotionContext({ eyePitchRad: pRad });
+                }
+                model.update(
+                  pose,
+                  {
+                    ...baseParams,
+                    crouch: pose === 'crouching' ? 0.55 : pose === 'sliding' ? 0.8 : 0,
+                    walkPhase: wp,
+                    airborne: pose === 'vine_swing' || pose === 'vaulting',
+                  },
+                  dt,
+                  (simTime += dt)
+                );
+                model.group.updateMatrixWorld(true);
+                model.getFirstPersonEyeWorldPos(eyePos, pRad);
+                scanFrustumMeshPass(sinP, cosP);
+              }
+              if (pose === 'hoverboard_stance' || pose === 'windsurf_stance') {
+                const neutralRad = pose === 'hoverboard_stance' ? -0.14 : -0.12;
+                model.setLocomotionContext({ eyePitchRad: neutralRad });
+                model.update(pose, { ...baseParams, crouch: 0, walkPhase: wp, airborne: false }, dt, (simTime += dt));
+                model.group.updateMatrixWorld(true);
+                model.getFirstPersonEyeWorldPos(eyePos, neutralRad);
+                scanFrustumMeshPass(Math.sin(neutralRad), Math.cos(neutralRad));
+              }
             }
           }
         }
@@ -4523,8 +4544,8 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
                     const yc = clamp(vOppLocal.y, -foreLen, 0);
                     const dyAx = vOppLocal.y - yc;
                     const uTaper = -yc / foreLen;
-                    const rX = 0.044 + (0.031 - 0.044) * uTaper;
-                    const rZ = rX * 0.72;
+                    const rX = FOREARM_TOP_RADIUS_M + (FOREARM_BOT_RADIUS_M - FOREARM_TOP_RADIUS_M) * uTaper;
+                    const rZ = rX * (1.0 + (FOREARM_Z_SCALE - 1.0) * uTaper);
                     const k0 = Math.hypot(vOppLocal.x / rX, vOppLocal.z / rZ);
                     const radDist = k0 <= 1e-9
                       ? -Math.min(rX, rZ)
@@ -6155,8 +6176,9 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             hoseHiddenIn1P &&
             secondaryHiddenIn1P &&
             headShadowProxy?.castShadow === true &&
-            minEyeClearanceM >= 0.17 &&
+            minEyeClearanceM >= 0.175 &&
             nearPlaneStraddlingTris === 0 &&
+            frustumPoseCount >= 22 &&
             chestContinuousRecessPassed &&
             shaderMacrosValid &&
             independentIndexPivots &&

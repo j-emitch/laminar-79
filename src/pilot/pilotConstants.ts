@@ -39,3 +39,9 @@ export function evalScarfTwistRad(t: number): number {
 // Hanging braided vine rope radial bounds (shared between parkourMeshes & locomotionLab)
 export const VINE_ROPE_RADIUS_MIN_M = 0.020;
 export const VINE_ROPE_RADIUS_M = 0.024;
+
+// Forearm cross-section taper bounds (circular elbow -> oval wrist; shared by pilot3dModel & locomotionLab)
+export const FOREARM_TOP_RADIUS_M = 0.040;
+export const FOREARM_BOT_RADIUS_M = 0.031;
+export const FOREARM_Z_SCALE = 0.72;
+

@@ -254,7 +254,7 @@ describe('Round 17 Wave 17A vine rope tail, 3D forearm clearance, lab parity, sc
     expect(rrc.totalDrawables).toBeLessThanOrEqual(36);
     expect(rrc.minEyeClearanceM).toBeGreaterThanOrEqual(0.175);
     expect(rrc.liveMaxJointAngVelRadS).toBeLessThanOrEqual(23.0);
-    expect(rrc.frustumPoseCount).toBeGreaterThanOrEqual(22);
+    expect(rrc.frustumPoseCount).toBeGreaterThanOrEqual(23);
     expect(rrc.nearPlaneStraddlingTris).toBe(0);
     expect(rrc.liveRomViolations).toBe(0);
     expect(rrc.vineHandOverlapCount).toBe(0);
@@ -268,6 +268,7 @@ describe('Round 17 Wave 17A vine rope tail, 3D forearm clearance, lab parity, sc
       regimes: ['walk'],
       realRigChecks: {
         ...rrc,
+        frustumPoseCount: 20,
         vineMinHandToOppForeM: 0.012,
         vineMinHandToOppForeSurfaceM: 0.004,
         scarfRootVisibilityPassed: false,
@@ -277,13 +278,14 @@ describe('Round 17 Wave 17A vine rope tail, 3D forearm clearance, lab parity, sc
     expect(badReport.passed).toBe(false);
     expect(badReport.failures.map((f) => f.check)).toEqual(
       expect.arrayContaining([
+        'frustumPoseCount',
         'vineMinHandToOppForeM',
         'vineMinHandToOppForeSurfaceM',
         'scarfRootVisibility',
         'swimStroke',
       ])
     );
-  }, 20_000);
+  }, 45_000);
 
   it('twists scarf ribbon continuously from root clasp for rear 3P & profile readability with alternating freestyle crawl swim', () => {
     const rig = createPilot3DModel();

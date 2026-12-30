@@ -14,6 +14,7 @@ import {
   computeEyeSteepDownExtraShiftM,
   evaluateFirstPersonEyeClearance,
   runLocomotionLabReport,
+  runRealRigChecks,
   serializeLocomotionLabReport,
   type RealRigChecksSummary,
 } from '../src/pilot/locomotionLab';
@@ -1562,6 +1563,7 @@ describe('Animation & Locomotion Lab', () => {
       regimes: ['walk'],
       realRigChecks: {
         ...badR7,
+        frustumPoseCount: 18,
         vineLiveConvergeErr60msM: 0.04,
         vineLivePreWarmAirTicks: 4,
         vineFingerCoreClearMinM: 0.003,
@@ -1570,12 +1572,22 @@ describe('Animation & Locomotion Lab', () => {
     expect(r13Fail.passed).toBe(false);
     expect(r13Fail.failures.map((f) => f.check)).toEqual(
       expect.arrayContaining([
+        'frustumPoseCount',
         'vineLiveConvergeErr60ms',
         'vineLivePreWarmAirTicks',
         'vineFingerCoreClearMin',
       ])
     );
   });
+
+  it('passes multi-phase runRealRigChecks() 1P frustum, vine forearm clearance, and freestyle swim gates', async () => {
+    const rrc = await runRealRigChecks();
+    expect(rrc.frustumPoseCount).toBeGreaterThanOrEqual(23);
+    expect(rrc.nearPlaneStraddlingTris).toBe(0);
+    expect(rrc.minEyeClearanceM).toBeGreaterThanOrEqual(0.175);
+    expect(rrc.vineMinHandToOppForeSurfaceM).toBeGreaterThanOrEqual(0.012);
+    expect(rrc.swimStrokePassed).toBe(true);
+  }, 45_000);
 
   it('keeps locomotionLab.ts pure TypeScript (zero Three.js, DOM, Math.random, or Date.now)', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'pilot', 'locomotionLab.ts'), 'utf8');

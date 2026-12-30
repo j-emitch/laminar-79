@@ -359,4 +359,64 @@ describe('r18SpaceSim', () => {
     expect(stepBody).not.toContain('qRotateVec(craft.quat, vec3(-halfSpan');
     expect(stepBody).not.toContain('qRotateVec(craft.quat, vec3(halfSpan');
   });
+
+  it('holds aligned Chronos-X steep reentry (900m, vy=-58, vz=-151, heat=0.88) at throttle=1.0 inside [4.0, 6.0]G', () => {
+    const sim = createExpeditionSim('calibration', 'chronos_dart', 0.75, -151, -58);
+    const player = sim.getPlayer()!;
+    const karmanM = computeWorldAtmosphereProfile(region('calibration').planetarySystem).karmanAltitudeM;
+    expect(karmanM).toBeCloseTo(1200, 3);
+
+    player.pos.x = 0;
+    player.pos.y = 900;
+    player.pos.z = 0;
+    player.prevPos.x = 0;
+    player.prevPos.y = 900;
+    player.prevPos.z = 0;
+    player.vel.x = 0;
+    player.vel.y = -58;
+    player.vel.z = -151;
+    const halfPitch = Math.atan2(-58, 151) * 0.5;
+    player.quat = { x: Math.sin(halfPitch), y: 0, z: 0, w: Math.cos(halfPitch) };
+    player.prevQuat = { ...player.quat };
+    player.omega.x = 0;
+    player.omega.y = 0;
+    player.omega.z = 0;
+    player.controls.throttle = 1;
+    player.controls.throttleLever = 1;
+    flightOf(player).reentryHeat = 0.88;
+    player.aero.reentryHeatFactor = 0.88;
+
+    const fullThrottleKeys: RawKeyState = {
+      ...createEmptyRawKeys(),
+      throttleUp: true,
+    };
+
+    let minSeatG = Infinity;
+    let maxSeatG = -Infinity;
+    for (let i = 0; i < 120; i++) {
+      sim.step({ player: fullThrottleKeys }, FIXED_DT);
+      const seatG = player.flight?.pilotG ?? player.aero.gLoad;
+      minSeatG = Math.min(minSeatG, seatG);
+      maxSeatG = Math.max(maxSeatG, seatG);
+      expect(player.aero.entryCorridor, `tick ${i} corridor`).toBe('STEEP');
+      expect(seatG, `tick ${i} seatG`).toBeGreaterThanOrEqual(4.0);
+      expect(seatG, `tick ${i} seatG`).toBeLessThanOrEqual(6.0);
+      expect(player.aero.glocActive, `tick ${i} glocActive`).toBe(false);
+    }
+    console.log(`[R19_CHRONOS_STEEP] minSeatG=${minSeatG.toFixed(3)} maxSeatG=${maxSeatG.toFixed(3)}`);
+  });
+
+  it('reports atmosphereLayer === MESOSPHERE for karmanFraction=0.75 reentry override even when pos.y sits in stratosphere', () => {
+    const sim = createExpeditionSim('calibration', 'sol_drifter', 0.5, -85, 0);
+    const player = sim.getPlayer()!;
+    const stratY = sim.atmoProfile.karmanAltitudeM * 0.5;
+    sim.applyReentryTestState({ karmanFraction: 0.75 });
+    // Mirror setReentryState({ karmanFraction: 0.75, setAltitude: false }): pos.y stays in STRATOSPHERE.
+    player.pos.y = stratY;
+    player.prevPos.y = stratY;
+
+    sim.step({ player: createEmptyRawKeys() }, FIXED_DT);
+    expect(player.aero.karmanFraction).toBeCloseTo(0.75, 4);
+    expect(player.aero.atmosphereLayer).toBe('MESOSPHERE');
+  });
 });

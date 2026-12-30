@@ -104,10 +104,12 @@ describe('Round 14 Wave 14A pilot rig, chirality, zero-GC & 100° FOV safety', (
     expect(vinePronStmt).toContain('locState.handLockR > 0.05');
   });
 
-  it('keeps elbow armor pad on upperGroup (off pronating foreGroup) and <= 36 drawables', () => {
+  it('keeps contoured elbow armor shell on upperGroup (off pronating foreGroup) and <= 36 drawables', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'pilot', 'pilot3dModel.ts'), 'utf8');
+    expect(src).toContain('const elbowPadGeo = new THREE.SphereGeometry(0.038, 10, 8);');
+    expect(src).toContain('elbowPadGeo.scale(0.95, 1.10, 0.42);');
     expect(src).toContain(
-      'addColoredPart(upperGroup, new THREE.BoxGeometry(0.044, 0.046, 0.016), COL_ARMOR, 0, -UPPER_ARM_LEN + 0.006, 0.021);'
+      'addColoredPart(upperGroup, elbowPadGeo, COL_ARMOR, 0, -UPPER_ARM_LEN + 0.004, 0.023);'
     );
     expect(src).not.toContain(
       'addColoredPart(foreGroup, new THREE.BoxGeometry(0.064, 0.072, 0.034), COL_ARMOR, 0, 0, 0.036);'

@@ -2868,15 +2868,21 @@ class LaminarApp {
       this.fieldAtlas.show();
     } else if (wasOpen) {
       this.fieldAtlas.hide();
-      const target =
-        this.atlasReturnFocus &&
-        this.atlasReturnFocus.isConnected &&
-        !this.atlasReturnFocus.closest('[hidden]')
-          ? this.atlasReturnFocus
-          : this.toggleAtlasBtn;
+      const returnTarget = this.atlasReturnFocus;
       this.atlasReturnFocus = null;
-      if (target?.isConnected && !target.closest('[hidden]')) {
-        target.focus({ preventScroll: true });
+      if (returnTarget && returnTarget.isConnected && !returnTarget.closest('[hidden]')) {
+        returnTarget.focus({ preventScroll: true });
+      } else {
+        const active = document.activeElement;
+        const atlasRoot = document.getElementById('field-atlas');
+        if (
+          active instanceof HTMLElement &&
+          (active === this.toggleAtlasBtn ||
+            Boolean(atlasRoot?.contains(active)) ||
+            Boolean(active.closest('.fa-overlay')))
+        ) {
+          active.blur();
+        }
       }
     }
   }

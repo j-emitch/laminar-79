@@ -608,7 +608,7 @@ export const THIN_ICE_FRAG = /* glsl */ `
 
     vec3 iceN = normalize(vWorldNormal + vec3(0.0, 1e-6, 0.0));
     if (!gl_FrontFacing) iceN = -iceN;
-    float isSkirt = 1.0 - smoothstep(0.65, 0.90, abs(iceN.y));
+    float isSkirt = 1.0 - smoothstep(0.85, 0.96, abs(iceN.y));
     float skirtFade = smoothstep(0.46, 0.92, vVerticalAO);
 
     // Keep top disc opaque out to the 0.90*R skirt join; fade skirt smoothly into water below.
