@@ -110,6 +110,16 @@ describe('Round-14 Aurelia cordillera, far Dolomite breakup, and Borealis ice wa
     expect(envSrc).toContain(
       'float alpMicroScale = wAlpine * cliffWeight * (1.0 - alpSnowMask * 0.65) * rockCragMask * 0.75 * microLodW;'
     );
+
+    // R14.1 anti-striping guards on steep Borealis walls & tabular icebergs
+    expect(envSrc).toContain('sasSlopeMask');
+    expect(envSrc).toContain('xzCliffDamp');
+    expect(envSrc).toContain('iceGrazingDamp');
+    expect(envSrc).toContain('polarRockReliefScale');
+    expect(envSrc).toContain('smoothstep(0.54, 0.72, iceTopAlign)');
+    const iceWarpMatch = envSrc.match(/vec3\s+iceWarp\s*=\s*[^;]+;/);
+    expect(iceWarpMatch).not.toBeNull();
+    expect(iceWarpMatch![0]).not.toContain('fFine');
   });
 
   it('maintains GLSL hygiene in environmentBuilders.ts', () => {

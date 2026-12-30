@@ -1724,8 +1724,8 @@ export function buildHyperRealTerrain(
         float icebergWallMask = 0.0;
         float icebergBevelRim = 0.0;
         float icebergCrevice = 0.0;
-        vec3 iceWarp = vec3((fBroad - 0.5) * 14.0 + (fMed - 0.5) * 5.5, (fMed - 0.5) * 6.5, (fBroad - 0.5) * 14.0 - (fFine - 0.5) * 4.5);
-        vec3 icePos = (vWorldPos + iceWarp) * vec3(0.95, 0.72, 0.95);
+        vec3 iceWarp = vec3((fBroad - 0.5) * 16.0 + (fMed - 0.5) * 4.5, (fMed - 0.5) * 5.0, (fBroad - 0.5) * 16.0 - (fMed - 0.5) * 4.5);
+        vec3 icePos = (vWorldPos + iceWarp) * vec3(0.54, 1.06, 0.54);
         vec2 sasUV = vec2(dot(pXZ, SAS_AXIS), dot(pXZ, SAS_CROSS));
         float sasWarp = 0.0;
         float sastrugiTrough = 0.0;
@@ -1746,7 +1746,7 @@ export function buildHyperRealTerrain(
           alpMeadow = mix(alpMeadow, farValleySlate, (1.0 - farAlpineLodW) * 0.78);
 
           // Vertical alpine couloir / avalanche-chute streaks stretched along world Y at 0.10 & 0.26
-          vec3 couloirP = vec3(vWorldPos.x, vWorldPos.y * 0.24, vWorldPos.z);
+          vec3 couloirP = vec3(vWorldPos.x, vWorldPos.y * mix(0.24, 0.78, polarSnowShift), vWorldPos.z);
           float alpCouloirCoarse = mix(0.5, triplanarCrag(couloirP, triW, 0.10), farAlpineLodW);
           if (farAlpineLodW < 0.995) {
             float alpCouloirMacro = triplanarCrag(couloirP, triW, 0.032);
@@ -1785,6 +1785,15 @@ export function buildHyperRealTerrain(
           float alpCragSharp = clamp(alpStrataA * 0.46 + alpStrataB * 0.36 + alpStrataC * 0.18, 0.0, 1.0);
           float alpDihedral = smoothstep(0.44, 0.88, alpCragSharp);
           float alpCrevice = smoothstep(0.66, 0.94, max(alpCouloirFine, max(alpStrataB, alpStrataC * 0.96)));
+          if (polarSnowShift > 0.01) {
+            vec3 polarRockP = vec3(vWorldPos.x * 0.58, vWorldPos.y * 1.12, vWorldPos.z * 0.58)
+              + vec3((fBroad - 0.5) * 10.0, (fMed - 0.5) * 4.0, (fBroad - 0.5) * 10.0);
+            float polarFacet = triplanarIceFacet(polarRockP, triW, 0.085);
+            float polarBlend = polarSnowShift * 0.85;
+            alpCragSharp = mix(alpCragSharp, polarFacet, polarBlend);
+            alpCouloir = mix(alpCouloir, polarFacet, polarBlend);
+            alpCrevice = mix(alpCrevice, smoothstep(0.62, 0.94, polarFacet) * 0.65, polarBlend);
+          }
 
           vec3 alpGraniteCharcoal = vec3(0.11, 0.13, 0.16);
           vec3 alpGraniteSlate = vec3(0.28, 0.30, 0.34);
@@ -1928,8 +1937,9 @@ export function buildHyperRealTerrain(
             float sasFine = microLodW > 0.005
               ? mix(0.5, ridgedNoise2(sasUV * vec2(0.11, 0.42) + vec2(-sasWarp * 1.4, fMed * 0.9)), microLodW)
               : 0.5;
-            windSastrugi = mix(0.5, clamp(sasPrimary * 0.62 + sasFine * 0.38, 0.0, 1.0), midLodW);
-            sastrugiTrough = 1.0 - smoothstep(0.24, 0.76, windSastrugi);
+            float sasSlopeMask = 1.0 - smoothstep(0.14, 0.34, cliffSteep);
+            windSastrugi = mix(0.5, clamp(sasPrimary * 0.62 + sasFine * 0.38, 0.0, 1.0), midLodW * sasSlopeMask);
+            sastrugiTrough = (1.0 - smoothstep(0.24, 0.76, windSastrugi)) * sasSlopeMask;
           }
 
           vec3 snowTroughBlue = mix(vec3(0.68, 0.82, 0.96), vec3(0.46, 0.67, 0.92), polarSnowShift * 0.85);
@@ -1939,14 +1949,16 @@ export function buildHyperRealTerrain(
 
           // Borealis-9 translucent aquamarine glacial crevices & faceted blue-white tabular icebergs
           if (inIceBand) {
-            float nearWaterBand = (1.0 - smoothstep(26.0, 48.0, aboveWater)) * smoothstep(-1.5, 0.6, aboveWater);
+            float bandTopNoise = (fBroad - 0.5) * 18.0 + (fMed - 0.5) * 8.0;
+            float nearWaterBand = (1.0 - smoothstep(18.0 + bandTopNoise, 46.0 + bandTopNoise, aboveWater)) * smoothstep(-1.5, 0.6, aboveWater);
             // Shear-free triplanar conchoidal glacial cleavage + horizontal ancient firn compression strata
             float cleavA = triplanarIceFacet(icePos, triW, 0.12) * 0.62 + triplanarFbm(icePos, triW, 0.10) * 0.38;
             float cleavB = cleavA;
-            if (midLodW > 0.005) {
+            float iceFineLod = (1.0 - smoothstep(140.0, 420.0, distToCam)) * midLodW;
+            if (iceFineLod > 0.005) {
               vec3 icePosB = icePos * vec3(0.92, 1.35, 0.92) + vec3(7.3, -4.1, 11.9);
               float cB = triplanarIceFacet(icePosB, triW, 0.24) * 0.62 + triplanarFbm(icePosB, triW, 0.20) * 0.38;
-              cleavB = mix(cleavA, cB, midLodW);
+              cleavB = mix(cleavA, cB, iceFineLod);
             }
             float iceBands = smoothstep(0.26, 0.82, fbm2Fast(vec2(icePos.x * 0.03 + icePos.z * 0.03, icePos.y * 0.28 + cleavA * 1.4)));
             icebergCrevice = smoothstep(0.66, 0.95, max(cleavA * 0.94, cleavB * 0.88));
@@ -1965,7 +1977,7 @@ export function buildHyperRealTerrain(
 
             float iceTopAlign = max(baseN.y, faceN.y * 0.95);
             float iceTopCap = smoothstep(0.58, 0.82, iceTopAlign);
-            icebergBevelRim = smoothstep(0.30, 0.58, iceTopAlign) * (1.0 - smoothstep(0.66, 0.88, iceTopAlign));
+            icebergBevelRim = smoothstep(0.54, 0.72, iceTopAlign) * (1.0 - smoothstep(0.74, 0.90, iceTopAlign));
             vec3 bergDeckCol = mix(mix(vec3(0.76, 0.89, 0.98), iceSnowCap, 0.55 + 0.45 * windSastrugi), iceTranslucentAqua * 0.92, icebergCrevice * 0.22);
             vec3 bergCol = mix(iceWallCol, bergDeckCol, iceTopCap);
             // Crisp crystalline bevel catching arctic twilight along the tabular shoulder rim
@@ -2377,6 +2389,12 @@ export function buildHyperRealTerrain(
             cragUp += (triplanarCrag(alpNP + vec3(0.0, eps * 0.28, 0.0), triW, 0.22) - alpNC) * alpMicroScale;
             cragSideZ += (triplanarCrag(alpNP + vec3(0.0, 0.0, eps), triW, 0.22) - alpNC) * alpMicroScale;
           }
+          if (polarSnowShift > 0.01) {
+            float polarRockReliefScale = mix(1.0, 0.14, polarSnowShift * (0.55 + 0.45 * alpSnowMask));
+            cragUp *= polarRockReliefScale;
+            cragSideX *= polarRockReliefScale;
+            cragSideZ *= polarRockReliefScale;
+          }
 
           // Close/mid-range (< 150m) Calypso karst & Sahara sandstone steep cliff wall 2-octave fracture micro-grain relief
           if (evalClassicBiomes && distToCam < 150.0 && ((wJungle > 0.05 && junCliffMask > 0.05) || (wDesert > 0.05 && desCliffMask > 0.05))) {
@@ -2444,9 +2462,11 @@ export function buildHyperRealTerrain(
         }
         if (icebergWallMask > 0.08 && midLodW > 0.01) {
           float iEps = 0.42;
-          vec3 iStep = vec3(iEps * 0.95, iEps * 0.72, iEps * 0.95);
+          vec3 iStep = vec3(iEps * 0.54, iEps * 1.06, iEps * 0.54);
           float iBase = triplanarIceFacet(icePos, triW, 0.14) * 0.55 + triplanarFbm(icePos, triW, 0.16) * 0.45;
-          float iceAmp = 1.05 * icebergWallMask;
+          float iceDistDamp = 1.0 - smoothstep(160.0, 480.0, distToCam);
+          float iceGrazingDamp = 0.35 + 0.65 * smoothstep(0.18, 0.65, abs(dot(baseN, V)));
+          float iceAmp = 0.56 * icebergWallMask * (0.22 + 0.78 * iceDistDamp) * iceGrazingDamp;
           float iX = triplanarIceFacet(icePos + vec3(iStep.x, 0.0, 0.0), triW, 0.14) * 0.55 + triplanarFbm(icePos + vec3(iStep.x, 0.0, 0.0), triW, 0.16) * 0.45;
           float iY = triplanarIceFacet(icePos + vec3(0.0, iStep.y, 0.0), triW, 0.14) * 0.55 + triplanarFbm(icePos + vec3(0.0, iStep.y, 0.0), triW, 0.16) * 0.45;
           float iZ = triplanarIceFacet(icePos + vec3(0.0, 0.0, iStep.z), triW, 0.14) * 0.55 + triplanarFbm(icePos + vec3(0.0, 0.0, iStep.z), triW, 0.16) * 0.45;
@@ -2470,7 +2490,8 @@ export function buildHyperRealTerrain(
           playaRidgeGrad = vec2(hHexX - hexInfo.x, hHexZ - hexInfo.x) * 0.54 * saltPlayaMask * midLodW;
         }
 
-        float bumpAmp = mix(0.48, 0.96, cliffWeight) * detailFade * playaFlatScale * (1.0 - obsidianGlossMask * 0.55);
+        float xzCliffDamp = mix(1.0, mix(0.45, 0.06, polarSnowShift), cliffWeight) * (1.0 - icebergWallMask * 0.96);
+        float bumpAmp = mix(0.48, 0.96, cliffWeight) * xzCliffDamp * detailFade * playaFlatScale * (1.0 - obsidianGlossMask * 0.55);
         float triBumpAmp = 1.68 * cliffWeight * detailFade;
         vec3 N = normalize(baseN + vec3(
           -(microGrad.x * bumpAmp + cragSideX * triBumpAmp + sandRippleGrad.x + playaRidgeGrad.x + sastrugiGrad.x),
