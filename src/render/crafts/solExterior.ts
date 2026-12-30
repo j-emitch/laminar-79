@@ -335,7 +335,7 @@ function releaseSolPanelTextures(): void {
   }
 }
 
-/** Closed cross-section ring wound CCW looking toward -Z so loft normals face outward. */
+/** Smooth 20-point closed cross-section ring wound CCW looking toward -Z so loft normals face outward. */
 function chinedFuseRing(
   halfW: number,
   bellyY: number,
@@ -345,23 +345,30 @@ function chinedFuseRing(
   chineFrac: number
 ): ReadonlyArray<readonly [number, number]> {
   const wChine = halfW * chineFrac;
-  const wLow = halfW * 0.56;
   const wShoulder = halfW * shoulderFrac;
-  const yLow = lerp(bellyY, chineY, 0.28);
-  const yMidUp = lerp(chineY, deckY, 0.62);
-  return [
+  const upperH = deckY - chineY;
+  const lowerH = chineY - bellyY;
+  // Right half from belly (0, bellyY) -> chine -> deck (0, deckY)
+  const rightHalf: Array<readonly [number, number]> = [
     [0, bellyY],
-    [wLow, yLow],
+    [wChine * 0.28, bellyY + lowerH * 0.04],
+    [wChine * 0.54, bellyY + lowerH * 0.16],
+    [wChine * 0.78, bellyY + lowerH * 0.39],
+    [wChine * 0.94, bellyY + lowerH * 0.70],
     [wChine, chineY],
-    [wShoulder, yMidUp],
-    [0, deckY],
-    [-wShoulder, yMidUp],
-    [-wChine, chineY],
-    [-wLow, yLow],
+    [lerp(wChine, wShoulder, 0.34), chineY + upperH * 0.25],
+    [lerp(wChine, wShoulder, 0.72), chineY + upperH * 0.52],
+    [wShoulder, chineY + upperH * 0.72],
+    [wShoulder * 0.52, chineY + upperH * 0.92],
   ];
+  const ring: Array<readonly [number, number]> = [...rightHalf, [0, deckY]];
+  for (let i = rightHalf.length - 1; i >= 1; i--) {
+    ring.push([-rightHalf[i][0], rightHalf[i][1]]);
+  }
+  return ring;
 }
 
-/** Open-top cockpit cheek trough leaving the pilot bay exposed when canopy hinges open. */
+/** Open-top cockpit cheek trough with curved outer cheeks leaving pilot bay exposed when canopy opens. */
 function cockpitOuterRing(
   halfW: number,
   bellyY: number,
@@ -369,23 +376,78 @@ function cockpitOuterRing(
   sillY: number,
   innerFrac: number
 ): ReadonlyArray<readonly [number, number]> {
-  const wLow = halfW * 0.58;
   const wInner = halfW * innerFrac;
-  const yLow = lerp(bellyY, chineY, 0.3);
+  const lowerH = chineY - bellyY;
+  const upperH = sillY - chineY;
   const yFloor = bellyY + 0.14;
   return [
     [-wInner, sillY - 0.04],
     [-halfW, sillY],
+    [-halfW * 1.03, chineY + upperH * 0.52],
     [-halfW * 1.04, chineY],
-    [-wLow, yLow],
+    [-halfW * 0.92, bellyY + lowerH * 0.62],
+    [-halfW * 0.66, bellyY + lowerH * 0.24],
+    [-halfW * 0.32, bellyY + lowerH * 0.05],
     [0, bellyY],
-    [wLow, yLow],
+    [halfW * 0.32, bellyY + lowerH * 0.05],
+    [halfW * 0.66, bellyY + lowerH * 0.24],
+    [halfW * 0.92, bellyY + lowerH * 0.62],
     [halfW * 1.04, chineY],
+    [halfW * 1.03, chineY + upperH * 0.52],
     [halfW, sillY],
     [wInner, sillY - 0.04],
     [wInner * 0.88, yFloor],
     [-wInner * 0.88, yFloor],
   ];
+}
+
+function interpolateStations(stations: readonly LoftStation[], subdiv = 2): LoftStation[] {
+  if (subdiv <= 1 || stations.length < 2) return [...stations];
+  const out: LoftStation[] = [];
+  for (let s = 0; s < stations.length - 1; s++) {
+    const a = stations[s];
+    const b = stations[s + 1];
+    for (let k = 0; k < subdiv; k++) {
+      const t = k / subdiv;
+      out.push({
+        z: lerp(a.z, b.z, t),
+        pts: a.pts.map((p, i) => [lerp(p[0], b.pts[i][0], t), lerp(p[1], b.pts[i][1], t)] as const),
+      });
+    }
+  }
+  out.push(stations[stations.length - 1]);
+  return out;
+}
+
+/** Build a chamfered box with exact outer dimensions `(w, h, d)` centered at origin. */
+function createChamferedBoxGeo(
+  w: number,
+  h: number,
+  d: number,
+  bevel: number,
+  bevelSegments = 2
+): THREE.BufferGeometry {
+  const b = Math.min(bevel, w * 0.42, h * 0.42, d * 0.42);
+  const hw = Math.max(0.001, w * 0.5 - b);
+  const hh = Math.max(0.001, h * 0.5 - b);
+  const id = Math.max(0.002, d - 2 * b);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -hh);
+  shape.lineTo(hw, -hh);
+  shape.lineTo(hw, hh);
+  shape.lineTo(-hw, hh);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: id,
+    bevelEnabled: true,
+    bevelSize: b,
+    bevelThickness: b,
+    bevelSegments,
+    steps: 1,
+  });
+  geo.translate(0, 0, -id * 0.5);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /** Loft stations along Z into a non-indexed BufferGeometry with outward CCW winding. */
@@ -743,12 +805,15 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   // =========================================================================
   const fwdHullGeo = trackGeo(
     buildLoftGeometry(
-      [
-        { z: -3.72, pts: chinedFuseRing(0.24, 0.88, 1.0, 1.14, 0.44, 1.02) },
-        { z: -3.2, pts: chinedFuseRing(0.46, 0.74, 0.98, 1.26, 0.54, 1.05) },
-        { z: -2.52, pts: chinedFuseRing(0.72, 0.64, 1.0, 1.38, 0.62, 1.06) },
-        { z: -1.8, pts: chinedFuseRing(0.9, 0.58, 1.04, 1.46, 0.7, 1.04) },
-      ],
+      interpolateStations(
+        [
+          { z: -3.72, pts: chinedFuseRing(0.24, 0.88, 1.0, 1.14, 0.44, 1.02) },
+          { z: -3.2, pts: chinedFuseRing(0.46, 0.74, 0.98, 1.26, 0.54, 1.05) },
+          { z: -2.52, pts: chinedFuseRing(0.72, 0.64, 1.0, 1.38, 0.62, 1.06) },
+          { z: -1.8, pts: chinedFuseRing(0.9, 0.58, 1.04, 1.46, 0.7, 1.04) },
+        ],
+        2
+      ),
       true,
       true,
       true
@@ -759,12 +824,15 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
 
   const cockpitOuterGeo = trackGeo(
     buildLoftGeometry(
-      [
-        { z: -1.8, pts: cockpitOuterRing(0.9, 0.58, 1.04, 1.46, 0.62) },
-        { z: -1.18, pts: cockpitOuterRing(0.94, 0.56, 1.04, 1.38, 0.62) },
-        { z: -0.62, pts: cockpitOuterRing(0.97, 0.56, 1.04, 1.44, 0.6) },
-        { z: -0.02, pts: cockpitOuterRing(1.0, 0.57, 1.04, 1.46, 0.56) },
-      ],
+      interpolateStations(
+        [
+          { z: -1.8, pts: cockpitOuterRing(0.9, 0.58, 1.04, 1.46, 0.62) },
+          { z: -1.18, pts: cockpitOuterRing(0.94, 0.56, 1.04, 1.38, 0.62) },
+          { z: -0.62, pts: cockpitOuterRing(0.97, 0.56, 1.04, 1.44, 0.6) },
+          { z: -0.02, pts: cockpitOuterRing(1.0, 0.57, 1.04, 1.46, 0.56) },
+        ],
+        2
+      ),
       false
     ),
     0.6
@@ -773,13 +841,16 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
 
   const aftHullGeo = trackGeo(
     buildLoftGeometry(
-      [
-        { z: -0.02, pts: chinedFuseRing(1.0, 0.57, 1.04, 1.46, 0.6, 1.02) },
-        { z: 0.48, pts: chinedFuseRing(1.02, 0.58, 1.04, 1.7, 0.54, 1.03) },
-        { z: 1.4, pts: chinedFuseRing(1.0, 0.6, 1.02, 1.56, 0.52, 1.02) },
-        { z: 2.6, pts: chinedFuseRing(0.94, 0.63, 1.0, 1.38, 0.5, 1.0) },
-        { z: 3.68, pts: chinedFuseRing(0.84, 0.68, 0.99, 1.28, 0.48, 0.98) },
-      ],
+      interpolateStations(
+        [
+          { z: -0.02, pts: chinedFuseRing(1.0, 0.57, 1.04, 1.46, 0.6, 1.02) },
+          { z: 0.48, pts: chinedFuseRing(1.02, 0.58, 1.04, 1.7, 0.54, 1.03) },
+          { z: 1.4, pts: chinedFuseRing(1.0, 0.6, 1.02, 1.56, 0.52, 1.02) },
+          { z: 2.6, pts: chinedFuseRing(0.94, 0.63, 1.0, 1.38, 0.5, 1.0) },
+          { z: 3.68, pts: chinedFuseRing(0.84, 0.68, 0.99, 1.28, 0.48, 0.98) },
+        ],
+        2
+      ),
       true,
       true,
       true
@@ -789,18 +860,18 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   addMesh(airframeRoot, aftHullGeo, brushedSilverMat, true, true);
 
   // Dark anodized nose radome + pitot boom + anti-glare + cockpit interior tub
-  const radomeGeo = trackGeo(new THREE.ConeGeometry(0.24, 0.58, 12), 0.45);
+  const radomeGeo = trackGeo(new THREE.ConeGeometry(0.24, 0.58, 24, 2), 0.45);
   radomeGeo.rotateX(-Math.PI * 0.5);
   const radome = addMesh(airframeRoot, radomeGeo, darkTrimMat, true, true);
   radome.position.set(0, 1.0, -4.0);
   radome.scale.set(1.0, 0.68, 1.0);
 
-  const pitotGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.022, 0.36, 8), 0.35);
+  const pitotGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.022, 0.36, 12), 0.35);
   pitotGeo.rotateX(-Math.PI * 0.5);
   const pitot = addMesh(airframeRoot, pitotGeo, darkTrimMat, true, true);
   pitot.position.set(0, 1.0, -4.42);
 
-  const antiGlareGeo = trackGeo(new THREE.BoxGeometry(0.66, 0.026, 1.34), 0.4);
+  const antiGlareGeo = trackGeo(createChamferedBoxGeo(0.66, 0.026, 1.34, 0.008, 2), 0.4);
   const antiGlare = addMesh(airframeRoot, antiGlareGeo, darkTrimMat, true, true);
   antiGlare.position.set(0, 1.39, -2.42);
   antiGlare.rotation.x = -0.14;
@@ -832,7 +903,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const noseWalnutGeo = trackGeo(new THREE.BoxGeometry(0.032, 0.09, 1.72), 0.48);
   const sillWalnutGeo = trackGeo(new THREE.BoxGeometry(0.065, 0.044, 1.74), 0.48);
   const consoleWalnutGeo = !isRival ? trackGeo(new THREE.BoxGeometry(0.18, 0.12, 1.22), 0.52) : null;
-  const wingFilletWalnutGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.046, 2.2), 0.5);
+  const wingFilletWalnutGeo = trackGeo(createChamferedBoxGeo(0.14, 0.046, 2.2, 0.012, 2), 0.5);
   for (const side of [-1, 1] as const) {
     const noseWalnut = addMesh(airframeRoot, noseWalnutGeo, walnutMat, false, true);
     noseWalnut.position.set(side * 0.74, 1.05, -2.5);
@@ -884,18 +955,23 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   // =========================================================================
   // 2. Swept Delta Wings (10.2 m span) + Riveted Panels + Nav Optics
   // =========================================================================
-  const tipPodGeo = trackGeo(new THREE.CapsuleGeometry(0.064, 0.72, 5, 10), 0.48);
+  const tipPodGeo = trackGeo(new THREE.CapsuleGeometry(0.064, 0.72, 4, 12), 0.48);
   tipPodGeo.rotateX(Math.PI * 0.5);
   const navLensGeo = trackGeo(new THREE.SphereGeometry(0.052, 8, 6), 0.2);
-  const wingFenceGeo = trackGeo(new THREE.BoxGeometry(0.032, 0.16, 1.38), 0.5);
-  const canoeGeo = trackGeo(new THREE.CapsuleGeometry(0.045, 0.62, 4, 8), 0.5);
+  const wingFenceGeo = trackGeo(createChamferedBoxGeo(0.032, 0.16, 1.38, 0.008, 1), 0.5);
+  const canoeGeo = trackGeo(new THREE.CapsuleGeometry(0.045, 0.62, 3, 10), 0.5);
   canoeGeo.rotateX(Math.PI * 0.5);
   const wingCyanGeo = trackGeo(new THREE.BoxGeometry(3.8, 0.016, 0.13), 0.25);
   const wingGoldGeo = trackGeo(new THREE.BoxGeometry(3.55, 0.016, 0.072), 0.35);
-  const wingletGeo = trackGeo(new THREE.BoxGeometry(0.038, 0.44, 0.56), 0.45);
+  const wingletGeo = trackGeo(createChamferedBoxGeo(0.038, 0.44, 0.56, 0.009, 1), 0.45);
   const wingSeamGeo = trackGeo(new THREE.BoxGeometry(3.7, 0.016, 0.024), 0.45);
+  const rootFilletGeo = trackGeo(createChamferedBoxGeo(0.32, 0.22, 3.35, 0.065, 2), 0.54);
 
   for (const side of [-1, 1] as const) {
+    const rootFillet = addMesh(airframeRoot, rootFilletGeo, brushedSilverMat, true, true);
+    rootFillet.position.set(side * 0.96, 0.92, 0.96);
+    rootFillet.rotation.z = side * -0.18;
+
     const wingPivot = new THREE.Group();
     wingPivot.position.set(side * WING_ROOT_X, WING_ROOT_Y, 0);
     wingPivot.rotation.z = side * WING_DIHEDRAL_RAD;
@@ -915,7 +991,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
         bevelEnabled: true,
         bevelThickness: 0.034,
         bevelSize: 0.036,
-        bevelSegments: 2,
+        bevelSegments: 3,
       }),
       0.56
     );
@@ -926,7 +1002,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
       new THREE.Vector3(0, -0.055, -0.78),
       new THREE.Vector3(side * 4.1, -0.055, 1.24)
     );
-    const leGeo = trackGeo(new THREE.TubeGeometry(leCurve, 4, 0.052, 6, false), 0.48);
+    const leGeo = trackGeo(new THREE.TubeGeometry(leCurve, 6, 0.052, 10, false), 0.48);
     addMesh(wingPivot, leGeo, darkTrimMat, true, true);
 
     const cyanStrip = addMesh(wingPivot, wingCyanGeo, cyanAccentMat, false, false);
@@ -964,22 +1040,22 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     rearStrobe.position.set(side * 4.1, -0.04, 2.01);
 
     // Wing-root landing light housing + amber lens
-    const lampHousingGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 0.18, 10), 0.45);
+    const lampHousingGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 0.18, 16), 0.45);
     lampHousingGeo.rotateX(Math.PI * 0.5);
     const lampHousing = addMesh(airframeRoot, lampHousingGeo, darkTrimMat, true, true);
     lampHousing.position.set(side * 1.62, 0.84, -0.34);
-    const lampDiscGeo = trackGeo(new THREE.CircleGeometry(0.09, 10), 0.2);
+    const lampDiscGeo = trackGeo(new THREE.CircleGeometry(0.09, 16), 0.2);
     lampDiscGeo.rotateY(Math.PI);
     const lampLens = addMesh(airframeRoot, lampDiscGeo, amberBeaconMat, false, false);
     lampLens.position.set(side * 1.62, 0.84, -0.432);
   }
 
   // Forward nose taxi light
-  const noseLampHousingGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.082, 0.12, 10), 0.45);
+  const noseLampHousingGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.082, 0.12, 16), 0.45);
   noseLampHousingGeo.rotateX(Math.PI * 0.5);
   const noseLampHousing = addMesh(airframeRoot, noseLampHousingGeo, darkTrimMat, true, true);
   noseLampHousing.position.set(0, 0.44, -2.84);
-  const noseLampDiscGeo = trackGeo(new THREE.CircleGeometry(0.056, 10), 0.2);
+  const noseLampDiscGeo = trackGeo(new THREE.CircleGeometry(0.056, 16), 0.2);
   noseLampDiscGeo.rotateY(Math.PI);
   const noseLamp = addMesh(airframeRoot, noseLampDiscGeo, amberBeaconMat, false, false);
   noseLamp.position.set(0, 0.44, -2.902);
@@ -999,7 +1075,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
       bevelEnabled: true,
       bevelThickness: 0.028,
       bevelSize: 0.024,
-      bevelSegments: 2,
+      bevelSegments: 3,
     }),
     0.52
   );
@@ -1011,7 +1087,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     new THREE.Vector3(0, 1.48, 0.86),
     new THREE.Vector3(0, 3.22, 3.04)
   );
-  const finLeGeo = trackGeo(new THREE.TubeGeometry(finLeCurve, 4, 0.044, 6, false), 0.45);
+  const finLeGeo = trackGeo(new THREE.TubeGeometry(finLeCurve, 6, 0.044, 10, false), 0.45);
   addMesh(airframeRoot, finLeGeo, darkTrimMat, true, true);
 
   const finCyanGeo = trackGeo(new THREE.BoxGeometry(0.155, 0.16, 0.56), 0.25);
@@ -1020,7 +1096,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const finGoldGeo = trackGeo(new THREE.BoxGeometry(0.158, 0.08, 0.52), 0.35);
   const finGold = addMesh(airframeRoot, finGoldGeo, goldAccentMat, false, true);
   finGold.position.set(0, 2.58, 2.86);
-  const finBeaconGeo = trackGeo(new THREE.SphereGeometry(0.056, 8, 6), 0.2);
+  const finBeaconGeo = trackGeo(new THREE.SphereGeometry(0.056, 10, 6), 0.2);
   const finBeacon = addMesh(airframeRoot, finBeaconGeo, amberBeaconMat, false, false);
   finBeacon.position.set(0, 3.28, 3.18);
 
@@ -1037,7 +1113,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
         bevelEnabled: true,
         bevelThickness: 0.018,
         bevelSize: 0.02,
-        bevelSegments: 2,
+        bevelSegments: 3,
       }),
       0.52
     );
@@ -1048,11 +1124,11 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   }
 
   // Twin cheek supersonic intakes (aft of boarding bay at z = -1.18!)
-  const intakeBodyGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.5, 3.45), 0.56);
-  const intakeLipGeo = trackGeo(new THREE.BoxGeometry(0.5, 0.54, 0.16), 0.48);
-  const intakeThroatGeo = trackGeo(new THREE.BoxGeometry(0.36, 0.4, 0.12), 0.6);
-  const splitterGeo = trackGeo(new THREE.BoxGeometry(0.05, 0.54, 0.48), 0.5);
-  const intakeCollarGeo = trackGeo(new THREE.BoxGeometry(0.51, 0.04, 0.18), 0.35);
+  const intakeBodyGeo = trackGeo(createChamferedBoxGeo(0.46, 0.5, 3.45, 0.065, 2), 0.56);
+  const intakeLipGeo = trackGeo(createChamferedBoxGeo(0.5, 0.54, 0.16, 0.042, 2), 0.48);
+  const intakeThroatGeo = trackGeo(createChamferedBoxGeo(0.36, 0.4, 0.12, 0.028, 1), 0.6);
+  const splitterGeo = trackGeo(createChamferedBoxGeo(0.05, 0.54, 0.48, 0.014, 1), 0.5);
+  const intakeCollarGeo = trackGeo(createChamferedBoxGeo(0.51, 0.04, 0.18, 0.012, 1), 0.35);
   for (const side of [-1, 1] as const) {
     const body = addMesh(airframeRoot, intakeBodyGeo, brushedSilverMat, true, true);
     body.position.set(side * 1.12, 1.0, 1.08);
@@ -1083,7 +1159,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   canopyPivot.position.set(0, CANOPY_HINGE_Y, CANOPY_HINGE_Z);
   group.add(canopyPivot);
 
-  const canopyBowGeo = trackGeo(new THREE.TorusGeometry(0.6, 0.044, 6, 16, Math.PI), 0.35);
+  const canopyBowGeo = trackGeo(new THREE.TorusGeometry(0.6, 0.044, 10, 28, Math.PI), 0.35);
   const rearBow = addMesh(canopyPivot, canopyBowGeo, darkTrimMat, false, true);
   rearBow.position.set(0, 0.0, -0.02);
   const midBow = addMesh(canopyPivot, canopyBowGeo, darkTrimMat, false, true);
@@ -1092,7 +1168,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const fwdBow = addMesh(canopyPivot, canopyBowGeo, darkTrimMat, false, true);
   fwdBow.position.set(0, -0.02, -1.68);
   fwdBow.scale.set(0.84, 0.72, 1);
-  const spineBarGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.045, 1.72), 0.35);
+  const spineBarGeo = trackGeo(createChamferedBoxGeo(0.06, 0.045, 1.72, 0.012, 2), 0.35);
   const spineBar = addMesh(canopyPivot, spineBarGeo, darkTrimMat, false, true);
   spineBar.position.set(0, 0.56, -0.88);
   spineBar.rotation.x = 0.09;
@@ -1103,7 +1179,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     rail.position.set(side * 0.58, 0.02, -0.88);
   }
 
-  const glassGeo = trackGeo(new THREE.SphereGeometry(0.6, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5));
+  const glassGeo = trackGeo(new THREE.SphereGeometry(0.6, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.5));
   const canopyGlass = addMesh(canopyPivot, glassGeo, canopyGlassMat, false, false);
   canopyGlass.name = 'sol_canopy_glass';
   canopyGlass.position.set(0, -0.02, -0.88);
@@ -1118,7 +1194,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   if (!isRival) {
     // Single merged pair mesh for twin telescoping hydraulic canopy actuators (1 drawable!)
     const strutPairGroup = new THREE.Group();
-    const unitStrutGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.024, 1.0, 8), 0.35);
+    const unitStrutGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.024, 1.0, 14), 0.35);
     for (const side of [-1, 1] as const) {
       const s = addMesh(strutPairGroup, unitStrutGeo, darkTrimMat, false, true);
       s.position.set(side * STRUT_BASE_X, 0, 0);
@@ -1195,14 +1271,14 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   noseGearPivot.add(noseSkidFootPivot);
 
   if (!isRival) {
-    const noseStrutGeo = trackGeo(new THREE.CylinderGeometry(0.048, 0.04, 0.62, 8), 0.48);
+    const noseStrutGeo = trackGeo(new THREE.CylinderGeometry(0.048, 0.04, 0.62, 16), 0.48);
     const noseStrut = addMesh(noseGearPivot, noseStrutGeo, brushedSilverMat, false, true);
     noseStrut.position.set(0, -0.31, 0);
 
-    const noseSkiShoeGeo = trackGeo(new THREE.BoxGeometry(0.26, 0.04, 0.8), 0.54);
+    const noseSkiShoeGeo = trackGeo(createChamferedBoxGeo(0.26, 0.04, 0.8, 0.01, 2), 0.54);
     addMesh(noseSkidFootPivot, noseSkiShoeGeo, darkTrimMat, true, true); // Shadow caster #3
 
-    const noseWheelGeo = trackGeo(new THREE.CylinderGeometry(0.15, 0.15, 0.11, 12), 0.52);
+    const noseWheelGeo = trackGeo(new THREE.CylinderGeometry(0.15, 0.15, 0.11, 24), 0.52);
     noseWheelGeo.rotateZ(Math.PI * 0.5);
     const noseWheel = addMesh(noseSkidFootPivot, noseWheelGeo, rubberMat, false, true);
     noseWheel.position.set(0, 0.15, 0.03);
@@ -1223,8 +1299,8 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     if (!isRival) {
       const strutWrap = new THREE.Group();
       pivot.add(strutWrap);
-      const mainStrutGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.046, 0.88, 8), 0.48);
-      const braceGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.028, 0.94, 6), 0.48);
+      const mainStrutGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.046, 0.88, 16), 0.48);
+      const braceGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.028, 0.94, 14), 0.48);
       const strutFwd = addMesh(strutWrap, mainStrutGeo, brushedSilverMat, false, true);
       strutFwd.position.set(-side * 0.16, -0.4, -0.73);
       strutFwd.rotation.z = side * -0.34;
@@ -1241,8 +1317,8 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
 
       const skidBeamWrap = new THREE.Group();
       footPivot.add(skidBeamWrap);
-      const skidBeamGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.072, 2.38), 0.56);
-      const skidTipGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.056, 0.38), 0.52);
+      const skidBeamGeo = trackGeo(createChamferedBoxGeo(0.18, 0.072, 2.38, 0.015, 2), 0.56);
+      const skidTipGeo = trackGeo(createChamferedBoxGeo(0.18, 0.056, 0.38, 0.012, 2), 0.52);
       addMesh(skidBeamWrap, skidBeamGeo, brushedSilverMat, true, true);
       const tipFwd = addMesh(skidBeamWrap, skidTipGeo, brushedSilverMat, true, true);
       tipFwd.position.set(0, 0.06, -1.3);
@@ -1282,7 +1358,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     pivot.rotation.set(0, side * WING_TE_SWEEP_RAD, side * WING_DIHEDRAL_RAD);
     group.add(pivot);
 
-    const bladeGeo = trackGeo(new THREE.BoxGeometry(2.68, 0.048, 0.34), 0.36);
+    const bladeGeo = trackGeo(createChamferedBoxGeo(2.68, 0.048, 0.34, 0.012, 2), 0.36);
     const blade = addMesh(pivot, bladeGeo, brushedSilverMat, false, true);
     blade.position.set(0, 0, 0.17);
     return pivot;
@@ -1296,7 +1372,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   rudderPivot.position.set(0, 2.22, 3.24);
   group.add(rudderPivot);
 
-  const rudderBladeGeo = trackGeo(new THREE.BoxGeometry(0.088, 1.84, 0.38), 0.36);
+  const rudderBladeGeo = trackGeo(createChamferedBoxGeo(0.088, 1.84, 0.38, 0.016, 2), 0.36);
   const rudderBlade = addMesh(rudderPivot, rudderBladeGeo, brushedSilverMat, false, true);
   rudderBlade.position.set(0, 0, 0.19);
 
@@ -1306,7 +1382,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   rudderPivot.add(rudderTabPivot);
 
   if (!isRival) {
-    const tabGeo = trackGeo(new THREE.BoxGeometry(0.056, 0.86, 0.14), 0.35);
+    const tabGeo = trackGeo(createChamferedBoxGeo(0.056, 0.86, 0.14, 0.012, 2), 0.35);
     const tabMesh = addMesh(rudderTabPivot, tabGeo, goldAccentMat, false, true);
     tabMesh.position.set(0, 0, 0.07);
   }
@@ -1324,11 +1400,11 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const coreWrap = new THREE.Group();
   nozzleGimbalPivot.add(coreWrap);
 
-  const nozzleOuterGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.38, 0.56, 14, 1, true), 0.55);
+  const nozzleOuterGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.38, 0.56, 28, 2, true), 0.55);
   nozzleOuterGeo.rotateX(Math.PI * 0.5);
-  const nozzleLipGeo = trackGeo(new THREE.TorusGeometry(0.34, 0.032, 6, 14), 0.45);
-  const petalGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.026, 0.32), 0.48);
-  const nozzleCoreGeo = trackGeo(new THREE.CircleGeometry(0.27, 12), 0.18);
+  const nozzleLipGeo = trackGeo(new THREE.TorusGeometry(0.34, 0.032, 12, 32), 0.45);
+  const petalGeo = trackGeo(createChamferedBoxGeo(0.11, 0.026, 0.32, 0.007, 1), 0.48);
+  const nozzleCoreGeo = trackGeo(new THREE.CircleGeometry(0.27, 24), 0.18);
 
   for (const side of [-1, 1] as const) {
     const ox = side * 0.52;
@@ -1337,8 +1413,8 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     const lip = addMesh(shroudWrap, nozzleLipGeo, darkTrimMat, false, true);
     lip.position.set(ox, 0, 0.52);
 
-    for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2;
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
       const petal = addMesh(shroudWrap, petalGeo, darkTrimMat, false, true);
       petal.position.set(ox + Math.cos(ang) * 0.35, Math.sin(ang) * 0.35, 0.36);
       petal.rotation.z = ang + Math.PI * 0.5;

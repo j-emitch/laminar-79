@@ -771,10 +771,10 @@ function buildPropGeometry(
       if (item.submerged && Number.isFinite(item.waterHeight) && item.waterHeight > y + 0.6) {
         const wY = item.waterHeight;
         const tetherH = Math.max(0.5, wY - (y + 1.2));
-        addPart(solidParts, new THREE.CylinderGeometry(0.045, 0.045, tetherH, 6), 0x627180, x, y + 1.2 + tetherH * 0.5, z, 0, 0, 0, 0.42, 0.85, MAT_BRUSHED_METAL);
-        addPart(solidParts, new THREE.CylinderGeometry(0.56, 0.88, 0.78, 10), 0xd96b27, x, wY + 0.10, z, 0, 0, 0, 0.48, 0.18, MAT_PAINTED_METAL);
-        addPart(solidParts, new THREE.CylinderGeometry(0.07, 0.10, 1.55, 6), 0xcad4de, x, wY + 1.05, z, 0, 0, 0, 0.34, 0.86, MAT_BRUSHED_METAL);
-        addPart(solidParts, new THREE.CylinderGeometry(0.36, 0.36, 0.22, 6), 0x8ea0b2, x, wY + 1.62, z, 0, 0, 0, 0.32, 0.88, MAT_BRUSHED_METAL);
+        addPart(solidParts, new THREE.CylinderGeometry(0.045, 0.045, tetherH, 6), 0x627180, x, y + 1.2 + tetherH * 0.5, z, 0, 0, 0, 0.52, 0.85, MAT_BRUSHED_METAL);
+        addPart(solidParts, new THREE.CylinderGeometry(0.56, 0.88, 0.78, 10), 0xd96b27, x, wY + 0.10, z, 0, 0, 0, 0.58, 0.96, MAT_PAINTED_METAL);
+        addPart(solidParts, new THREE.CylinderGeometry(0.07, 0.10, 1.55, 6), 0xcad4de, x, wY + 1.05, z, 0, 0, 0, 0.62, 0.94, MAT_BRUSHED_METAL);
+        addPart(solidParts, new THREE.CylinderGeometry(0.36, 0.36, 0.22, 6), 0x8ea0b2, x, wY + 1.62, z, 0, 0, 0, 0.68, 0.98, MAT_BRUSHED_METAL);
         pushEmissive(new THREE.TorusGeometry(1.28, 0.075, 6, 18), item.colorHex, x, wY + 0.10, z, Math.PI * 0.5, 0, 0);
         pushEmissive(new THREE.SphereGeometry(0.18, 8, 6), item.colorHex, x, wY + 1.92, z);
         kinetics.push({ item, role: 'ring', localOffsetY: wY - y + 0.22, scale: 1.42, colorHex: item.colorHex });
@@ -822,11 +822,22 @@ function buildPropGeometry(
     }
 
     case 'solar_relay': {
+      const mastH = Math.max(0.6, anchorRelY - 0.42);
+      const panelY = y + anchorRelY - 0.35;
+      const tiltX = 0.48;
+      const yawY = 0.3;
+      const rearLocalZ = -0.575;
+      const rearZAfterTilt = rearLocalZ * Math.cos(tiltX);
+      const rearYAfterTilt = -rearLocalZ * Math.sin(tiltX);
+      const strobeX = x + rearZAfterTilt * Math.sin(yawY);
+      const strobeY = panelY + rearYAfterTilt + 0.2;
+      const strobeZ = z + rearZAfterTilt * Math.cos(yawY);
       addPart(solidParts, new THREE.CylinderGeometry(0.65, 0.95, baseDrop + 0.45, 6), 0x6f6254, x, y - baseDrop * 0.5 + 0.22, z, 0, 0, 0, 0.66, 1.0, MAT_STONE);
-      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.22, anchorRelY + 0.2, 6), 0xbab1a4, x, y + (anchorRelY + 0.2) * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
-      addPart(solidParts, new THREE.BoxGeometry(1.9, 0.1, 1.15), 0x1d3b5a, x, y + anchorRelY - 0.35, z, 0.48, 0.3, 0, 0.85, 1.0, MAT_SOLAR_GLASS);
-      pushEmissive(new THREE.BoxGeometry(1.72, 0.04, 0.08), item.colorHex, x, y + anchorRelY - 0.12, z, 0.48, 0.3, 0);
-      pushEmissive(new THREE.SphereGeometry(0.17, 8, 6), item.colorHex, x, y + anchorRelY + 0.35, z);
+      addPart(solidParts, new THREE.CylinderGeometry(0.14, 0.22, mastH, 6), 0xbab1a4, x, y + mastH * 0.5, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.CylinderGeometry(0.24, 0.18, 0.1, 6), 0x8f877b, x, y + mastH - 0.05, z, 0, 0, 0, 0.72, 0.96, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(1.9, 0.1, 1.15), 0x1d3b5a, x, panelY, z, tiltX, yawY, 0, 0.85, 1.0, MAT_SOLAR_GLASS);
+      pushEmissive(new THREE.BoxGeometry(1.72, 0.04, 0.08), item.colorHex, x, y + anchorRelY - 0.12, z, tiltX, yawY, 0);
+      pushEmissive(new THREE.SphereGeometry(0.17, 8, 6), item.colorHex, strobeX, strobeY, strobeZ);
       break;
     }
 
@@ -1056,8 +1067,25 @@ function buildThinIceGeometry(
 ): void {
   const radius = Math.max(4.0, patchItem.interactRadius * 0.95);
   const topY = patchItem.pos.y + 0.14;
+  const phase = deterministicPhase(patchItem.id);
+  const harmonicRadiusMod = (theta: number): number =>
+    1.0 +
+    0.085 * Math.sin(3 * theta + phase * 6.283) +
+    0.055 * Math.cos(5 * theta - phase * 9.42) +
+    0.03 * Math.sin(7 * theta + phase * 4.1);
+
   const raw = new THREE.CircleGeometry(radius, 28);
   raw.rotateX(-Math.PI * 0.5);
+  const rawPos = raw.getAttribute('position');
+  for (let i = 0; i < rawPos.count; i++) {
+    const vx = rawPos.getX(i);
+    const vz = rawPos.getZ(i);
+    if (Math.hypot(vx, vz) <= 1e-4) continue;
+    const scale = harmonicRadiusMod(Math.atan2(vz, vx)) * 0.90;
+    rawPos.setX(i, vx * scale);
+    rawPos.setZ(i, vz * scale);
+  }
+  rawPos.needsUpdate = true;
   raw.translate(patchItem.pos.x, topY, patchItem.pos.z);
 
   const stateCode = fractureStateToCode(patchItem.fractureState);
@@ -1082,8 +1110,13 @@ function buildThinIceGeometry(
     const len = Math.hypot(vx, vz) || 1;
     // Map skirt UVs to rNorm=0.82 so discAlpha stays 1.0 and rim survives cavity rupture.
     skUv.setXY(i, 0.5 + (vx / len) * 0.41, 0.5 + (vz / len) * 0.41);
+    const scale = harmonicRadiusMod(Math.atan2(vz, vx));
+    skPos.setX(i, vx * scale);
+    skPos.setZ(i, vz * scale);
   }
+  skPos.needsUpdate = true;
   skUv.needsUpdate = true;
+  skirtRaw.computeVertexNormals();
   skirtRaw.translate(patchItem.pos.x, topY - skirtHeight * 0.5, patchItem.pos.z);
   const paintedSkirt = paintGeometry(
     skirtRaw,

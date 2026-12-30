@@ -317,12 +317,15 @@ const MACH_CONE_VERT = /* glsl */ `
   void main() {
     vUv = uv;
     vec3 pos = position;
-    float flutter = sin(uv.x * 24.0 + uFlowPhase * 16.0 + uv.y * 9.0) * 0.025 * uIntensity;
-    pos.x += normalize(vec2(pos.x, pos.y + 0.0001)).x * flutter;
-    pos.y += normalize(vec2(pos.x, pos.y + 0.0001)).y * flutter;
+    float rLen = max(length(pos.xy), 1e-4);
+    vec2 radDir = pos.xy / rLen;
+    float flutter = sin(uv.x * 25.1327412 + uFlowPhase * 16.0 + uv.y * 9.0) * 0.022 * uIntensity;
+    pos.xy += radDir * flutter;
     vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
     vViewPos = -mvPos.xyz;
-    vNormalView = normalize(normalMatrix * normal);
+    vec3 nRaw = normalMatrix * normal;
+    float nLen = length(nRaw);
+    vNormalView = nLen > 1e-4 ? nRaw / nLen : vec3(0.0, 0.0, 1.0);
     gl_Position = projectionMatrix * mvPos;
   }
 `;
@@ -340,26 +343,117 @@ const MACH_CONE_FRAG = /* glsl */ `
   void main() {
     if (uIntensity < 0.01) discard;
 
-    // Smooth axial bell centered across mid-aft collar so forward canopy view stays 100% clear
-    float axial = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
-    float ringEdge = smoothstep(0.0, 0.22, vUv.y) * (1.0 - smoothstep(0.68, 1.0, vUv.y));
-    float diamondWave = 0.72 + 0.28 * sin(vUv.y * (18.0 + uMach * 14.0) - uFlowPhase * 14.0 + sin(vUv.x * 12.566) * 0.9);
-    float streak = 0.80 + 0.20 * sin(vUv.x * 36.0 + uFlowPhase * 8.0);
+    // Crisp forward condensation lip tapering smoothly aft across canopy pillars & wing roots
+    float lipSharp = smoothstep(0.0, 0.09, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.32, 1.0, vUv.y);
+    float axial = lipSharp * tailFade;
+    float lipCore = smoothstep(0.04, 0.14, vUv.y) * (1.0 - smoothstep(0.18, 0.50, vUv.y));
 
-    // Grazing Fresnel rim keeps straight-through line of sight transparent
-    vec3 nView = normalize(vNormalView);
-    vec3 vDir = normalize(vViewPos);
+    // Seamless azimuthal supersonic vapor wisps & Mach diamond ripples
+    float ang = vUv.x * 6.2831853;
+    float streakA = 0.72 + 0.28 * sin(ang * 10.0 + uFlowPhase * 4.0 + vUv.y * 9.0);
+    float streakB = 0.78 + 0.22 * cos(ang * 17.0 - uFlowPhase * 5.5 + vUv.y * 15.0);
+    float diamondWave = 0.74 + 0.26 * sin(vUv.y * (20.0 + uMach * 14.0) - uFlowPhase * 15.0 + sin(ang * 3.0) * 0.9);
+    float wisps = streakA * streakB * diamondWave;
+
+    // Grazing Fresnel rim frames the pillars & wing roots while central 24° windscreen stays clear
+    vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
+    vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
-    float rim = pow(1.0 - ndotv, 1.35) * 0.85 + 0.15;
+    float rim = pow(max(1.0 - ndotv, 1e-4), 1.15) * 0.80 + 0.20;
 
-    float alpha = axial * ringEdge * diamondWave * streak * rim * uIntensity * 0.34;
-    if (alpha < 0.006) discard;
+    // Strict central 24° full-cone clear sightline guard (sin 12° ≈ 0.2079 < 0.22)
+    float offAxis = length(vViewPos.xy) / max(length(vViewPos), 1e-4);
+    float centerClear = smoothstep(0.22, 0.36, offAxis);
 
-    vec3 baseCol = mix(vec3(0.82, 0.94, 1.0), uSunTint, 0.32);
-    vec3 shockCol = mix(baseCol, uShockTint, 0.55);
-    gl_FragColor = vec4(shockCol, clamp(alpha, 0.0, 0.38));
+    float alpha = axial * wisps * rim * centerClear * uIntensity * (0.28 + 0.14 * lipCore);
+    if (alpha < 0.005) discard;
+
+    // Crisp sunlit white-cyan condensation halo without additive whiteout glare
+    vec3 baseCol = mix(vec3(0.84, 0.95, 1.0), uSunTint, 0.28);
+    vec3 shockCol = mix(baseCol, uShockTint, 0.42);
+    vec3 finalCol = min(shockCol * (0.95 + 0.22 * lipCore), vec3(1.05, 1.08, 1.10));
+    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.42));
   }
 `;
+
+/**
+ * Single merged double-collar Prandtl-Glauert transonic condensation cone (`BufferGeometry`,
+ * 1 draw call total). Spans `z ∈ [-2.6, +1.8]` over the wing strakes & outer canopy bow with
+ * inner forward lip radius `>= 2.20m` flaring smoothly to `4.85m` aft so the central 24° forward
+ * windscreen sightline stays completely unobstructed from the pilot's eye `(0, 0.06, 0.08)`.
+ */
+function createMachConeCollarGeometry(): THREE.BufferGeometry {
+  const collars: ReadonlyArray<{
+    zFront: number;
+    zAft: number;
+    rFront: number;
+    rAft: number;
+    shoulder: number;
+    uOffset: number;
+    radSegs: number;
+    axialSegs: number;
+  }> = [
+    { zFront: -2.6, zAft: 1.8, rFront: 2.28, rAft: 4.85, shoulder: 0.06, uOffset: 0.0, radSegs: 48, axialSegs: 10 },
+    { zFront: -2.35, zAft: 1.05, rFront: 2.2, rAft: 4.18, shoulder: 0.04, uOffset: 0.5, radSegs: 40, axialSegs: 8 },
+  ];
+
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (const c of collars) {
+    totalVerts += (c.radSegs + 1) * (c.axialSegs + 1);
+    totalIndices += c.radSegs * c.axialSegs * 6;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices = new Uint16Array(totalIndices);
+
+  let vOffset = 0;
+  let iPtr = 0;
+  for (const c of collars) {
+    const stride = c.radSegs + 1;
+    for (let j = 0; j <= c.axialSegs; j++) {
+      const v = j / c.axialSegs;
+      const z = c.zFront + (c.zAft - c.zFront) * v;
+      const r = c.rFront + (c.rAft - c.rFront) * Math.pow(v, 0.94) + Math.sin(v * Math.PI) * c.shoulder;
+      for (let i = 0; i <= c.radSegs; i++) {
+        const u = i / c.radSegs;
+        const theta = u * Math.PI * 2;
+        const vi = vOffset + j * stride + i;
+        positions[vi * 3] = Math.cos(theta) * r;
+        positions[vi * 3 + 1] = Math.sin(theta) * r;
+        positions[vi * 3 + 2] = z;
+        uvs[vi * 2] = u + c.uOffset;
+        uvs[vi * 2 + 1] = v;
+      }
+    }
+    for (let j = 0; j < c.axialSegs; j++) {
+      for (let i = 0; i < c.radSegs; i++) {
+        const a = vOffset + j * stride + i;
+        const b = a + 1;
+        const d = a + stride;
+        const e = d + 1;
+        indices[iPtr++] = a;
+        indices[iPtr++] = b;
+        indices[iPtr++] = d;
+        indices[iPtr++] = b;
+        indices[iPtr++] = e;
+        indices[iPtr++] = d;
+      }
+    }
+    vOffset += (c.radSegs + 1) * (c.axialSegs + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
 
 /**
  * Builds a wing-root-relative swept upper-surface suction vapor sheet aligned strictly to
@@ -512,7 +606,7 @@ export class AeroVisualsSystem {
   private streakIntensitySmooth = 0;
   private warpIntensitySmooth = 0;
 
-  private readonly machConeGeo: THREE.CylinderGeometry;
+  private readonly machConeGeo: THREE.BufferGeometry;
   private readonly machConeMat: THREE.ShaderMaterial;
   private readonly machConeMesh: THREE.Mesh;
   private readonly machConeUniforms: {
@@ -713,17 +807,16 @@ export class AeroVisualsSystem {
     this.kineticStreaksGroup.visible = false;
     this.kineticStreaksGroup.add(this.streakLines);
 
-    // Sleek Prandtl-Glauert transonic Mach shock-cone vapor collar around wings/hull (aft of canopy eye)
+    // Forward-swept Prandtl-Glauert transonic Mach vapor double-collar framing canopy pillars & wing roots (1 draw call)
     this.machConeGroup.name = 'PrandtlGlauertMachCone';
     this.machConeUniforms = {
       uFlowPhase: { value: 0 },
       uIntensity: { value: 0 },
-      uMach: { value: 0.62 },
+      uMach: { value: 0.68 },
       uShockTint: { value: new THREE.Color(0x9eeaff) },
       uSunTint: { value: new THREE.Color(0xfff4e0) },
     };
-    this.machConeGeo = new THREE.CylinderGeometry(2.6, 4.65, 2.35, 36, 1, true);
-    this.machConeGeo.rotateX(-Math.PI * 0.5);
+    this.machConeGeo = createMachConeCollarGeometry();
     this.machConeMat = new THREE.ShaderMaterial({
       vertexShader: MACH_CONE_VERT,
       fragmentShader: MACH_CONE_FRAG,
@@ -734,7 +827,7 @@ export class AeroVisualsSystem {
       blending: THREE.AdditiveBlending,
     });
     this.machConeMesh = new THREE.Mesh(this.machConeGeo, this.machConeMat);
-    this.machConeMesh.position.set(0, -0.18, 1.15);
+    this.machConeMesh.position.set(0, -0.18, 0);
     this.machConeMesh.frustumCulled = false;
     this.machConeMesh.renderOrder = 4;
     this.machConeMesh.visible = false;
@@ -973,16 +1066,22 @@ export class AeroVisualsSystem {
       this.rightUniforms.uSunTint.value.copy(sunColor);
     }
 
-    // 1A. Prandtl-Glauert Transonic Mach Shock-Cone Shimmer (past Mach 0.62, peaks transonically, zero view obstruction!)
+    // 1A. Prandtl-Glauert Transonic Mach Vapor Collar (frames pillars & wing roots at M 0.94..1.14, peaks at M 0.99..1.04)
     const rawMach = player.aero.machNumber ?? player.aero.airspeed / 340.3;
     const mach = Number.isFinite(rawMach) ? Math.max(0, rawMach) : 0;
     const rawShock = player.aero.shockCompression ?? 0;
     const shockComp = Number.isFinite(rawShock) ? clamp(rawShock, 0, 1) : 0;
-    const transonicRise = smoothstep(0.62, 0.94, mach);
-    const supersonicTaper = 1.0 - 0.52 * smoothstep(1.06, 1.55, mach);
+    const preTransonic = 0.22 * smoothstep(0.68, 0.92, mach);
+    const transonicSurge = 0.78 * smoothstep(0.89, 0.99, mach);
+    const transonicRise = Math.min(1, preTransonic + transonicSurge);
+    const supersonicTaper = 1.0 - 0.74 * smoothstep(1.04, 1.24, mach);
     const targetMachCone =
-      mach > 0.62
-        ? clamp(transonicRise * supersonicTaper * (0.72 + shockComp * 0.35 + (cond * 0.25)), 0, 1)
+      mach > 0.68
+        ? clamp(
+            transonicRise * supersonicTaper * (0.68 + shockComp * 0.11 + cond * 0.05),
+            0,
+            0.84
+          )
         : 0;
     this.machIntensitySmooth += (targetMachCone - this.machIntensitySmooth) * Math.min(1, safeDt * 6.5);
     const showMach = this.machIntensitySmooth > 0.015;
@@ -990,7 +1089,7 @@ export class AeroVisualsSystem {
     if (showMach) {
       this.machConeUniforms.uFlowPhase.value = this.flowPhase;
       this.machConeUniforms.uIntensity.value = this.machIntensitySmooth;
-      this.machConeUniforms.uMach.value = clamp(mach, 0.62, 2.2);
+      this.machConeUniforms.uMach.value = clamp(mach, 0.68, 2.2);
       this.machConeUniforms.uSunTint.value.copy(sunColor);
       if (this.currentTier === 'chronos_dart') {
         this.machConeUniforms.uShockTint.value.setRGB(
@@ -1001,9 +1100,9 @@ export class AeroVisualsSystem {
       } else {
         this.machConeUniforms.uShockTint.value.setRGB(0.68, 0.92, 1.0);
       }
-      // Subtle aft expansion cone angle sweep matching Mach angle sin(mu) ~ 1/M
-      const coneScaleXY = clamp(1.08 - smoothstep(0.85, 1.45, mach) * 0.16, 0.88, 1.12);
-      const coneScaleZ = clamp(0.95 + smoothstep(0.75, 1.35, mach) * 0.32, 0.95, 1.32);
+      // Subtle Mach angle sweep sin(mu) ~ 1/M while preserving >= 2.15m inner forward lip radius
+      const coneScaleXY = clamp(1.04 - smoothstep(0.92, 1.35, mach) * 0.06, 0.98, 1.06);
+      const coneScaleZ = clamp(0.98 + smoothstep(0.85, 1.35, mach) * 0.08, 0.98, 1.06);
       this.machConeMesh.scale.set(coneScaleXY, coneScaleXY, coneScaleZ);
     }
     this.machConeGroup.visible = showMach || this.activeRcsPuffCount > 0;

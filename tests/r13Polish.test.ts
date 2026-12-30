@@ -150,9 +150,9 @@ describe('Round 13 polish & regressions', () => {
     expect(sulfurExpr).toContain('sulfurDetail');
     expect(sulfurExpr).not.toContain('triFineCrag');
 
-    // Stratum-0 & Stratum-1 clouds both use topDownView = smoothstep(0.06, 0.42, V.y)
+    // Stratum-0 & Stratum-1 clouds both use topDownView = smoothstep(0.02, 0.28, V.y) (sharpened from 0.06..0.42 in R14)
     const topDownMatches =
-      envSource.match(/float\s+topDownView\s*=\s*smoothstep\(0\.06,\s*0\.42,\s*V\.y\);/g) ?? [];
+      envSource.match(/float\s+topDownView\s*=\s*smoothstep\(0\.02,\s*0\.28,\s*V\.y\);/g) ?? [];
     expect(topDownMatches.length).toBe(2);
     expect(envSource).not.toContain('smoothstep(0.45, 0.90, V.y)');
 

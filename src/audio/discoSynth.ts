@@ -1759,7 +1759,7 @@ export class DiscoSynthAudio {
         this.safeSetTarget(this.volcanicGain.gain, volVol, now, 0.12);
         this.safeSetTarget(this.volcanicSubFilter.frequency, 52 + safeVolcanic * 38 + Math.sin(safeTime * 1.9) * 6, now, 0.1);
         this.safeSetTarget(this.volcanicMidFilter.frequency, 150 + safeVolcanic * 95 + Math.cos(safeTime * 2.6) * 18, now, 0.1);
-        if (!exteriorMode && safeVolcanic > 0.18 && now - this.lastCinderCrackleTime >= 0.22) {
+        if (safeVolcanic > 0.18 && now - this.lastCinderCrackleTime >= 0.22) {
           if (Math.random() < clamp(safeVolcanic * 0.22, 0.04, 0.24)) {
             this.lastCinderCrackleTime = now;
             this.triggerVolcanicCinderCrackle(now, safeVolcanic);

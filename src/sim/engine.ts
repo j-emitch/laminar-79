@@ -251,6 +251,7 @@ import type {
 
 export const FIXED_DT = 1 / 120;
 export const GRAVITY = 9.80665;
+const UNIT_Y: Vec3 = { x: 0, y: 1, z: 0 };
 
 export interface CraftSpawnConfig {
   id: string;
@@ -1906,6 +1907,10 @@ export class FluidSimEngine {
     return this.parkourCourse;
   }
 
+  public getParkourPhysicsPieces(): readonly ResolvedParkourPiece[] {
+    return this.parkourPhysicsPieces;
+  }
+
   public getActiveVinePendulum(): { pieceId: string; theta: number; dirX: number; dirZ: number } | null {
     if (this.vehicleMode !== 'on_foot') return null;
     const po = this._parkourOut;
@@ -3114,7 +3119,9 @@ export class FluidSimEngine {
       cCtx.discoveredSet = secretFilter;
       cCtx.includeOuterFrontier = includeOuterFrontier;
       checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
-      this._wrongModeHint = this._lastClaimResult.wrongModeHint;
+      if (!this.recordDiscoveryFromClaim(ws.pos, 'hoverboard')) {
+        this._wrongModeHint = this._lastClaimResult.wrongModeHint;
+      }
     }
   }
 
@@ -3591,7 +3598,7 @@ export class FluidSimEngine {
       player.omega.x = 0;
       player.omega.y = 0;
       player.omega.z = 0;
-      const q = qFromAxisAngle({ x: 0, y: 1, z: 0 }, srcYaw);
+      const q = qFromAxisAngle(UNIT_Y, srcYaw);
       player.quat.x = q.x;
       player.quat.y = q.y;
       player.quat.z = q.z;

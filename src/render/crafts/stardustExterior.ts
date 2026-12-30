@@ -324,8 +324,8 @@ function createDeltaBladeGeometry(side: -1 | 1): THREE.BufferGeometry {
     bevelEnabled: true,
     bevelThickness: 0.045,
     bevelSize: 0.045,
-    bevelSegments: 2,
-    curveSegments: 1,
+    bevelSegments: 3,
+    curveSegments: 2,
   });
   geo.rotateX(HALF_PI);
   geo.translate(0, 0.06, 0);
@@ -337,40 +337,50 @@ function createDeltaBladeGeometry(side: -1 | 1): THREE.BufferGeometry {
   return bakeAO(geo, 0.42, 0.18);
 }
 
-/** Build a faceted dorsal prismatic gull-wing canopy glass pane. */
+/** Build a smooth curved dorsal prismatic gull-wing canopy glass dome. */
 function createPrismaticHatchGlassGeometry(side: -1 | 1): THREE.BufferGeometry {
   const pts: number[] = [];
-  const x0 = side * 0.03;
-  const y0 = 0.0;
-  const xMid = side * 0.62;
-  const yMid = -0.22;
-  const xEdge = side * 1.1;
-  const yEdge = -0.84;
+  const uSteps = 8;
+  const vSteps = 12;
 
-  const zF = -1.04;
-  const zFN = -0.68;
-  const zAN = 0.68;
-  const zA = 1.04;
-
-  const addQuad = (
-    ax: number, ay: number, az: number,
-    bx: number, by: number, bz: number,
-    cx: number, cy: number, cz: number,
-    dx: number, dy: number, dz: number
-  ): void => {
-    if (side > 0) {
-      pts.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-      pts.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
-    } else {
-      pts.push(ax, ay, az, cx, cy, cz, bx, by, bz);
-      pts.push(ax, ay, az, dx, dy, dz, cx, cy, cz);
-    }
+  const evalPt = (u: number, v: number): [number, number, number] => {
+    // u: 0 (hinge) -> 1 (outer edge), v: 0 (forward) -> 1 (aft)
+    const archX = u <= 0.5
+      ? lerp(side * 0.03, side * 0.62, u * 2)
+      : lerp(side * 0.62, side * 1.1, (u - 0.5) * 2);
+    // Smooth quadratic Bezier crown bowing gently outward above the mid-chine chord
+    const b0 = (1 - u) * (1 - u);
+    const b1 = 2 * (1 - u) * u;
+    const b2 = u * u;
+    const archY = b0 * 0.0 + b1 * -0.10 + b2 * -0.84;
+    const zMin = lerp(-1.04, -0.936, u * u);
+    const zMax = lerp(1.04, 0.936, u * u);
+    const z = lerp(zMin, zMax, v);
+    const endTaper = Math.sin(v * Math.PI);
+    const x = archX * (0.86 + 0.14 * endTaper);
+    const y = archY * (0.90 + 0.10 * endTaper);
+    return [x, y, z];
   };
 
-  addQuad(x0, y0, zFN, x0, y0, zAN, xMid, yMid, zAN * 1.04, xMid, yMid, zFN * 1.04);
-  addQuad(xMid, yMid, zFN * 1.04, xMid, yMid, zAN * 1.04, xEdge, yEdge, zA * 0.9, xEdge, yEdge, zF * 0.9);
-  addQuad(x0, y0, zF, x0, y0, zFN, xMid, yMid, zFN * 1.04, xEdge * 0.8, yEdge * 0.72, zF * 0.92);
-  addQuad(x0, y0, zAN, x0, y0, zA, xEdge * 0.8, yEdge * 0.72, zA * 0.92, xMid, yMid, zAN * 1.04);
+  for (let iu = 0; iu < uSteps; iu++) {
+    const u0 = iu / uSteps;
+    const u1 = (iu + 1) / uSteps;
+    for (let iv = 0; iv < vSteps; iv++) {
+      const v0 = iv / vSteps;
+      const v1 = (iv + 1) / vSteps;
+      const a = evalPt(u0, v0);
+      const b = evalPt(u0, v1);
+      const c = evalPt(u1, v1);
+      const d = evalPt(u1, v0);
+      if (side > 0) {
+        pts.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+        pts.push(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+      } else {
+        pts.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
+        pts.push(a[0], a[1], a[2], d[0], d[1], d[2], c[0], c[1], c[2]);
+      }
+    }
+  }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
@@ -614,10 +624,10 @@ export function createStardustExterior(
   ownedMats.add(stbdNavMat);
 
   // Owned unit primitives with crevice AO pre-baked (baseWeight: 0 for orientation-agnostic struts/bars)
-  const unitCylGeo = registerGeo(ownedGeos, bakeAO(new THREE.CylinderGeometry(1, 1, 1, 8, 1), 0.3, 0));
+  const unitCylGeo = registerGeo(ownedGeos, bakeAO(new THREE.CylinderGeometry(1, 1, 1, 16, 1), 0.3, 0));
   const unitBoxGeo = registerGeo(ownedGeos, bakeAO(new THREE.BoxGeometry(1, 1, 1), 0.28, 0));
-  const nodeGeo = registerGeo(ownedGeos, bakeAO(new THREE.OctahedronGeometry(0.14, 0), 0.22, 0));
-  const navPipGeo = registerGeo(ownedGeos, new THREE.OctahedronGeometry(0.085, 0));
+  const nodeGeo = registerGeo(ownedGeos, bakeAO(new THREE.SphereGeometry(0.14, 12, 8), 0.22, 0));
+  const navPipGeo = registerGeo(ownedGeos, new THREE.SphereGeometry(0.085, 8, 6));
 
   const upAxis = new THREE.Vector3(0, 1, 0);
   const scratchDir = new THREE.Vector3();
@@ -625,32 +635,55 @@ export function createStardustExterior(
   // ---------------------------------------------------------------------------
   // 2. Sculpted Obsidian-Lacquer Core Hull + Cockpit Well + Swept Delta Fins
   // ---------------------------------------------------------------------------
-  const bellyGeo = registerGeo(ownedGeos, new THREE.CylinderGeometry(1.52, 1.12, 0.62, 8, 1));
+  const bellyProfile = [
+    new THREE.Vector2(0.001, -0.31),
+    new THREE.Vector2(0.98, -0.31),
+    new THREE.Vector2(1.12, -0.27),
+    new THREE.Vector2(1.36, -0.02),
+    new THREE.Vector2(1.50, 0.24),
+    new THREE.Vector2(1.52, 0.28),
+    new THREE.Vector2(1.42, 0.31),
+    new THREE.Vector2(0.001, 0.31),
+  ];
+  const bellyGeo = registerGeo(ownedGeos, new THREE.LatheGeometry(bellyProfile, 32));
   bellyGeo.scale(1.06, 1.0, 1.98);
-  bellyGeo.rotateY(Math.PI / 8);
   bakeAO(bellyGeo, 0.48, 0.32);
   const bellyMesh = new THREE.Mesh(bellyGeo, obsidianLacquerMat);
   bellyMesh.position.set(0, 1.59, 0.05);
   bellyMesh.castShadow = true;
   bellyMesh.receiveShadow = true;
 
-  const keelGeo = registerGeo(ownedGeos, new THREE.CylinderGeometry(1.06, 0.72, 0.22, 8, 1));
+  const keelProfile = [
+    new THREE.Vector2(0.001, -0.11),
+    new THREE.Vector2(0.64, -0.11),
+    new THREE.Vector2(0.76, -0.07),
+    new THREE.Vector2(1.01, 0.06),
+    new THREE.Vector2(1.06, 0.095),
+    new THREE.Vector2(0.98, 0.11),
+    new THREE.Vector2(0.001, 0.11),
+  ];
+  const keelGeo = registerGeo(ownedGeos, new THREE.LatheGeometry(keelProfile, 32));
   keelGeo.scale(1.12, 1.0, 1.48);
-  keelGeo.rotateY(Math.PI / 8);
   bakeAO(keelGeo, 0.5, 0.34);
   const keelMesh = new THREE.Mesh(keelGeo, liquidGoldMat);
   keelMesh.position.set(0, 1.24, -0.05);
   keelMesh.castShadow = true;
   keelMesh.receiveShadow = true;
 
-  // Chiseled diamond-prism forward nose prow (-Z)
+  // Chiseled beveled prism forward nose prow (-Z) with chamfered bulkhead corners
   const noseShape = new THREE.Shape();
-  noseShape.moveTo(-1.35, 0.0);
-  noseShape.lineTo(-0.82, 0.56);
-  noseShape.lineTo(0.82, 0.56);
-  noseShape.lineTo(1.35, 0.0);
-  noseShape.lineTo(0.95, -0.44);
-  noseShape.lineTo(-0.95, -0.44);
+  noseShape.moveTo(-1.31, -0.06);
+  noseShape.lineTo(-1.31, 0.06);
+  noseShape.lineTo(-0.88, 0.52);
+  noseShape.lineTo(-0.76, 0.56);
+  noseShape.lineTo(0.76, 0.56);
+  noseShape.lineTo(0.88, 0.52);
+  noseShape.lineTo(1.31, 0.06);
+  noseShape.lineTo(1.31, -0.06);
+  noseShape.lineTo(0.99, -0.40);
+  noseShape.lineTo(0.87, -0.44);
+  noseShape.lineTo(-0.87, -0.44);
+  noseShape.lineTo(-0.99, -0.40);
   noseShape.closePath();
 
   const noseGeo = registerGeo(
@@ -660,7 +693,8 @@ export function createStardustExterior(
       bevelEnabled: true,
       bevelThickness: 0.14,
       bevelSize: 0.08,
-      bevelSegments: 2,
+      bevelSegments: 4,
+      curveSegments: 2,
     })
   );
   noseGeo.translate(0, 0, -0.86);
@@ -722,14 +756,20 @@ export function createStardustExterior(
     hullStaticGroup.add(sponson, sillTrim, cheek);
   }
 
-  // Aft dorsal engine deck & faceted housing
+  // Aft dorsal engine deck & beveled chamfered housing
   const aftDeckShape = new THREE.Shape();
-  aftDeckShape.moveTo(-1.42, 0.0);
-  aftDeckShape.lineTo(-0.92, 0.88);
-  aftDeckShape.lineTo(0.92, 0.88);
-  aftDeckShape.lineTo(1.42, 0.0);
-  aftDeckShape.lineTo(1.18, -0.44);
-  aftDeckShape.lineTo(-1.18, -0.44);
+  aftDeckShape.moveTo(-1.38, -0.06);
+  aftDeckShape.lineTo(-1.38, 0.06);
+  aftDeckShape.lineTo(-0.98, 0.82);
+  aftDeckShape.lineTo(-0.86, 0.88);
+  aftDeckShape.lineTo(0.86, 0.88);
+  aftDeckShape.lineTo(0.98, 0.82);
+  aftDeckShape.lineTo(1.38, 0.06);
+  aftDeckShape.lineTo(1.38, -0.06);
+  aftDeckShape.lineTo(1.22, -0.38);
+  aftDeckShape.lineTo(1.10, -0.44);
+  aftDeckShape.lineTo(-1.10, -0.44);
+  aftDeckShape.lineTo(-1.22, -0.38);
   aftDeckShape.closePath();
 
   const aftDeckGeo = registerGeo(
@@ -739,7 +779,8 @@ export function createStardustExterior(
       bevelEnabled: true,
       bevelThickness: 0.12,
       bevelSize: 0.08,
-      bevelSegments: 2,
+      bevelSegments: 4,
+      curveSegments: 2,
     })
   );
   aftDeckGeo.translate(0, 0, -1.16);
@@ -795,9 +836,8 @@ export function createStardustExterior(
   aftArch.castShadow = true;
   aftArch.receiveShadow = true;
 
-  const spineFinGeo = registerGeo(ownedGeos, new THREE.ConeGeometry(0.22, 1.38, 4));
+  const spineFinGeo = registerGeo(ownedGeos, new THREE.ConeGeometry(0.22, 1.38, 16, 2));
   spineFinGeo.rotateX(HALF_PI);
-  spineFinGeo.rotateZ(Math.PI / 4);
   spineFinGeo.scale(0.55, 1.15, 1.0);
   bakeAO(spineFinGeo, 0.36, 0.16);
   const spineFin = new THREE.Mesh(spineFinGeo, liquidGoldMat);
@@ -805,22 +845,31 @@ export function createStardustExterior(
   spineFin.castShadow = true;
   spineFin.receiveShadow = true;
 
-  // Fixed smoked prismatic forward windscreen
+  // Fixed smoked prismatic forward windscreen (smooth curved arch)
+  const wsPts: number[] = [];
+  const wsSegs = 12;
+  for (let i = 0; i < wsSegs; i++) {
+    const t0 = i / wsSegs;
+    const t1 = (i + 1) / wsSegs;
+    const bx0 = lerp(-1.18, 1.18, t0);
+    const bx1 = lerp(-1.18, 1.18, t1);
+    const tx0 = lerp(-0.12, 0.12, t0);
+    const tx1 = lerp(-0.12, 0.12, t1);
+    const arch0 = Math.sin(t0 * Math.PI) * 0.08;
+    const arch1 = Math.sin(t1 * Math.PI) * 0.08;
+    const zB0 = -1.56 - arch0;
+    const zB1 = -1.56 - arch1;
+    wsPts.push(
+      tx0, HINGE_Y - 0.02, -1.5,
+      tx1, HINGE_Y - 0.02, -1.5,
+      bx1, 2.12, zB1,
+      tx0, HINGE_Y - 0.02, -1.5,
+      bx1, 2.12, zB1,
+      bx0, 2.12, zB0
+    );
+  }
   const windshieldGeo = registerGeo(ownedGeos, new THREE.BufferGeometry());
-  windshieldGeo.setAttribute(
-    'position',
-    new THREE.BufferAttribute(
-      new Float32Array([
-        -0.12, HINGE_Y - 0.02, -1.5,
-        0.12, HINGE_Y - 0.02, -1.5,
-        1.18, 2.12, -1.56,
-        -0.12, HINGE_Y - 0.02, -1.5,
-        1.18, 2.12, -1.56,
-        -1.18, 2.12, -1.56,
-      ]),
-      3
-    )
-  );
+  windshieldGeo.setAttribute('position', new THREE.Float32BufferAttribute(wsPts, 3));
   windshieldGeo.computeVertexNormals();
   const windshieldMesh = new THREE.Mesh(windshieldGeo, prismaticGlassMat);
   windshieldMesh.name = 'stardust_canopy_glass';
@@ -973,7 +1022,7 @@ export function createStardustExterior(
   // Ventral MHD shroud + 3 liquid-gold keel mount brackets
   const ventralShroudGeo = registerGeo(
     ownedGeos,
-    new THREE.TorusGeometry(1.52, 0.105, 8, 32)
+    new THREE.TorusGeometry(1.52, 0.105, 12, 40)
   );
   ventralShroudGeo.rotateX(HALF_PI);
   bakeAO(ventralShroudGeo, 0.45, 0.25);
@@ -994,16 +1043,27 @@ export function createStardustExterior(
     hullStaticGroup.add(bracket);
   }
 
-  // Twin recessed aft MHD exhaust nozzles + tail marker pip
+  // Twin recessed aft MHD thruster exhaust bells (smooth 32-seg revolved shells) + tail marker pip
+  const nozzleBellProfile = [
+    new THREE.Vector2(0.37, -0.24),
+    new THREE.Vector2(0.46, -0.24),
+    new THREE.Vector2(0.49, -0.10),
+    new THREE.Vector2(0.54, 0.08),
+    new THREE.Vector2(0.56, 0.21),
+    new THREE.Vector2(0.53, 0.24),
+    new THREE.Vector2(0.48, 0.23),
+    new THREE.Vector2(0.42, 0.02),
+    new THREE.Vector2(0.37, -0.24),
+  ];
   const nozzleOuterGeo = registerGeo(
     ownedGeos,
-    new THREE.CylinderGeometry(0.46, 0.56, 0.48, 8, 1)
+    new THREE.LatheGeometry(nozzleBellProfile, 32)
   );
   nozzleOuterGeo.rotateX(HALF_PI);
   bakeAO(nozzleOuterGeo, 0.45, 0.15);
   const nozzleInnerGeo = registerGeo(
     ownedGeos,
-    new THREE.CylinderGeometry(0.32, 0.36, 0.14, 8, 1)
+    new THREE.CylinderGeometry(0.32, 0.36, 0.14, 24, 1)
   );
   nozzleInnerGeo.rotateX(HALF_PI);
 
@@ -1116,7 +1176,7 @@ export function createStardustExterior(
       frameGroup.add(rib);
     }
 
-    const knuckleGeo = registerGeo(ownedGeos, new THREE.CylinderGeometry(0.068, 0.068, 0.24, 8));
+    const knuckleGeo = registerGeo(ownedGeos, new THREE.CylinderGeometry(0.068, 0.068, 0.24, 20));
     knuckleGeo.rotateX(HALF_PI);
     bakeAO(knuckleGeo, 0.35, 0);
     for (const zOff of [-0.52, 0.52]) {
@@ -1152,7 +1212,7 @@ export function createStardustExterior(
   outerGyroPivot.name = 'stardust_outer_gyro_ring';
   outerGyroTiltGroup.add(outerGyroPivot);
 
-  const outerShroudGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(3.08, 0.1, 8, 36));
+  const outerShroudGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(3.08, 0.1, 10, 44));
   outerShroudGeo.rotateX(HALF_PI);
   bakeAO(outerShroudGeo, 0.35, 0.1);
   const outerShroud = new THREE.Mesh(outerShroudGeo, liquidGoldMat);
@@ -1172,7 +1232,7 @@ export function createStardustExterior(
     outerGyroPivot.add(fin);
   }
 
-  const outerPlasmaGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(3.08, 0.056, 6, 36));
+  const outerPlasmaGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(3.08, 0.056, 8, 36));
   outerPlasmaGeo.rotateX(HALF_PI);
   const outerPlasma = new THREE.Mesh(outerPlasmaGeo, goldGlowMat);
   outerGyroPivot.add(outerPlasma);
@@ -1196,7 +1256,7 @@ export function createStardustExterior(
   ventralGyroPivot.position.set(0, 1.18, -0.35);
   hullGroup.add(ventralGyroPivot);
 
-  const ventralPlasmaGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(1.48, 0.055, 6, 32));
+  const ventralPlasmaGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(1.48, 0.055, 8, 32));
   ventralPlasmaGeo.rotateX(HALF_PI);
   const ventralPlasma = new THREE.Mesh(ventralPlasmaGeo, cyanGlowMat);
   ventralGyroPivot.add(ventralPlasma);
@@ -1245,11 +1305,18 @@ export function createStardustExterior(
 
   const gearLegs: GearLegRig[] = [];
   if (!isRival) {
-    const footPadGeo = registerGeo(ownedGeos, new THREE.CylinderGeometry(0.32, 0.42, 0.14, 6, 1));
-    footPadGeo.translate(0, -FOOTPAD_BOTTOM_OFFSET_M * 0.5, 0); // bottom sits at local y = -0.14
+    const footPadProfile = [
+      new THREE.Vector2(0.001, -FOOTPAD_BOTTOM_OFFSET_M),
+      new THREE.Vector2(0.40, -FOOTPAD_BOTTOM_OFFSET_M),
+      new THREE.Vector2(0.42, -FOOTPAD_BOTTOM_OFFSET_M + 0.025),
+      new THREE.Vector2(0.35, -0.025),
+      new THREE.Vector2(0.30, 0.0),
+      new THREE.Vector2(0.001, 0.0),
+    ];
+    const footPadGeo = registerGeo(ownedGeos, new THREE.LatheGeometry(footPadProfile, 24));
     bakeAO(footPadGeo, 0.46, 0.42);
 
-    const magCoilGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(0.28, 0.032, 6, 16));
+    const magCoilGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(0.28, 0.032, 6, 20));
     magCoilGeo.rotateX(HALF_PI);
 
     for (let i = 0; i < legDefs.length; i++) {

@@ -3463,10 +3463,17 @@ export class FlightHud {
       CLIMATE_HUD_TAG[climateId] ??
       BIOME_HUD_SHORT[biomeId] ??
       biomeId.replace('_', ' ').toUpperCase();
+    const rawReentry = player.aero.reentryHeatFactor ?? flight?.reentryHeat;
+    const reentryHeat =
+      typeof rawReentry === 'number' && Number.isFinite(rawReentry) ? clamp(rawReentry, 0, 1) : 0;
     const rawTempC =
       signals.tempC ?? player.aero.tempC ?? simWithWorld.climate?.config?.seaLevelTempC ?? 8;
     const tempVal = Math.round(Number.isFinite(rawTempC) ? rawTempC : 8);
-    const oatStr = isOrbitalSpeed ? 'VAC' : `${tempVal >= 0 ? '+' : ''}${tempVal}°C`;
+    const oatStr = isOrbitalSpeed
+      ? 'VAC'
+      : reentryHeat > 0.15
+        ? `SKIN ${Math.round(tempVal + reentryHeat * 1420)}°C`
+        : `${tempVal >= 0 ? '+' : ''}${tempVal}°C`;
 
     // Zero-GC single-pass calibration & rival counts (shared by Top-Left Meta and DirectiveDirector!)
     const calRings = sim.encounter.calibrationRings;
@@ -3559,9 +3566,6 @@ export class FlightHud {
     const rawKarman = player.aero.karmanFraction;
     const karmanFrac =
       typeof rawKarman === 'number' && Number.isFinite(rawKarman) ? Math.max(0, rawKarman) : 0;
-    const rawReentry = player.aero.reentryHeatFactor ?? flight?.reentryHeat;
-    const reentryHeat =
-      typeof rawReentry === 'number' && Number.isFinite(rawReentry) ? clamp(rawReentry, 0, 1) : 0;
     const rawMaxQ = player.aero.maxQFactor ?? flight?.maxQFactor;
     const maxQVal =
       typeof rawMaxQ === 'number' && Number.isFinite(rawMaxQ) ? clamp(rawMaxQ, 0, 1) : 0;

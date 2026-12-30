@@ -212,17 +212,39 @@ export class RegionTerrain extends TerrainField {
         break;
       }
       case 'aurelia_mesa': {
-        // Broad glacial cordillera massifs flanking an open central alpine approach valley.
+        // Full-horizon jagged Dolomite alpine cordillera flanking an open central approach valley.
         const valley = smoothstep(340, 1650, Math.abs(x - 80 * Math.sin(z / 1500)));
         const outerPeaks = outerReach * valley * (0.16 + 0.12 * (0.5 + 0.5 * macroA));
-        const crestEnv = 1 - smoothstep(3400, 4400, -z);
-        const ridgePeak = Math.cos(x * 0.0024 + 0.65);
-        const subPeak = 0.5 + 0.5 * Math.cos(x * 0.0044 - 0.9);
+        // C-infinity Gaussian glacial pass framing Castor Pass Arch (-2450, -3100) < 35m while peaks rise east & west.
+        const pdx = x + 2450;
+        const pdz = z + 3100;
+        const castorPassMask = 1 - Math.exp(-(pdx * pdx + pdz * pdz) / (860 * 860));
+        const farFlank = smoothstep(2100, 4800, Math.abs(x));
+        const northEnv = smoothstep(lerp(2320, 950, farFlank), lerp(3320, 4850, farFlank), -z);
+        // Smooth high-frequency curvature along Euclidean radius (no L-inf diagonal crease) for outerTerrain sag < 1m.
+        const ridgeDetailEnv = 1 - smoothstep(2900, 4150, Math.hypot(x, z + 250));
+        const crestEnv = lerp(1.0, 0.62, smoothstep(3650, 5200, -z));
+        const warpX = x + 120 * macroA + 95 * macroB + 95 * Math.sin(z * 0.00118 + 0.7);
+        const warpZ = z + 95 * macroB - 70 * macroA;
+        const triRidge = (v: number, eps: number): number => {
+          const s = Math.sin(v);
+          return 1 - Math.sqrt(s * s + eps);
+        };
+        const r1 = triRidge(warpX * 0.00202 + 1.00, 0.24);
+        const r2 = triRidge(warpX * 0.00300 - warpZ * 0.00078 - 0.35, 0.32);
+        const r3 = triRidge(warpX * 0.00382 + warpZ * 0.00095 + 1.15, 0.40);
+        const crossRidge = triRidge(warpZ * 0.00158 - x * 0.00055 + 0.45, 0.30);
+        const jaggedRaw = 0.56 * r1 + 0.25 * r2 + 0.07 * r3 + 0.12 * crossRidge;
+        const jagged = lerp(0.32, jaggedRaw, ridgeDetailEnv);
+        const sbx = x - 580;
+        const sbz = z + 2850;
+        const windBellSaddle = 1 - 0.075 * Math.exp(-(sbx * sbx + sbz * sbz) / (320 * 320));
         const northWall =
-          smoothstep(2380, 3300, -z) *
-          (1 - smoothstep(1150, 2400, Math.abs(x))) *
-          (0.48 + (0.34 * ridgePeak * ridgePeak + 0.10 * subPeak) * crestEnv + 0.14 * (0.5 + 0.5 * macroA));
-        rel = 0.08 + outerPeaks + northWall + 0.115 * macroA + 0.065 * macroB + 0.04 * swell;
+          northEnv *
+          windBellSaddle *
+          (0.580 + 0.80 * jagged * crestEnv + 0.10 * (0.5 + 0.5 * macroA) + 0.05 * (0.5 + 0.5 * swell));
+        const macroSum = (0.115 * macroA + 0.065 * macroB + 0.04 * swell) * lerp(0.12, 1.0, castorPassMask);
+        rel = 0.08 + (outerPeaks + northWall) * castorPassMask + macroSum;
         break;
       }
       case 'calypso_canyon': {

@@ -1182,49 +1182,7 @@ class LaminarApp {
       return hit.obb.cy + hit.obb.hy;
     }
 
-    // Fallback query over active parkour course pieces when public helper is unavailable.
-    const pieces = this.sim.getParkourCourse()?.pieces;
-    if (!pieces || pieces.length === 0) return null;
-    let bestTop: number | null = null;
-    let bestDelta = maxAboveM;
-    for (let i = 0; i < pieces.length; i++) {
-      const p = pieces[i];
-      if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent' || p.kind === 'springboard') {
-        continue;
-      }
-      if (p.extraObbs.length > 0) {
-        for (let j = 0; j < p.extraObbs.length; j++) {
-          const obb = p.extraObbs[j];
-          const relX = x - obb.cx;
-          const relZ = z - obb.cz;
-          const lx = relX * obb.rx + relZ * obb.rz;
-          const lz = relX * obb.fx + relZ * obb.fz;
-          if (Math.abs(lx) <= obb.hx + 0.34 && Math.abs(lz) <= obb.hz + 0.34) {
-            const topY = obb.cy + obb.hy;
-            const dy = Math.abs(yHint - topY);
-            if (dy <= bestDelta) {
-              bestDelta = dy;
-              bestTop = topY;
-            }
-          }
-        }
-      } else {
-        const obb = p.obb;
-        const relX = x - obb.cx;
-        const relZ = z - obb.cz;
-        const lx = relX * obb.rx + relZ * obb.rz;
-        const lz = relX * obb.fx + relZ * obb.fz;
-        if (Math.abs(lx) <= obb.hx + 0.34 && Math.abs(lz) <= obb.hz + 0.34) {
-          const topY = obb.cy + obb.hy;
-          const dy = Math.abs(yHint - topY);
-          if (dy <= bestDelta) {
-            bestDelta = dy;
-            bestTop = topY;
-          }
-        }
-      }
-    }
-    return bestTop;
+    return null;
   }
 
   private sampleCraftParkingSurface(
@@ -1441,7 +1399,10 @@ class LaminarApp {
         return;
       }
     }
-    const pieces = this.sim.getParkourCourse()?.pieces;
+    const pieces =
+      typeof this.sim.getParkourPhysicsPieces === 'function'
+        ? this.sim.getParkourPhysicsPieces()
+        : this.sim.getParkourCourse()?.pieces;
     if (!pieces || pieces.length === 0) return;
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
@@ -4323,9 +4284,10 @@ class LaminarApp {
       this.parkedCraftPosScratch.x = stageX;
       this.parkedCraftPosScratch.y = stageY;
       this.parkedCraftPosScratch.z = stageZ;
-      this.orchestrator.state.parkedCraftPos.x = stageX;
-      this.orchestrator.state.parkedCraftPos.y = stageY;
-      this.orchestrator.state.parkedCraftPos.z = stageZ;
+      this.reclampParkedCraftLateral(this.parkedCraftPosScratch, ofs.pos.y, 2.5, craftYaw);
+      this.orchestrator.state.parkedCraftPos.x = this.parkedCraftPosScratch.x;
+      this.orchestrator.state.parkedCraftPos.y = this.parkedCraftPosScratch.y;
+      this.orchestrator.state.parkedCraftPos.z = this.parkedCraftPosScratch.z;
       this.orchestrator.state.parkedCraftYaw = craftYaw;
       this.orchestrator.state.parkedOnWater = stageOnWater;
       this.sim.parkPlayerCraftAt(this.parkedCraftPosScratch, craftYaw, stageOnWater);

@@ -356,22 +356,56 @@ function buildRampDeckGeometry(length: number, width: number, thickness: number)
   return geo;
 }
 
+/** Build a chamfered box with exact outer dimensions `(w, h, d)` centered at origin. */
+function createChamferedBoxGeo(
+  w: number,
+  h: number,
+  d: number,
+  bevel: number,
+  bevelSegments = 2
+): THREE.BufferGeometry {
+  const b = Math.min(bevel, w * 0.42, h * 0.42, d * 0.42);
+  const hw = Math.max(0.001, w * 0.5 - b);
+  const hh = Math.max(0.001, h * 0.5 - b);
+  const id = Math.max(0.002, d - 2 * b);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -hh);
+  shape.lineTo(hw, -hh);
+  shape.lineTo(hw, hh);
+  shape.lineTo(-hw, hh);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: id,
+    bevelEnabled: true,
+    bevelSize: b,
+    bevelThickness: b,
+    bevelSegments,
+    steps: 1,
+  });
+  geo.translate(0, 0, -id * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /** Build sleek tapered radial Coanda louver shutter vane centered around its hinge line. */
 function buildCoandaVaneGeometry(): THREE.BufferGeometry {
   const shape = new THREE.Shape();
   shape.moveTo(-0.34, 0.0);
   shape.lineTo(0.34, 0.0);
-  shape.lineTo(0.28, 0.022);
-  shape.lineTo(-0.24, 0.032);
-  shape.lineTo(-0.38, 0.012);
+  shape.lineTo(0.28, 0.021);
+  shape.lineTo(0.06, 0.030);
+  shape.lineTo(-0.22, 0.032);
+  shape.lineTo(-0.36, 0.018);
+  shape.lineTo(-0.38, 0.009);
   shape.closePath();
 
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: 0.62,
     bevelEnabled: true,
-    bevelThickness: 0.008,
-    bevelSize: 0.008,
-    bevelSegments: 1,
+    bevelThickness: 0.009,
+    bevelSize: 0.009,
+    bevelSegments: 3,
+    curveSegments: 6,
   });
   geo.translate(0, -0.016, -0.31);
   geo.rotateY(Math.PI * 0.5);
@@ -683,28 +717,40 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
     staticHullGroup.add(rib);
   }
 
-  // 12 radial lilac upper-deck panel rib strakes + 12 gold louver hinge pins flanking the louver ring.
+  // 12 radial lilac upper-deck vent plate rims + 12 gold louver hinge pins flanking the louver ring.
+  const strakeGeoShared = bakeVertexCreviceAO(createChamferedBoxGeo(0.085, 0.04, 1.18, 0.011, 2), 0.48);
+  const ventRimGeoShared = bakeVertexCreviceAO(createChamferedBoxGeo(0.70, 0.022, 0.075, 0.007, 2), 0.48);
+  const pinGeoShared = bakeVertexCreviceAO(new THREE.CylinderGeometry(0.024, 0.024, 0.72, 12), 0.40);
+  pinGeoShared.rotateZ(Math.PI * 0.5);
   for (let i = 0; i < LOUVER_COUNT; i++) {
     const ribAngle = ((i + 0.5) / LOUVER_COUNT) * Math.PI * 2;
-    const strakeGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(0.085, 0.04, 1.18), 0.48);
-    const strake = new THREE.Mesh(strakeGeo, lilacTrimMat);
+    const strake = new THREE.Mesh(strakeGeoShared, lilacTrimMat);
     strake.position.set(Math.sin(ribAngle) * 3.52, 1.72, Math.cos(ribAngle) * 3.52);
     strake.rotation.set(0.32, ribAngle, 0);
     strake.receiveShadow = true;
     staticHullGroup.add(strake);
 
     const pinAngle = (i / LOUVER_COUNT) * Math.PI * 2;
-    const pinGeo = bakeVertexCreviceAO(new THREE.CylinderGeometry(0.024, 0.024, 0.72, 6), 0.40);
-    pinGeo.rotateZ(Math.PI * 0.5);
-    const pin = new THREE.Mesh(pinGeo, goldTrimMat);
-    pin.position.set(Math.sin(pinAngle) * LOUVER_RING_RADIUS, LOUVER_RING_Y + 0.015, Math.cos(pinAngle) * LOUVER_RING_RADIUS);
+    const sa = Math.sin(pinAngle);
+    const ca = Math.cos(pinAngle);
+    const pin = new THREE.Mesh(pinGeoShared, goldTrimMat);
+    pin.position.set(sa * LOUVER_RING_RADIUS, LOUVER_RING_Y + 0.015, ca * LOUVER_RING_RADIUS);
     pin.rotation.y = pinAngle;
     pin.receiveShadow = true;
     staticHullGroup.add(pin);
-  }
 
+    // Chamfered inner/outer vent plate collar strips framing each louver bay.
+    for (const rOff of [-0.36, 0.36]) {
+      const r = LOUVER_RING_RADIUS + rOff;
+      const rim = new THREE.Mesh(ventRimGeoShared, lilacTrimMat);
+      rim.position.set(sa * r, LOUVER_RING_Y - rOff * 0.31, ca * r);
+      rim.rotation.set(0.32, pinAngle, 0);
+      rim.receiveShadow = true;
+      staticHullGroup.add(rim);
+    }
+  }
   // Forward (-Z) sensor nose blister & delicate pitot probe for 1P walk-around orientation clarity.
-  const noseBlisterGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(0.64, 0.14, 0.48), 0.46);
+  const noseBlisterGeo = bakeVertexCreviceAO(createChamferedBoxGeo(0.64, 0.14, 0.48, 0.024, 2), 0.46);
   const noseBlister = new THREE.Mesh(noseBlisterGeo, lilacTrimMat);
   noseBlister.position.set(0, 1.46, -4.18);
   noseBlister.rotation.x = -0.32;
@@ -777,6 +823,9 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
     preserveVertexColors: true,
     disposableGeometries: mergedGeos,
   });
+  strakeGeoShared.dispose();
+  ventRimGeoShared.dispose();
+  pinGeoShared.dispose();
 
   // --- 2. Faceted Smoked-Plum Dorsal Dome Glass (1 drawable, non-shadow-casting) ---
   const domeGeo = new THREE.SphereGeometry(1.36, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.52);

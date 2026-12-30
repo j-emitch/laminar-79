@@ -399,6 +399,146 @@ function taperExtrudeThickness(
   return geo;
 }
 
+type Vec3Tuple = readonly [number, number, number];
+
+function subdivideClosedRingChaikin(
+  ring: ReadonlyArray<Vec3Tuple>,
+  passes: number,
+  sharpMask?: ReadonlySet<number>
+): Vec3Tuple[] {
+  let cur: Vec3Tuple[] = ring.map((p) => [p[0], p[1], p[2]]);
+  for (let pass = 0; pass < passes; pass++) {
+    const n = cur.length;
+    const next: Vec3Tuple[] = [];
+    for (let i = 0; i < n; i++) {
+      const a = cur[i];
+      const b = cur[(i + 1) % n];
+      const wA = pass === 0 && sharpMask?.has(i) ? 0.14 : 0.25;
+      const wB = pass === 0 && sharpMask?.has((i + 1) % n) ? 0.14 : 0.25;
+      next.push([
+        lerp(a[0], b[0], wA),
+        lerp(a[1], b[1], wA),
+        lerp(a[2], b[2], wA),
+      ]);
+      next.push([
+        lerp(b[0], a[0], wB),
+        lerp(b[1], a[1], wB),
+        lerp(b[2], a[2], wB),
+      ]);
+    }
+    cur = next;
+  }
+  return cur;
+}
+
+function subdivideSectionsSmooth(
+  sections: ReadonlyArray<ReadonlyArray<Vec3Tuple>>,
+  ringPasses: number,
+  axialSubdiv: number,
+  sharpMask?: ReadonlySet<number>
+): Vec3Tuple[][] {
+  const smoothedRings = sections.map((r) => subdivideClosedRingChaikin(r, ringPasses, sharpMask));
+  if (axialSubdiv <= 1 || smoothedRings.length < 2) return smoothedRings;
+  const out: Vec3Tuple[][] = [];
+  for (let s = 0; s < smoothedRings.length - 1; s++) {
+    const r0 = smoothedRings[s];
+    const r1 = smoothedRings[s + 1];
+    const steps = axialSubdiv;
+    for (let k = 0; k < steps; k++) {
+      const t = k / steps;
+      const ring: Vec3Tuple[] = [];
+      for (let i = 0; i < r0.length; i++) {
+        ring.push([
+          lerp(r0[i][0], r1[i][0], t),
+          lerp(r0[i][1], r1[i][1], t),
+          lerp(r0[i][2], r1[i][2], t),
+        ]);
+      }
+      out.push(ring);
+    }
+  }
+  out.push(smoothedRings[smoothedRings.length - 1]);
+  return out;
+}
+
+function smoothCanopySections(
+  sections: ReadonlyArray<ReadonlyArray<Vec3Tuple>>,
+  archPasses: number,
+  axialSubdiv: number
+): Vec3Tuple[][] {
+  // Original ring order: [0:crown, 1:stbdMid, 2:stbdSill, 3:portSill, 4:portMid]
+  // Smooth the open arch [portSill, portMid, crown, stbdMid, stbdSill] keeping sills pinned.
+  const smoothArchRing = (r: ReadonlyArray<Vec3Tuple>): Vec3Tuple[] => {
+    let arch: Vec3Tuple[] = [r[3], r[4], r[0], r[1], r[2]];
+    for (let p = 0; p < archPasses; p++) {
+      const next: Vec3Tuple[] = [arch[0]];
+      for (let i = 0; i < arch.length - 1; i++) {
+        const a = arch[i];
+        const b = arch[i + 1];
+        if (i > 0) {
+          next.push([lerp(a[0], b[0], 0.25), lerp(a[1], b[1], 0.25), lerp(a[2], b[2], 0.25)]);
+        }
+        if (i < arch.length - 2) {
+          next.push([lerp(a[0], b[0], 0.75), lerp(a[1], b[1], 0.75), lerp(a[2], b[2], 0.75)]);
+        }
+      }
+      next.push(arch[arch.length - 1]);
+      arch = next;
+    }
+    // Matches original CW order (viewed from +Z toward -Z): portSill -> portMid -> crown -> stbdMid -> stbdSill.
+    return arch;
+  };
+
+  const rings = sections.map(smoothArchRing);
+  if (axialSubdiv <= 1 || rings.length < 2) return rings;
+  const out: Vec3Tuple[][] = [];
+  for (let s = 0; s < rings.length - 1; s++) {
+    const r0 = rings[s];
+    const r1 = rings[s + 1];
+    for (let k = 0; k < axialSubdiv; k++) {
+      const t = k / axialSubdiv;
+      out.push(
+        r0.map((p, i) => [lerp(p[0], r1[i][0], t), lerp(p[1], r1[i][1], t), lerp(p[2], r1[i][2], t)])
+      );
+    }
+  }
+  out.push(rings[rings.length - 1]);
+  return out;
+}
+
+/**
+ * Build a chamfered box with exact outer dimensions `(w, h, d)` centered at origin.
+ */
+function createChamferedBoxGeo(
+  w: number,
+  h: number,
+  d: number,
+  bevel: number,
+  bevelSegments = 2
+): THREE.BufferGeometry {
+  const b = Math.min(bevel, w * 0.42, h * 0.42, d * 0.42);
+  const hw = Math.max(0.001, w * 0.5 - b);
+  const hh = Math.max(0.001, h * 0.5 - b);
+  const id = Math.max(0.002, d - 2 * b);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -hh);
+  shape.lineTo(hw, -hh);
+  shape.lineTo(hw, hh);
+  shape.lineTo(-hw, hh);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: id,
+    bevelEnabled: true,
+    bevelSize: b,
+    bevelThickness: b,
+    bevelSegments,
+    steps: 1,
+  });
+  geo.translate(0, 0, -id * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
  * Build the upgraded Tier 4 **CHRONOS-X** (`chronos_dart`) forward-swept
  * waverider hero exterior with shared dynamic weathering, baked vertex crevice
@@ -649,7 +789,7 @@ export function createChronosExterior(
   ];
   addHullMesh(
     hullLiftGroup,
-    prepAO(buildLoftedQuadStrip(noseSections, true, true, true)),
+    prepAO(buildLoftedQuadStrip(subdivideSectionsSmooth(noseSections, 2, 2, new Set([0, 2, 6])), true, true, true)),
     carbonSlateMat,
     true,
     true
@@ -658,7 +798,7 @@ export function createChronosExterior(
   // Dorsal titanium spine & supersonic pitot compression needle.
   const noseSpine = addHullMesh(
     hullLiftGroup,
-    prepAO(new THREE.BoxGeometry(0.14, 0.045, 1.85)),
+    prepAO(createChamferedBoxGeo(0.14, 0.045, 1.85, 0.012, 2)),
     brushedTitaniumMat,
     true,
     true
@@ -666,7 +806,7 @@ export function createChronosExterior(
   noseSpine.position.set(0, 0.99, -4.45);
   noseSpine.rotation.x = 0.14;
 
-  const pitotGeo = new THREE.ConeGeometry(0.032, 0.50, 6);
+  const pitotGeo = new THREE.ConeGeometry(0.032, 0.50, 16, 2);
   pitotGeo.rotateX(-Math.PI * 0.5);
   const pitot = addHullMesh(hullLiftGroup, prepAO(pitotGeo), brushedTitaniumMat, true, true);
   pitot.position.set(0, 0.72, -6.08);
@@ -727,7 +867,7 @@ export function createChronosExterior(
   ];
   addHullMesh(
     hullLiftGroup,
-    prepAO(buildLoftedQuadStrip(aftSections, true, true, true)),
+    prepAO(buildLoftedQuadStrip(subdivideSectionsSmooth(aftSections, 2, 2, new Set([2, 6])), true, true, true)),
     carbonSlateMat,
     true,
     true
@@ -736,7 +876,7 @@ export function createChronosExterior(
   // Dorsal spine fairing + emerald accent line.
   const dorsalSpine = addHullMesh(
     hullLiftGroup,
-    prepAO(new THREE.BoxGeometry(0.28, 0.14, 3.85)),
+    prepAO(createChamferedBoxGeo(0.28, 0.14, 3.85, 0.035, 3)),
     carbonSlateMat,
     true,
     true
@@ -767,7 +907,7 @@ export function createChronosExterior(
   // Belly bridge floor under cockpit + beveled recessed chin wedge (world y >= 0.72m -> exposes nose strut).
   const bellyBridge = addHullMesh(
     hullLiftGroup,
-    prepAO(new THREE.BoxGeometry(1.42, 0.18, 2.04)),
+    prepAO(createChamferedBoxGeo(1.42, 0.18, 2.04, 0.04, 2)),
     carbonSlateMat,
     true,
     true
@@ -783,7 +923,7 @@ export function createChronosExterior(
   const chinGeo = new THREE.ExtrudeGeometry(chinShape, {
     depth: 0.05,
     bevelEnabled: true,
-    bevelSegments: 2,
+    bevelSegments: 4,
     steps: 1,
     bevelSize: 0.022,
     bevelThickness: 0.016,
@@ -802,52 +942,27 @@ export function createChronosExterior(
   chinWedge.rotation.x = 0.04;
 
   // Cockpit cheek sills, beveled chines, supersonic diverterless intakes, thermal bays & fixed rails.
+  const sillGeoShared = trackSharedGeo(prepAO(createChamferedBoxGeo(0.42, 0.72, 2.06, 0.04, 2)));
+  const chineGeoShared = trackSharedGeo(prepAO(createChamferedBoxGeo(0.32, 0.22, 2.85, 0.045, 2)));
+  const nacelleGeoShared = trackSharedGeo(prepAO(createChamferedBoxGeo(0.68, 0.54, 4.95, 0.075, 3)));
+  const intakeLipGeoShared = trackSharedGeo(prepAO(createChamferedBoxGeo(0.64, 0.44, 0.82, 0.055, 3)));
+  const intakeMouthGeoShared = trackSharedGeo(prepAO(createChamferedBoxGeo(0.50, 0.30, 0.14, 0.024, 2)));
   for (const side of [-1, 1] as const) {
-    const sill = addHullMesh(
-      hullLiftGroup,
-      prepAO(new THREE.BoxGeometry(0.42, 0.72, 2.06)),
-      carbonSlateMat,
-      true,
-      true
-    );
+    const sill = addHullMesh(hullLiftGroup, sillGeoShared, carbonSlateMat, true, true);
     sill.position.set(side * 0.75, 0.87, -1.30);
 
-    const chine = addHullMesh(
-      hullLiftGroup,
-      prepAO(new THREE.BoxGeometry(0.32, 0.22, 2.85)),
-      carbonSlateMat,
-      true,
-      true
-    );
+    const chine = addHullMesh(hullLiftGroup, chineGeoShared, carbonSlateMat, true, true);
     chine.position.set(side * 0.94, 0.96, -1.25);
     chine.rotation.z = side * -0.32;
 
-    const nacelle = addHullMesh(
-      hullLiftGroup,
-      prepAO(new THREE.BoxGeometry(0.68, 0.54, 4.95)),
-      carbonSlateMat,
-      true,
-      true
-    );
+    const nacelle = addHullMesh(hullLiftGroup, nacelleGeoShared, carbonSlateMat, true, true);
     nacelle.position.set(side * 0.92, 0.78, 1.42);
 
-    const lip = addHullMesh(
-      hullLiftGroup,
-      prepAO(new THREE.BoxGeometry(0.64, 0.44, 0.82)),
-      brushedTitaniumMat,
-      true,
-      true
-    );
+    const lip = addHullMesh(hullLiftGroup, intakeLipGeoShared, brushedTitaniumMat, true, true);
     lip.position.set(side * 0.96, 0.78, -1.32);
     lip.rotation.y = side * 0.08;
 
-    const mouth = addHullMesh(
-      hullLiftGroup,
-      prepAO(new THREE.BoxGeometry(0.50, 0.30, 0.14)),
-      satinCavityMat,
-      false,
-      true
-    );
+    const mouth = addHullMesh(hullLiftGroup, intakeMouthGeoShared, satinCavityMat, false, true);
     mouth.position.set(side * 0.97, 0.78, -1.70);
     mouth.rotation.y = side * 0.08;
 
@@ -914,7 +1029,7 @@ export function createChronosExterior(
 
   const dashCowl = addHullMesh(
     hullLiftGroup,
-    prepAO(new THREE.BoxGeometry(0.88, 0.36, 0.38)),
+    prepAO(createChamferedBoxGeo(0.88, 0.36, 0.38, 0.036, 2)),
     carbonSlateMat,
     true,
     true
@@ -1034,7 +1149,7 @@ export function createChronosExterior(
     let wGeo: THREE.BufferGeometry = new THREE.ExtrudeGeometry(wShape, {
       depth: 0.28,
       bevelEnabled: true,
-      bevelSegments: 1,
+      bevelSegments: 4,
       steps: 1,
       bevelSize: 0.024,
       bevelThickness: 0.024,
@@ -1050,7 +1165,7 @@ export function createChronosExterior(
 
     const rootPlate = addHullMesh(
       hullLiftGroup,
-      prepAO(new THREE.BoxGeometry(0.95, 0.24, 3.85)),
+      prepAO(createChamferedBoxGeo(0.95, 0.24, 3.85, 0.032, 2)),
       brushedTitaniumMat,
       true,
       true
@@ -1073,6 +1188,18 @@ export function createChronosExterior(
     wle.rotation.y = side * -Math.atan2(wleDz, wleDx);
     wle.rotation.z = side * -0.028;
 
+    // Beveled titanium forward-swept strake leading-edge lip fairing.
+    const wleCuff = addHullMesh(
+      hullLiftGroup,
+      prepAO(createChamferedBoxGeo(wleLen * 0.96, 0.065, 0.12, 0.018, 2)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    wleCuff.position.set(side * (1.08 + wleDx * 0.5), 0.915, 0.42 + wleDz * 0.5);
+    wleCuff.rotation.y = side * -Math.atan2(wleDz, wleDx);
+    wleCuff.rotation.z = side * -0.028;
+
     // Drooped titanium wingtip compression fence / winglet.
     const wlShape = new THREE.Shape();
     wlShape.moveTo(-1.08, 0.0);
@@ -1083,7 +1210,7 @@ export function createChronosExterior(
     const wlGeo = new THREE.ExtrudeGeometry(wlShape, {
       depth: 0.06,
       bevelEnabled: true,
-      bevelSegments: 1,
+      bevelSegments: 3,
       bevelSize: 0.012,
       bevelThickness: 0.012,
     });
@@ -1118,7 +1245,7 @@ export function createChronosExterior(
     const finGeo = new THREE.ExtrudeGeometry(finShape, {
       depth: 0.12,
       bevelEnabled: true,
-      bevelSegments: 1,
+      bevelSegments: 3,
       bevelSize: 0.015,
       bevelThickness: 0.015,
     });
@@ -1135,7 +1262,7 @@ export function createChronosExterior(
 
     const fCollar = addHullMesh(
       finPivot,
-      prepAO(new THREE.BoxGeometry(0.24, 0.16, 2.28)),
+      prepAO(createChamferedBoxGeo(0.24, 0.16, 2.28, 0.025, 2)),
       brushedTitaniumMat,
       true,
       true
@@ -1163,10 +1290,10 @@ export function createChronosExterior(
   }
 
   // Static twin nozzle mounting collars, soot liners & emerald diffuser glow rings.
-  const diffuserRingGeo = new THREE.TorusGeometry(0.26, 0.034, 8, 18);
-  const collarGeo = new THREE.CylinderGeometry(0.41, 0.44, 0.30, 10);
+  const diffuserRingGeo = new THREE.TorusGeometry(0.26, 0.034, 12, 36);
+  const collarGeo = new THREE.CylinderGeometry(0.41, 0.44, 0.30, 32, 2);
   collarGeo.rotateX(Math.PI * 0.5);
-  const linerGeo = new THREE.CylinderGeometry(0.32, 0.28, 0.68, 10, 1, true);
+  const linerGeo = new THREE.CylinderGeometry(0.32, 0.28, 0.68, 32, 2, true);
   linerGeo.rotateX(Math.PI * 0.5);
   for (const side of [-1, 1] as const) {
     const collar = addHullMesh(
@@ -1240,7 +1367,7 @@ export function createChronosExterior(
   ];
   const canopyGlass = addHullMesh(
     canopyGroup,
-    buildLoftedQuadStrip(canopySections, true, true, true),
+    buildLoftedQuadStrip(smoothCanopySections(canopySections, 2, 3), true, true, true),
     canopyGlassMat,
     false,
     false
@@ -1419,7 +1546,7 @@ export function createChronosExterior(
   if (!isRival) {
     const noseStrut = addHullMesh(
       noseGearPivot,
-      prepAO(new THREE.CylinderGeometry(0.044, 0.056, 0.78, 8)),
+      prepAO(new THREE.CylinderGeometry(0.044, 0.056, 0.78, 24, 2)),
       brushedTitaniumMat,
       true,
       true
@@ -1429,7 +1556,7 @@ export function createChronosExterior(
     // Merged upper/lower oleo collars and aft torque scissor arms (0 extra DC / casters).
     const noseUpperCollar = addHullMesh(
       noseGearPivot,
-      prepAO(new THREE.CylinderGeometry(0.072, 0.082, 0.22, 8)),
+      prepAO(new THREE.CylinderGeometry(0.072, 0.082, 0.22, 24, 2)),
       brushedTitaniumMat,
       true,
       true
@@ -1438,7 +1565,7 @@ export function createChronosExterior(
     noseUpperCollar.rotation.x = 0.12;
     const noseLowerCollar = addHullMesh(
       noseGearPivot,
-      prepAO(new THREE.CylinderGeometry(0.068, 0.066, 0.09, 8)),
+      prepAO(new THREE.CylinderGeometry(0.068, 0.066, 0.09, 24, 2)),
       brushedTitaniumMat,
       true,
       true
@@ -1447,7 +1574,7 @@ export function createChronosExterior(
     noseLowerCollar.rotation.x = 0.12;
     const noseScissorUpper = addHullMesh(
       noseGearPivot,
-      prepAO(new THREE.BoxGeometry(0.052, 0.16, 0.075)),
+      prepAO(createChamferedBoxGeo(0.052, 0.16, 0.075, 0.01, 2)),
       brushedTitaniumMat,
       true,
       true
@@ -1456,7 +1583,7 @@ export function createChronosExterior(
     noseScissorUpper.rotation.x = -0.38;
     const noseScissorLower = addHullMesh(
       noseGearPivot,
-      prepAO(new THREE.BoxGeometry(0.048, 0.16, 0.070)),
+      prepAO(createChamferedBoxGeo(0.048, 0.16, 0.070, 0.01, 2)),
       brushedTitaniumMat,
       true,
       true
@@ -1466,7 +1593,7 @@ export function createChronosExterior(
 
     const noseBrace = addHullMesh(
       noseGearPivot,
-      prepAO(new THREE.BoxGeometry(0.055, 0.045, 0.50)),
+      prepAO(createChamferedBoxGeo(0.055, 0.045, 0.50, 0.009, 2)),
       brushedTitaniumMat,
       true,
       true
@@ -1475,19 +1602,19 @@ export function createChronosExterior(
     noseBrace.rotation.x = -0.68;
     addHullMesh(
       nosePadPivot,
-      prepAO(new THREE.BoxGeometry(0.24, 0.07, 0.66)),
+      prepAO(createChamferedBoxGeo(0.24, 0.07, 0.66, 0.016, 2)),
       satinCavityMat,
       false,
       true
     );
 
-    const mainStrutGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.055, 0.068, 0.78, 8)));
-    const mainUpperCollarGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.088, 0.10, 0.24, 8)));
-    const mainLowerCollarGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.082, 0.080, 0.10, 8)));
-    const mainScissorUpperGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.058, 0.17, 0.082)));
-    const mainScissorLowerGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.054, 0.17, 0.076)));
-    const mainBraceGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.065, 0.055, 0.54)));
-    const mainPadGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.28, 0.08, 0.96)));
+    const mainStrutGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.055, 0.068, 0.78, 24, 2)));
+    const mainUpperCollarGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.088, 0.10, 0.24, 24, 2)));
+    const mainLowerCollarGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.082, 0.080, 0.10, 24, 2)));
+    const mainScissorUpperGeo = trackSharedGeo(prepAO(createChamferedBoxGeo(0.058, 0.17, 0.082, 0.011, 2)));
+    const mainScissorLowerGeo = trackSharedGeo(prepAO(createChamferedBoxGeo(0.054, 0.17, 0.076, 0.011, 2)));
+    const mainBraceGeo = trackSharedGeo(prepAO(createChamferedBoxGeo(0.065, 0.055, 0.54, 0.011, 2)));
+    const mainPadGeo = trackSharedGeo(prepAO(createChamferedBoxGeo(0.28, 0.08, 0.96, 0.018, 2)));
 
     for (const [side, pivot, padPivot] of [
       [-1, mainGearLeftPivot, mainLeftPadPivot],
@@ -1555,7 +1682,7 @@ export function createChronosExterior(
     let cGeo: THREE.BufferGeometry = new THREE.ExtrudeGeometry(shape, {
       depth: 0.13,
       bevelEnabled: true,
-      bevelSegments: 1,
+      bevelSegments: 3,
       steps: 1,
       bevelSize: 0.016,
       bevelThickness: 0.016,
@@ -1575,7 +1702,7 @@ export function createChronosExterior(
   elevonRightPivot.name = 'chronos_elevon_right';
   hullLiftGroup.add(elevonLeftPivot, elevonRightPivot);
 
-  const elevonGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(2.65, 0.048, 0.28)));
+  const elevonGeo = trackSharedGeo(prepAO(createChamferedBoxGeo(2.65, 0.048, 0.28, 0.012, 2)));
   for (const [side, pivot] of [
     [-1, elevonLeftPivot],
     [1, elevonRightPivot],
@@ -1612,7 +1739,7 @@ export function createChronosExterior(
     let sGeo: THREE.BufferGeometry = new THREE.ExtrudeGeometry(strakeShape, {
       depth: 0.075,
       bevelEnabled: true,
-      bevelSegments: 1,
+      bevelSegments: 3,
       steps: 1,
       bevelSize: 0.014,
       bevelThickness: 0.014,
@@ -1628,7 +1755,7 @@ export function createChronosExterior(
     // Integral root pylon mounting blade cleanly into lower fuselage chine.
     const pylon = addHullMesh(
       pivot,
-      prepAO(new THREE.BoxGeometry(0.16, 0.22, 1.48)),
+      prepAO(createChamferedBoxGeo(0.16, 0.22, 1.48, 0.025, 2)),
       emeraldTrimMat,
       false,
       true
@@ -1646,8 +1773,8 @@ export function createChronosExterior(
   hullLiftGroup.add(thermalLouverLeftPivot, thermalLouverRightPivot);
 
   if (!isRival) {
-    const louverVaneGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.46, 0.032, 0.18)));
-    const louverBarGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.04, 0.04, 1.38)));
+    const louverVaneGeo = trackSharedGeo(prepAO(createChamferedBoxGeo(0.46, 0.032, 0.18, 0.008, 2)));
+    const louverBarGeo = trackSharedGeo(prepAO(createChamferedBoxGeo(0.04, 0.04, 1.38, 0.008, 1)));
     for (const [side, pivot] of [
       [-1, thermalLouverLeftPivot],
       [1, thermalLouverRightPivot],
@@ -1674,8 +1801,8 @@ export function createChronosExterior(
   nozzleRightPivot.name = 'chronos_nozzle_right';
   hullLiftGroup.add(nozzleLeftPivot, nozzleRightPivot);
 
-  const petalGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.16, 0.05, 0.76)));
-  const exhaustConeGeoRaw = new THREE.ConeGeometry(0.13, 0.56, 10);
+  const petalGeo = trackSharedGeo(prepAO(createChamferedBoxGeo(0.16, 0.05, 0.76, 0.012, 2)));
+  const exhaustConeGeoRaw = new THREE.ConeGeometry(0.13, 0.56, 28, 3);
   exhaustConeGeoRaw.rotateX(Math.PI * 0.5);
   const exhaustConeGeo = trackSharedGeo(prepAO(exhaustConeGeoRaw));
 

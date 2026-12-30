@@ -90,6 +90,7 @@ export interface SecretSiteDef extends AtlasEntryBase {
   /** Passive Harmonic Resonance Scanner detection radius (400..1500 m). */
   readonly scannerRadiusM: number;
   readonly claimMode: SecretClaimMode;
+  readonly altClaimModes?: readonly (SecretClaimMode | 'windsurf')[];
   /** Physical claim radius (< 100 m). */
   readonly claimRadiusM: number;
 }
@@ -107,6 +108,7 @@ export interface RedactedSecretAtlasCard {
   readonly clue: string;
   readonly tellKind: WorldTellKind;
   readonly claimMode: SecretClaimMode;
+  readonly altClaimModes?: readonly (SecretClaimMode | 'windsurf')[];
 }
 
 export interface DiscoveredSecretAtlasCard extends Omit<RedactedSecretAtlasCard, 'discovered'> {
@@ -214,6 +216,7 @@ function t3(def: {
   scannerFreqHz: number;
   scannerRadiusM: number;
   claimMode: SecretClaimMode;
+  altClaimModes?: readonly (SecretClaimMode | 'windsurf')[];
   claimRadiusM: number;
 }): SecretSiteDef {
   return Object.freeze({
@@ -232,6 +235,9 @@ function t3(def: {
     scannerFreqHz: def.scannerFreqHz,
     scannerRadiusM: def.scannerRadiusM,
     claimMode: def.claimMode,
+    ...(def.altClaimModes && def.altClaimModes.length > 0
+      ? { altClaimModes: Object.freeze([...def.altClaimModes]) }
+      : {}),
     claimRadiusM: def.claimRadiusM,
   });
 }
@@ -514,6 +520,7 @@ export const SECRET_SITES: readonly SecretSiteDef[] = Object.freeze([
     scannerFreqHz: 417,
     scannerRadiusM: 1400,
     claimMode: 'hoverboard',
+    altClaimModes: ['windsurf'],
     claimRadiusM: 65,
   }),
 
@@ -882,6 +889,7 @@ export function toAntiSpoilerSecretCard(
       clue: entry.clue,
       tellKind: entry.tellKind,
       claimMode: entry.claimMode,
+      ...(entry.altClaimModes ? { altClaimModes: entry.altClaimModes } : {}),
       pos: entry.pos,
     };
   }
@@ -896,6 +904,7 @@ export function toAntiSpoilerSecretCard(
     clue: entry.clue,
     tellKind: entry.tellKind,
     claimMode: entry.claimMode,
+    ...(entry.altClaimModes ? { altClaimModes: entry.altClaimModes } : {}),
   };
 }
 
@@ -1056,7 +1065,9 @@ export function checkSecretDiscoveryClaim(
     const dist = Math.hypot(dx, dy, dz);
     if (dist > site.claimRadiusM) continue;
 
-    if (ctx.activeMode !== site.claimMode) {
+    const modeMatches =
+      ctx.activeMode === site.claimMode || Boolean(site.altClaimModes?.includes(ctx.activeMode));
+    if (!modeMatches) {
       if (dist < nearestDist) {
         nearestDist = dist;
         wrongHint = site.claimMode;

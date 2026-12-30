@@ -1487,7 +1487,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(testedVine).toBe(true);
   });
 
-  it('emits spoiler-free wrongModeHint in windsurf mode near hoverboard and submerged secrets without claiming them', () => {
+  it('claims windsurf-compatible hoverboard shrine while emitting spoiler-free wrongModeHint for submerged secrets', () => {
     const hoverSecret = getSecretsForWorld('twin_mirrors').find(
       (s) => s.id === 'pelagia_western_seamount_shrine'
     )!;
@@ -1495,14 +1495,15 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
       (s) => s.id === 'pelagia_sunken_astrolabe'
     )!;
     expect(hoverSecret.claimMode).toBe('hoverboard');
+    expect(hoverSecret.altClaimModes).toEqual(['windsurf']);
     expect(subSecret.claimMode).toBe('submerged');
 
     const sim = createSimForWorld('twin_mirrors', true);
     sim.deploySpeeder('windsurf', { x: hoverSecret.pos.x, y: hoverSecret.pos.y, z: hoverSecret.pos.z }, 0);
     sim.getWindsurfState().pos = { ...hoverSecret.pos };
     sim.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
-    expect(sim.getWrongModeHint()).toBe('hoverboard');
-    expect(sim.getDiscoveredSecrets().has(hoverSecret.id)).toBe(false);
+    expect(sim.getWrongModeHint()).toBeNull();
+    expect(sim.getDiscoveredSecrets().has(hoverSecret.id)).toBe(true);
 
     sim.deploySpeeder('windsurf', { x: subSecret.pos.x, y: subSecret.pos.y, z: subSecret.pos.z }, 0);
     sim.getWindsurfState().pos = { ...subSecret.pos };
@@ -1516,13 +1517,14 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     sim.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
     expect(sim.getWrongModeHint()).toBeNull();
 
-    // Sortie (expedition=false) suppresses requiresCrownPad wrongModeHint in windsurf mode
+    // Sortie (expedition=false) suppresses requiresCrownPad claiming and hints in windsurf mode
     const sortie = createSimForWorld('twin_mirrors', false);
     expect(hoverSecret.requiresCrownPad).toBe(true);
     sortie.deploySpeeder('windsurf', { x: hoverSecret.pos.x, y: hoverSecret.pos.y, z: hoverSecret.pos.z }, 0);
     sortie.getWindsurfState().pos = { ...hoverSecret.pos };
     sortie.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
     expect(sortie.getWrongModeHint()).toBeNull();
+    expect(sortie.getDiscoveredSecrets().has(hoverSecret.id)).toBe(false);
   });
 
   it('preserves parked craft position when deployOnFoot receives preserveParkedCraftPos: true', () => {

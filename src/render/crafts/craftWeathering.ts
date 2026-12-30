@@ -130,7 +130,10 @@ vec3 cwApplyWeathering(inout vec4 cwDiffuse, inout float cwRoughness, inout floa
     vec3 cwP = vWeatherLocalPos;
     vec3 cwFlowP = vec3(cwP.x * 3.6, cwP.y * 3.6, cwP.z * 0.72);
     float cwForward = smoothstep(0.15, 0.88, -cwN.z);
-    float cwScorchForward = smoothstep(0.68, 0.96, -cwN.z);
+    float cwAeroForward = smoothstep(0.22, 0.88, -cwN.z);
+    float cwNoseGradient = 1.0 - smoothstep(-3.2, 1.2, cwP.z);
+    float cwFlatVerticalDamp = 1.0 - 0.62 * smoothstep(0.88, 0.99, -cwN.z) * smoothstep(-2.4, 0.6, cwP.z);
+    float cwScorchForward = clamp(cwAeroForward * (0.30 + 0.70 * cwNoseGradient) * cwFlatVerticalDamp, 0.0, 1.0);
     float cwBelly = smoothstep(0.10, 0.88, -cwN.y);
     float cwScorchBelly = smoothstep(0.68, 0.96, -cwN.y);
     float cwDorsal = smoothstep(0.08, 0.78, cwN.y);
@@ -191,7 +194,7 @@ vec3 cwApplyWeathering(inout vec4 cwDiffuse, inout float cwRoughness, inout floa
         float cwHeatStreak = 0.55 + 0.45 * smoothstep(0.28, 0.84, cwCharNoise);
         float cwHotCore = cwGlowAmt * cwHeatZone * cwHeatStreak;
         vec3 cwEmberColor = mix(vec3(0.95, 0.26, 0.05), vec3(1.0, 0.68, 0.28), smoothstep(0.32, 0.92, cwHotCore));
-        cwScorchEmissive = min(cwEmberColor * cwHotCore * 0.56, vec3(0.65));
+        cwScorchEmissive = min(cwEmberColor * cwHotCore * 0.48, vec3(0.65));
       }
     }
 

@@ -568,12 +568,18 @@ export function createStardustMount(): StardustMountHandle {
   const liftNodeRingMat = new THREE.MeshStandardMaterial({
     color: 0x00f5ff,
     emissive: 0x00e5ff,
-    emissiveIntensity: 0.62,
+    emissiveIntensity: 0.0,
     roughness: safeRoughness(0.48),
     metalness: 0.22,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
   });
   const liftNodeRing = new THREE.Mesh(liftNodeRingGeo, liftNodeRingMat);
-  liftNodeRing.position.set(liftOffsetX, 0.03, liftOffsetZ);
+  liftNodeRing.name = 'stardust_lift_node_ring';
+  liftNodeRing.position.set(liftOffsetX, 0.016, liftOffsetZ);
+  liftNodeRing.visible = false;
+  liftNodeRing.renderOrder = 3;
   plasmaPadGroup.add(liftNodeRing);
 
   const bellyLight = new THREE.PointLight(0x52e6e0, 0.0, 7.5, 2.0);
@@ -615,6 +621,8 @@ export function createStardustMount(): StardustMountHandle {
     plasmaPadGroup.position.y = padBaseY;
 
     const padActive = currentRamp > 0.005;
+    const pulse = 0.5 + 0.5 * Math.sin(currentSimTime * 2.6);
+    const ringRamp = smoothstep(0.08, 0.42, currentRamp);
     plasmaPadGroup.visible = padActive;
     if (padActive) {
       const padScale = lerp(0.18, 1.0, smoothstep(0.0, 0.65, currentRamp));
@@ -636,7 +644,12 @@ export function createStardustMount(): StardustMountHandle {
         lerp(0.25, 1.0, currentRamp),
         lerp(0.5, 1.0, currentRamp)
       );
+      liftNodeRing.visible = ringRamp > 0.01;
       liftNodeRing.scale.setScalar(lerp(0.4, 1.0, currentRamp));
+      liftNodeRingMat.opacity = ringRamp * 0.72;
+      liftNodeRingMat.emissiveIntensity = safeEmissive(
+        ringRamp * (0.42 + 0.14 * (1 - pulse))
+      );
       bellyLight.intensity = currentRamp * (0.55 + 0.12 * Math.sin(currentSimTime * 4.0));
       bellyLight.position.y = padBaseY + 0.96;
     } else {
@@ -644,6 +657,9 @@ export function createStardustMount(): StardustMountHandle {
       liftUniforms.uDeploy.value = 0;
       padRimMat.opacity = 0;
       padRimMat.emissiveIntensity = 0;
+      liftNodeRing.visible = false;
+      liftNodeRingMat.opacity = 0;
+      liftNodeRingMat.emissiveIntensity = 0;
       bellyLight.intensity = 0;
     }
 
@@ -654,9 +670,6 @@ export function createStardustMount(): StardustMountHandle {
     for (let i = 0; i < waterCushionMeshes.length; i++) {
       waterCushionMeshes[i].visible = currentOnWater;
     }
-
-    const pulse = 0.5 + 0.5 * Math.sin(currentSimTime * 2.6);
-    liftNodeRingMat.emissiveIntensity = safeEmissive(0.50 + 0.14 * (1 - pulse) + 0.10 * currentRamp);
   };
 
   const setParkedPose = (
