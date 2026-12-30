@@ -616,6 +616,7 @@ export interface RealRigChecksSummary {
   vineCircumFingerUpMax?: number;
   vineMinWristSepM?: number;
   vineHandOverlapCount?: number;
+  vineMinHandToOppForeM?: number;
   stationaryCrouchSymmetryPassed?: boolean;
   vineThumbUpValid?: boolean;
   vineMinThumbUpDotL?: number;
@@ -2889,6 +2890,16 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         `realRig vineHandOverlapCount ${rrc.vineHandOverlapCount} > 0`
       );
     }
+    if (rrc.vineMinHandToOppForeM !== undefined) {
+      recordRealRig(
+        'vineMinHandToOppForeM',
+        rrc.vineMinHandToOppForeM >= 0.044,
+        rrc.vineMinHandToOppForeM,
+        0.044,
+        'm',
+        `realRig vineMinHandToOppForeM ${rrc.vineMinHandToOppForeM} < 0.044m`
+      );
+    }
     if (rrc.stationaryCrouchSymmetryPassed !== undefined) {
       recordRealRig(
         'stationaryCrouchSymmetry',
@@ -3273,20 +3284,17 @@ export function serializeLocomotionLabReport(report: LocomotionLabReport): strin
 
 export { RAD_TO_DEG };
 
-// Node-safe CLI entry point (`npm run lab:locomotion` / `npx tsx src/pilot/locomotionLab.ts`)
-const cliProc = (globalThis as { process?: { argv?: string[]; exitCode?: number; env?: Record<string, string | undefined> } }).process;
-if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.argv[1])) {
-  void (async () => {
-    let realRigChecks: RealRigChecksSummary | undefined;
-    let rigLoadError: unknown = null;
-    try {
-      const [pilotMod, threeMod, ikHandsMod] = await Promise.all([
-        import('./pilot3dModel'),
-        import('three'),
-        import('../cockpit/ikHands'),
-      ]);
-      const model = pilotMod.createPilot3DModel();
-      try {
+/** Runs live Three.js pilot rig validation checks against the real sim/render constants. */
+export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
+  const [pilotMod, threeMod, ikHandsMod, parkourMeshesMod] = await Promise.all([
+    import('./pilot3dModel'),
+    import('three'),
+    import('../cockpit/ikHands'),
+    import('../render/surface/parkourMeshes'),
+  ]);
+  const VINE_ROPE_TAIL_EXT_M = parkourMeshesMod.VINE_ROPE_TAIL_EXT_M;
+  const model = pilotMod.createPilot3DModel();
+  try {
         const baseParams = {
           leanX: 0,
           leanZ: 0,
@@ -4179,6 +4187,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let vineCircumFingerUpMax = 0;
         let vineMinWristSepM = Infinity;
         let vineHandOverlapCount = 0;
+        let vineMinHandToOppForeM = Infinity;
         let stationaryCrouchSymmetryPassed = false;
         let vineFingerMinDistM = -Infinity;
         let vineFingerMaxDistM = -Infinity;
@@ -4255,7 +4264,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           };
           for (const fp of [true, false]) {
             ikRig.setFirstPersonMode(fp);
-            for (const theta of [-0.85, -0.45, 0, 0.45, 0.50, 0.85]) {
+            for (const theta of [-0.90, -0.85, -0.45, 0, 0.45, 0.50, 0.85]) {
               vineStLab.mode = 'vine_swing';
               vineStLab.activePieceId = vineAnchorPiece.id;
               vineStLab.activePieceKind = 'vine_anchor';
@@ -4286,11 +4295,6 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               const unx = ux / uLen;
               const uny = uy / uLen;
               const unz = uz / uLen;
-              const ropeGripLow = {
-                x: ropeEnd.x - unx * 0.06,
-                y: ropeEnd.y - uny * 0.06,
-                z: ropeEnd.z - unz * 0.06,
-              };
               const tL = { x: vineOutLab.handTargetLX, y: vineOutLab.handTargetLY, z: vineOutLab.handTargetLZ };
               const tR = { x: vineOutLab.handTargetRX, y: vineOutLab.handTargetRY, z: vineOutLab.handTargetRZ };
               ikRig.resetContactPinState();
@@ -4316,11 +4320,11 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                 Math.hypot(hL.x - tL.x, hL.y - tL.y, hL.z - tL.z),
                 Math.hypot(hR.x - tR.x, hR.y - tR.y, hR.z - tR.z)
               );
-              // Vertex-level palm-normal-toward-rope and fingertip wrap checks on L & R hands
+              // Vertex-level palm-normal-toward-rope and fingertip wrap checks strictly against the real braided rope segment
               const ropeLowWrap = {
-                x: ropeEnd.x - unx * 0.14,
-                y: ropeEnd.y - uny * 0.14,
-                z: ropeEnd.z - unz * 0.14,
+                x: ropeEnd.x - unx * VINE_ROPE_TAIL_EXT_M,
+                y: ropeEnd.y - uny * VINE_ROPE_TAIL_EXT_M,
+                z: ropeEnd.z - unz * VINE_ROPE_TAIL_EXT_M,
               };
               const abxW = anchor.x - ropeLowWrap.x;
               const abyW = anchor.y - ropeLowWrap.y;
@@ -4398,12 +4402,17 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               }
               const wristSep = Math.hypot(hL.x - hR.x, hL.y - hR.y, hL.z - hR.z);
               if (wristSep < vineMinWristSepM) vineMinWristSepM = wristSep;
+              const elLPos = ikRig.group.getObjectByName('pilot3d_elbow_l')!.getWorldPosition(vSh);
+              const elRPos = ikRig.group.getObjectByName('pilot3d_elbow_r')!.getWorldPosition(vEl);
               let maxSL = -Infinity;
               let minSR = Infinity;
+              let foreOverlap = false;
               for (const [obj, tag] of [
                 [hLObj, 'l'],
                 [hRObj, 'r'],
               ] as const) {
+                const oppEl = tag === 'l' ? elRPos : elLPos;
+                const oppWr = tag === 'l' ? hR : hL;
                 obj.traverse((ch) => {
                   const m = ch as {
                     isMesh?: boolean;
@@ -4426,10 +4435,13 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                     } else if (sHand < minSR) {
                       minSR = sHand;
                     }
+                    const dOpp = distPointToSeg(vVert, oppEl, oppWr);
+                    if (dOpp < vineMinHandToOppForeM) vineMinHandToOppForeM = dOpp;
+                    if (dOpp < 0.044) foreOverlap = true;
                   }
                 });
               }
-              if (minSR <= maxSL) vineHandOverlapCount++;
+              if (minSR <= maxSL || foreOverlap) vineHandOverlapCount++;
               const elbL = jointAngleDeg('pilot3d_arm_upper_l', 'pilot3d_elbow_l', 'pilot3d_hand_l');
               const elbR = jointAngleDeg('pilot3d_arm_upper_r', 'pilot3d_elbow_r', 'pilot3d_hand_r');
               if (elbL < vineMinElbowDeg) vineMinElbowDeg = elbL;
@@ -4442,7 +4454,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               }
               if (fp) {
                 ikRig.getFirstPersonEyeWorldPos(vEye, 0);
-                const eyeSurf = Math.max(0, distPointToSeg(vEye, ropeEnd, anchor) - VINE_ROPE_RADIUS_M);
+                const eyeSurf = Math.max(0, distPointToSeg(vEye, ropeLowWrap, anchor) - VINE_ROPE_RADIUS_M);
                 if (eyeSurf < vineEyeMinClearanceM) vineEyeMinClearanceM = eyeSurf;
                 const yNdcL = (hL.y - vEye.y) / (Math.max(1e-4, -(hL.z - vEye.z)) * tanHalfV);
                 const yNdcR = (hR.y - vEye.y) / (Math.max(1e-4, -(hR.z - vEye.z)) * tanHalfV);
@@ -5158,6 +5170,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineCircumFingerUpMax <= 0.56 &&
           vineMinWristSepM >= 0.11 &&
           vineHandOverlapCount === 0 &&
+          vineMinHandToOppForeM >= 0.044 &&
           vineThumbUpValid &&
           vineFingerMinDistM <= 0.028 &&
           vineFingerMaxDistM <= 0.053 &&
@@ -5911,7 +5924,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         const slopeYawAlignedPassed = slopeYawMaxErrDeg <= 3.0;
 
         const stats = model.getDrawableStats();
-        realRigChecks = {
+        return {
           passed:
             stats.totalDrawables <= 36 &&
             maxBoneErr <= 0.001 &&
@@ -5928,6 +5941,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             vineCircumFingerUpMax <= 0.56 &&
             vineMinWristSepM >= 0.11 &&
             vineHandOverlapCount === 0 &&
+            vineMinHandToOppForeM >= 0.044 &&
             stationaryCrouchSymmetryPassed &&
             vineFingerMinDistM <= 0.028 &&
             vineFingerMaxDistM <= 0.053 &&
@@ -5997,6 +6011,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineCircumFingerUpMax: roundMetric(vineCircumFingerUpMax),
           vineMinWristSepM: roundMetric(vineMinWristSepM),
           vineHandOverlapCount,
+          vineMinHandToOppForeM: roundMetric(vineMinHandToOppForeM),
           stationaryCrouchSymmetryPassed,
           vineThumbUpValid,
           vineMinThumbUpDotL: roundMetric(vineMinThumbUpDotL),
@@ -6105,9 +6120,19 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           slopeYawAlignedPassed,
           slopeYawMaxErrDeg: roundMetric(slopeYawMaxErrDeg),
         };
-      } finally {
-        model.dispose();
-      }
+  } finally {
+    model.dispose();
+  }
+}
+
+// Node-safe CLI entry point (`npm run lab:locomotion` / `npx tsx src/pilot/locomotionLab.ts`)
+const cliProc = (globalThis as { process?: { argv?: string[]; exitCode?: number; env?: Record<string, string | undefined> } }).process;
+if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.argv[1])) {
+  void (async () => {
+    let realRigChecks: RealRigChecksSummary | undefined;
+    let rigLoadError: unknown = null;
+    try {
+      realRigChecks = await runRealRigChecks();
     } catch (err) {
       rigLoadError = err;
     }

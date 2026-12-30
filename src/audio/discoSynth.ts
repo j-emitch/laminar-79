@@ -240,6 +240,12 @@ export class DiscoSynthAudio {
   private lastSkillSeqTime = -10;
   private lastKarmanBreakoutTime = -10;
   private lastArchThreadTime = -10;
+  private lastCockpitLatchFoleyTime = -10;
+  private lastToolScannerTime = -10;
+  private lastToolGrappleCastTime = -10;
+  private lastToolGrappleLatchTime = -10;
+  private lastToolRepairWeldTime = -10;
+  private lastToolRangefinderLockTime = -10;
   private prevSeatG = 1;
   private releasing = false;
   private breaching = false;
@@ -3146,7 +3152,7 @@ export class DiscoSynthAudio {
   }
 
   public playGateAdvance(): void {
-    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running' || this.muted || this.paused) return;
     if (!Number.isFinite(this.ctx.currentTime)) return;
     this.triggerGatePassChime(this.ctx.currentTime, false);
   }
@@ -4367,7 +4373,7 @@ export class DiscoSynthAudio {
    * Tactile mount/dismount foley: pneumatic canopy hiss, magnetic boot clack, and sail snap.
    */
   public playMountFoley(direction: 'mount' | 'dismount', target: VehicleMode): void {
-    const dest = this.speederBus ?? this.cabinBus ?? this.masterGain;
+    const dest = this.speederBus ?? this.worldAmbienceBus ?? this.masterGain;
     if (
       !this.initialized ||
       !this.ctx ||
@@ -4454,6 +4460,406 @@ export class DiscoSynthAudio {
         sGain.disconnect();
       };
       sSrc.start(snapT);
+    }
+  }
+
+  /**
+   * Lightweight tactile 1979 cockpit hardware foley unified on the single AudioContext.
+   * Routes dry through `headsetBus ?? masterGain`, calibrated relative to `masterGain = 0.32`.
+   */
+  public playCockpitFoley(kind: 'crt' | 'cwp_chime' | 'latch' | 'trim_up' | 'trim_down'): void {
+    const dest = this.headsetBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !dest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+    if (kind === 'latch') {
+      const sinceLast = now - this.lastCockpitLatchFoleyTime;
+      if (sinceLast >= 0 && sinceLast < 0.075) return;
+      this.lastCockpitLatchFoleyTime = now;
+    }
+
+    if (kind === 'cwp_chime') {
+      // Authentic 880 Hz -> 660 Hz Master Caution dual-chime for CWP BITE test
+      const t1 = now;
+      const osc1 = this.ctx.createOscillator();
+      const g1 = this.ctx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(880, t1);
+      g1.gain.setValueAtTime(0.001, t1);
+      g1.gain.linearRampToValueAtTime(0.28, t1 + 0.01);
+      g1.gain.exponentialRampToValueAtTime(0.0008, t1 + 0.11);
+      osc1.connect(g1);
+      g1.connect(dest);
+      osc1.onended = () => {
+        osc1.disconnect();
+        g1.disconnect();
+      };
+      osc1.start(t1);
+      osc1.stop(t1 + 0.12);
+
+      const t2 = now + 0.13;
+      const osc2 = this.ctx.createOscillator();
+      const g2 = this.ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(660, t2);
+      g2.gain.setValueAtTime(0.001, t2);
+      g2.gain.linearRampToValueAtTime(0.28, t2 + 0.01);
+      g2.gain.exponentialRampToValueAtTime(0.0008, t2 + 0.18);
+      osc2.connect(g2);
+      g2.connect(dest);
+      osc2.onended = () => {
+        osc2.disconnect();
+        g2.disconnect();
+      };
+      osc2.start(t2);
+      osc2.stop(t2 + 0.19);
+    } else if (kind === 'crt') {
+      // Crisp 1979 rotary CRT MFD switch click + subtle phosphor ping
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1420, now);
+      osc.frequency.exponentialRampToValueAtTime(480, now + 0.028);
+      g.gain.setValueAtTime(0.25, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.036);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.04);
+    } else if (kind === 'latch') {
+      // Solid mechanical throttle detent latch clunk
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(88, now + 0.045);
+      g.gain.setValueAtTime(0.34, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.06);
+    } else {
+      // Crisp pitch-trim wheel detent click
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(kind === 'trim_up' ? 960 : 720, now);
+      osc.frequency.exponentialRampToValueAtTime(kind === 'trim_up' ? 560 : 420, now + 0.022);
+      g.gain.setValueAtTime(0.2, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.032);
+    }
+  }
+
+  /**
+   * Crisp procedural foley for on-foot Journeyman tools.
+   * Electronic optics/pings route dry to `headsetBus`; mechanical/arc bursts route to `worldAmbienceBus`.
+   */
+  public playToolActionFoley(
+    kind: 'scanner' | 'grapple_cast' | 'grapple_latch' | 'repair_weld' | 'rangefinder_lock'
+  ): void {
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    const worldDest = this.worldAmbienceBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !headsetDest ||
+      !worldDest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    if (kind === 'scanner') {
+      const since = now - this.lastToolScannerTime;
+      if (since >= 0 && since < 0.25) return;
+      this.lastToolScannerTime = now;
+
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1180, now);
+      osc.frequency.exponentialRampToValueAtTime(2360, now + 0.11);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.18, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+      osc.connect(g);
+      g.connect(headsetDest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.15);
+
+      const echoT = now + 0.095;
+      const echoOsc = this.ctx.createOscillator();
+      const echoG = this.ctx.createGain();
+      echoOsc.type = 'sine';
+      echoOsc.frequency.setValueAtTime(1760, echoT);
+      echoOsc.frequency.exponentialRampToValueAtTime(1320, echoT + 0.12);
+      echoG.gain.setValueAtTime(0.0008, echoT);
+      echoG.gain.linearRampToValueAtTime(0.1, echoT + 0.01);
+      echoG.gain.exponentialRampToValueAtTime(0.0008, echoT + 0.15);
+      echoOsc.connect(echoG);
+      echoG.connect(headsetDest);
+      echoOsc.onended = () => {
+        echoOsc.disconnect();
+        echoG.disconnect();
+      };
+      echoOsc.start(echoT);
+      echoOsc.stop(echoT + 0.16);
+
+      const sweepBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
+      if (sweepBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = sweepBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1600, now);
+        bp.frequency.exponentialRampToValueAtTime(620, now + 0.16);
+        bp.Q.value = 2.2;
+        const sg = this.ctx.createGain();
+        sg.gain.setValueAtTime(0.0008, now);
+        sg.gain.linearRampToValueAtTime(0.09, now + 0.015);
+        sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
+        src.connect(bp);
+        bp.connect(sg);
+        sg.connect(worldDest);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          sg.disconnect();
+        };
+        src.start(now);
+        src.stop(now + 0.18);
+      }
+    } else if (kind === 'grapple_cast') {
+      const since = now - this.lastToolGrappleCastTime;
+      if (since >= 0 && since < 0.15) return;
+      this.lastToolGrappleCastTime = now;
+
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(310, now);
+      osc.frequency.exponentialRampToValueAtTime(96, now + 0.09);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.2, now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.11);
+      osc.connect(g);
+      g.connect(worldDest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.12);
+
+      const hissBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
+      if (hissBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = hissBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(920, now);
+        bp.frequency.exponentialRampToValueAtTime(2850, now + 0.13);
+        bp.Q.value = 1.8;
+        const sg = this.ctx.createGain();
+        sg.gain.setValueAtTime(0.0008, now);
+        sg.gain.linearRampToValueAtTime(0.22, now + 0.014);
+        sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.15);
+        src.connect(bp);
+        bp.connect(sg);
+        sg.connect(worldDest);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          sg.disconnect();
+        };
+        src.start(now);
+        src.stop(now + 0.16);
+      }
+    } else if (kind === 'grapple_latch') {
+      const since = now - this.lastToolGrappleLatchTime;
+      if (since >= 0 && since < 0.12) return;
+      this.lastToolGrappleLatchTime = now;
+
+      const clank = this.ctx.createOscillator();
+      const cg = this.ctx.createGain();
+      clank.type = 'triangle';
+      clank.frequency.setValueAtTime(420, now);
+      clank.frequency.exponentialRampToValueAtTime(115, now + 0.065);
+      cg.gain.setValueAtTime(0.0008, now);
+      cg.gain.linearRampToValueAtTime(0.26, now + 0.004);
+      cg.gain.exponentialRampToValueAtTime(0.0008, now + 0.08);
+      clank.connect(cg);
+      cg.connect(worldDest);
+      clank.onended = () => {
+        clank.disconnect();
+        cg.disconnect();
+      };
+      clank.start(now);
+      clank.stop(now + 0.09);
+
+      const ring = this.ctx.createOscillator();
+      const rg = this.ctx.createGain();
+      ring.type = 'sine';
+      ring.frequency.setValueAtTime(1480, now);
+      ring.frequency.exponentialRampToValueAtTime(1180, now + 0.09);
+      rg.gain.setValueAtTime(0.0008, now);
+      rg.gain.linearRampToValueAtTime(0.14, now + 0.005);
+      rg.gain.exponentialRampToValueAtTime(0.0008, now + 0.1);
+      ring.connect(rg);
+      rg.connect(worldDest);
+      ring.onended = () => {
+        ring.disconnect();
+        rg.disconnect();
+      };
+      ring.start(now);
+      ring.stop(now + 0.11);
+
+      const latchBuf = this.scrapeNoiseBuf ?? this.clapNoiseBuf ?? this.flapHydraulicBuf;
+      if (latchBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = latchBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(2200, now);
+        bp.Q.value = 2.4;
+        const sg = this.ctx.createGain();
+        sg.gain.setValueAtTime(0.0008, now);
+        sg.gain.linearRampToValueAtTime(0.18, now + 0.004);
+        sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.06);
+        src.connect(bp);
+        bp.connect(sg);
+        sg.connect(worldDest);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          sg.disconnect();
+        };
+        src.start(now);
+        src.stop(now + 0.07);
+      }
+    } else if (kind === 'repair_weld') {
+      const since = now - this.lastToolRepairWeldTime;
+      if (since >= 0 && since < 0.16) return;
+      this.lastToolRepairWeldTime = now;
+
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(185, now);
+      osc.frequency.linearRampToValueAtTime(240, now + 0.07);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(980, now);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(worldDest);
+      osc.onended = () => {
+        osc.disconnect();
+        lp.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.095);
+
+      const arcBuf = this.scrapeNoiseBuf ?? this.dropletNoiseBuf ?? this.flapHydraulicBuf;
+      if (arcBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = arcBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(2600, now);
+        bp.frequency.exponentialRampToValueAtTime(4400, now + 0.075);
+        bp.Q.value = 2.6;
+        const sg = this.ctx.createGain();
+        sg.gain.setValueAtTime(0.0008, now);
+        sg.gain.linearRampToValueAtTime(0.18, now + 0.005);
+        sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
+        src.connect(bp);
+        bp.connect(sg);
+        sg.connect(worldDest);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          sg.disconnect();
+        };
+        src.start(now);
+        src.stop(now + 0.095);
+      }
+    } else {
+      // 'rangefinder_lock': crisp twin-pip optical lock beep on dry headsetBus
+      const since = now - this.lastToolRangefinderLockTime;
+      if (since >= 0 && since < 0.16) return;
+      this.lastToolRangefinderLockTime = now;
+
+      const osc1 = this.ctx.createOscillator();
+      const g1 = this.ctx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(1567.98, now);
+      g1.gain.setValueAtTime(0.0008, now);
+      g1.gain.linearRampToValueAtTime(0.16, now + 0.004);
+      g1.gain.exponentialRampToValueAtTime(0.0008, now + 0.042);
+      osc1.connect(g1);
+      g1.connect(headsetDest);
+      osc1.onended = () => {
+        osc1.disconnect();
+        g1.disconnect();
+      };
+      osc1.start(now);
+      osc1.stop(now + 0.05);
+
+      const t2 = now + 0.048;
+      const osc2 = this.ctx.createOscillator();
+      const g2 = this.ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(2093.0, t2);
+      g2.gain.setValueAtTime(0.0008, t2);
+      g2.gain.linearRampToValueAtTime(0.18, t2 + 0.004);
+      g2.gain.exponentialRampToValueAtTime(0.0008, t2 + 0.065);
+      osc2.connect(g2);
+      g2.connect(headsetDest);
+      osc2.onended = () => {
+        osc2.disconnect();
+        g2.disconnect();
+      };
+      osc2.start(t2);
+      osc2.stop(t2 + 0.075);
     }
   }
 

@@ -213,11 +213,11 @@ describe('Global camera, optics, Wing-Glance M, and Atlas routing', () => {
       expect(routeKeyDown('KeyV', ctx).action).toBe('toggle_pure_flow');
       expect(routeKeyDown('KeyV', ctx).action).not.toBe('toggle_first_person');
 
-      // Pure Flow MUST NOT toggle behind open Atlas; F3/Backslash remain available.
+      // Pure Flow and F3/Backslash MUST NOT toggle behind open Atlas.
       const atlasCtx = createDefaultInputRouterContext({ mode, atlasOpen: true });
       expect(routeKeyDown('KeyV', atlasCtx).action).toBe('none');
-      expect(routeKeyDown('F3', atlasCtx).action).toBe('toggle_first_person');
-      expect(routeKeyDown('Backslash', atlasCtx).action).toBe('toggle_first_person');
+      expect(routeKeyDown('F3', atlasCtx).action).toBe('none');
+      expect(routeKeyDown('Backslash', atlasCtx).action).toBe('none');
 
       // Ctrl/Meta/Alt chords and repeat must not fire Pure Flow.
       expect(routeKeyDown('KeyV', { ...ctx, isCtrlHeld: true }).action).toBe('none');

@@ -1828,6 +1828,20 @@ export class FlightHud {
     }
   }
 
+  private clearHiddenSpeederStripDom(): void {
+    if (this.speederHintEl.textContent !== '') {
+      this.speederHintEl.textContent = '';
+    }
+    this.lastSpeederCam = '';
+    if (this.speederCamEl.textContent !== '') {
+      this.speederCamEl.textContent = '';
+    }
+    this.lastSpeederSurface = '';
+    if (this.speederSurfaceEl.textContent !== '') {
+      this.speederSurfaceEl.textContent = '';
+    }
+  }
+
   /**
    * Hide or restore cockpit visor symbology while riding amphibious speeders, on foot, or boarding transitions.
    */
@@ -1986,9 +2000,7 @@ export class FlightHud {
     if (!show || !data) {
       this.resetSpeederTrickBannerDom();
       this.lastSpeederTransitionVis = null;
-      if (this.speederHintEl.textContent !== '') {
-        this.speederHintEl.textContent = '';
-      }
+      this.clearHiddenSpeederStripDom();
       return;
     }
 
@@ -2350,9 +2362,7 @@ export class FlightHud {
       this.speederStripEl.style.display = 'none';
       this.resetSpeederTrickBannerDom();
       this.lastSpeederTransitionVis = null;
-      if (this.speederHintEl.textContent !== '') {
-        this.speederHintEl.textContent = '';
-      }
+      this.clearHiddenSpeederStripDom();
     }
     this.setSpeederModeActive(true);
     this.setOnFootStripVisible(true);
@@ -4358,7 +4368,11 @@ export class FlightHud {
     const headPitchDelta = camFwdX * axes.up.x + camFwdY * axes.up.y + camFwdZ * axes.up.z;
     const headPitchShift = headPitchDelta * focalPx * 0.65;
     const baseTopY = pitchLadderTop(w, h, crew);
-    const topY = this.isAlertStackVisible() ? Math.max(baseTopY, Math.round(h * 0.345)) : baseTopY;
+    const alertBandActive =
+      this.isAlertStackVisible() ||
+      (this.lastDirVis && this.lastDirStage === 'hero' && !this.lastDirSuppressed);
+    const alertClipY = Math.round(h * ((this.lastAlertTopPct + 6.8) / 100));
+    const topY = alertBandActive ? Math.max(baseTopY, Math.round(h * 0.345), alertClipY) : baseTopY;
     const levelGlareshieldY = Math.min(h * 0.585, cy + Math.min(96, h * 0.145));
     const botY = clamp(levelGlareshieldY + headPitchShift, topY, h - 48);
     const clipH = Math.max(0, botY - topY);
@@ -4657,7 +4671,7 @@ export class FlightHud {
     if (m.x - m.halfW * 0.65 < topLeftRight && m.y - m.topExtent < topLeftBottom) {
       m.y = Math.max(m.y, topLeftBottom + m.topExtent + 6);
     }
-    const topRightPadX = Math.max(92, w * 0.086);
+    const topRightPadX = Math.max(36, w * 0.032);
     const topRightLeft = this.lastInsVis
       ? w - topRightPadX - Math.min(286, w * 0.24) - 14
       : w - topRightPadX - 165;
@@ -5007,7 +5021,9 @@ export class FlightHud {
     const alertLeft = w * 0.24;
     const alertRight = w * 0.76;
     const baseMinY = Math.max(56, Math.round(h * 0.076));
-    const baseAlertY = heroActive ? Math.max(286, Math.round(h * 0.375)) : Math.max(242, Math.round(h * 0.305));
+    const baseAlertY = heroActive
+      ? Math.max(286, Math.round(h * ((this.lastAlertTopPct + 14.5) / 100)))
+      : Math.max(242, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)));
     const padX = 12;
     const padY = 10;
     for (let pass = 0; pass < 10; pass++) {

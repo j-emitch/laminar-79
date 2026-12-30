@@ -7,6 +7,7 @@ import { ANATOMICAL_ROM_RAD } from '../src/pilot/pilotIkRig';
 import { createOnFootLocomotionAux, stepOnFootLocomotion } from '../src/sim/onFootLocomotion';
 import { createParkourOutput, createParkourState, stepParkour } from '../src/sim/parkourEngine';
 import { buildVelvetShearCourse } from '../src/sim/surface/parkourCoursesB';
+import { VINE_ROPE_TAIL_EXT_M } from '../src/render/surface/parkourMeshes';
 import { createEmptyOnFootControl, createEmptyOnFootState } from '../src/sim/vehicleMode';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -244,9 +245,9 @@ describe('Round 13 Wave 13A vine rig & entry continuity', () => {
         const uz = anchor.z - ropeEnd.z;
         const uLen = Math.hypot(ux, uy, uz) || 1;
         const ropeLow = {
-          x: ropeEnd.x - (ux / uLen) * 0.14,
-          y: ropeEnd.y - (uy / uLen) * 0.14,
-          z: ropeEnd.z - (uz / uLen) * 0.14,
+          x: ropeEnd.x - (ux / uLen) * VINE_ROPE_TAIL_EXT_M,
+          y: ropeEnd.y - (uy / uLen) * VINE_ROPE_TAIL_EXT_M,
+          z: ropeEnd.z - (uz / uLen) * VINE_ROPE_TAIL_EXT_M,
         };
         const abx = anchor.x - ropeLow.x;
         const aby = anchor.y - ropeLow.y;

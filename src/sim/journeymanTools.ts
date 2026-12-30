@@ -676,7 +676,7 @@ export function stepJourneymanTools(
           state.ikAimTarget.y = state._anchorQuery.anchorPos.y;
           state.ikAimTarget.z = state._anchorQuery.anchorPos.z;
           state.ikAimWeight = 0.86;
-          out.activePrompt = `GRAPPLE · ${state._anchorQuery.anchor.label}`;
+          out.activePrompt = `GRAPPLE · ${state._anchorQuery.anchor.label.toUpperCase()}`;
 
           if (input.primaryPressed && input.stamina >= GRAPPLE_STAMINA_COST * 0.5) {
             state.grapplePhase = 'casting';

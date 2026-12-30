@@ -124,6 +124,7 @@ import {
   type InputRouterContext,
   type RouteKeyOptions,
 } from './sim/inputRouter';
+import type { GrapplePhase } from './sim/journeymanTools';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
 import { computeWorldAtmosphereProfile, getOrbitalDestinations } from './sim/passage';
 import { resetCarve } from './sim/propulsion';
@@ -686,6 +687,9 @@ class LaminarApp {
   private pendingToolCancel = false;
   private prevOnFootInteractPressed = false;
   private prevHandheldScanPulseActive = false;
+  private prevToolGrapplePhase: GrapplePhase = 'idle';
+  private prevToolRepairCompleted = false;
+  private prevToolRangefinderLock = false;
   private cloudBreakoutShock = 0;
   private prevRadioRxActive = false;
   private prevMachBoomCount = 0;
@@ -767,7 +771,6 @@ class LaminarApp {
   private pendingAntiIceToggle = false;
   private pendingCycleFlightLaw = false;
   private pendingTrimReset = false;
-  private lastLatchFoleyMs = -1000;
   private cruiseThrottleActive = false;
   private flapLatchActive = false;
   private biteTestRemaining = 0;
@@ -1009,7 +1012,6 @@ class LaminarApp {
   private readonly rayDirScratch = new THREE.Vector3();
   private readonly rayLocalOrigScratch = new THREE.Vector3();
   private readonly rayLocalDirScratch = new THREE.Vector3();
-  private cockpitFoleyCtx: AudioContext | null = null;
 
   constructor() {
     const viewport = document.getElementById('viewport')!;
@@ -3161,6 +3163,9 @@ class LaminarApp {
     this.prevOnFootVelY = 0;
     this.prevOnFootVerb = 'none';
     this.prevOnFootSlideActive = false;
+    this.prevToolGrapplePhase = 'idle';
+    this.prevToolRepairCompleted = false;
+    this.prevToolRangefinderLock = false;
     this.onFootBreathHoldSec = 0;
     this.lastTouchdownHapticTime = -10;
     this.clearInputsScratch();
@@ -4011,6 +4016,9 @@ class LaminarApp {
     this.prevOnFootVelY = 0;
     this.prevOnFootVerb = 'none';
     this.prevOnFootSlideActive = false;
+    this.prevToolGrapplePhase = 'idle';
+    this.prevToolRepairCompleted = false;
+    this.prevToolRangefinderLock = false;
     this.lastWallRunSide = 0;
     this.onFootWallRunYawActive = false;
     this.prevPilotVelValid = false;
@@ -4333,6 +4341,7 @@ class LaminarApp {
   }
 
   private toggleFirstPersonCamera(): void {
+    if (this.atlasOpen) return;
     const mode = this.sim.getVehicleMode();
     if (mode === 'boarding') {
       return;
@@ -4811,6 +4820,9 @@ class LaminarApp {
       this.prevOnFootVelY = this.sim.getOnFootState().vel.y;
       this.prevOnFootVerb = 'none';
       this.prevOnFootSlideActive = false;
+      this.prevToolGrapplePhase = 'idle';
+      this.prevToolRepairCompleted = false;
+      this.prevToolRangefinderLock = false;
       this.lastWallRunSide = 0;
       this.onFootWallRunYawActive = false;
       this.prevPilotVelValid = false;
@@ -5439,6 +5451,31 @@ class LaminarApp {
     this.prevOnFootGrounded = ofs.grounded;
     this.prevOnFootVelY = ofs.vel.y;
 
+    // Procedural on-foot tool action foley (zero-GC edge/phase detection)
+    const toolOut = this.sim.getJourneymanToolOutput();
+    if (toolOut.scannerTriggeredThisTick) {
+      this.audio.playToolActionFoley('scanner');
+    }
+    if (toolOut.grapplePhase !== this.prevToolGrapplePhase) {
+      if (toolOut.grapplePhase === 'casting') {
+        this.audio.playToolActionFoley('grapple_cast');
+      } else if (toolOut.grapplePhase === 'pulling') {
+        this.audio.playToolActionFoley('grapple_latch');
+      }
+      this.prevToolGrapplePhase = toolOut.grapplePhase;
+    }
+    if (
+      toolOut.repairActive ||
+      (toolOut.repairCompletedThisTick && !this.prevToolRepairCompleted)
+    ) {
+      this.audio.playToolActionFoley('repair_weld');
+    }
+    this.prevToolRepairCompleted = toolOut.repairCompletedThisTick;
+    if (toolOut.rangefinderHasLock && !this.prevToolRangefinderLock) {
+      this.audio.playToolActionFoley('rangefinder_lock');
+    }
+    this.prevToolRangefinderLock = toolOut.rangefinderHasLock;
+
     // Consume world interactable & Borealis thin-ice events
     const iEvents = this.sim.consumeInteractableEvents();
     for (let i = 0; i < iEvents.length; i++) {
@@ -5451,11 +5488,9 @@ class LaminarApp {
         this.audio.triggerFootstep?.('ice', 0.9, false, true);
       } else if (ev.tidalBell || ev.kind === 'tidal_bell') {
         this.audio.triggerInteractableCue?.('tidal_bell');
-        this.audio.playGateAdvance();
         this.transmitRadioBark(`TIDAL BELL // ${ev.label.toUpperCase()}`, 3.2, false);
       } else if (ev.kind === 'alpine_windsock') {
         this.audio.triggerInteractableCue?.('alpine_windsock');
-        this.audio.playGateAdvance();
         const wsSample = sampleWaterSurface(
           this.sim.terrain.config.biome,
           ofs.waterHeight > -900 ? ofs.waterHeight : 0,
@@ -5481,27 +5516,21 @@ class LaminarApp {
         );
       } else if (ev.kind === 'solar_relay') {
         this.audio.triggerInteractableCue?.('solar_relay');
-        this.audio.playGateAdvance();
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       } else if (ev.kind === 'biome_cairn') {
         this.audio.triggerInteractableCue?.('biome_cairn');
-        this.audio.playGateAdvance();
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       } else if (ev.kind === 'gravity_monolith') {
         this.audio.triggerInteractableCue?.('gravity_monolith');
-        this.audio.playGateAdvance();
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       } else if (ev.kind === 'aurora_beacon_tuner') {
         this.audio.triggerInteractableCue?.('aurora_beacon_tuner');
-        this.audio.playGateAdvance();
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       } else if (ev.kind === 'biolum_flora') {
         this.audio.triggerInteractableCue?.('biolum_flora');
-        this.audio.playGateAdvance();
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       } else if (ev.kind === 'ice_core_beacon') {
         this.audio.triggerInteractableCue?.('ice_core_beacon');
-        this.audio.playGateAdvance();
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       } else if (ev.visorWipe) {
         (this.renderer as ExtendedWorldRenderer).resetVisorEnvSmoothers?.();
@@ -5510,7 +5539,6 @@ class LaminarApp {
         this.transmitRadioBark(`VISOR CLEARED // ${ev.label.toUpperCase()}`, 2.6, false);
       } else {
         this.audio.triggerInteractableCue?.('generic');
-        this.audio.playGateAdvance();
         this.transmitRadioBark(`${ev.actionVerb.toUpperCase()} // ${ev.label.toUpperCase()}`, 2.8, false);
       }
     }
@@ -7306,10 +7334,6 @@ class LaminarApp {
     this.landingScreen?.destroy();
     this.audio.dispose();
     this.renderer.dispose();
-    if (this.cockpitFoleyCtx) {
-      void this.cockpitFoleyCtx.close().catch(() => {});
-      this.cockpitFoleyCtx = null;
-    }
   }
 
   private jetsAvailable(): boolean {
@@ -8532,105 +8556,7 @@ class LaminarApp {
    */
   private playCockpitFoley(kind: 'crt' | 'cwp_chime' | 'latch' | 'trim_up' | 'trim_down'): void {
     if (this.audio.isMuted() || this.paused) return;
-    if (kind === 'latch') {
-      const nowMs = performance.now();
-      if (nowMs - this.lastLatchFoleyMs < 75) return;
-      this.lastLatchFoleyMs = nowMs;
-    }
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!this.cockpitFoleyCtx) {
-        this.cockpitFoleyCtx = new AudioCtx();
-      }
-      const ctx = this.cockpitFoleyCtx;
-      if (ctx.state === 'suspended') {
-        void ctx.resume();
-      }
-      const now = ctx.currentTime;
-      if (!Number.isFinite(now)) return;
-
-      if (kind === 'cwp_chime') {
-        // Authentic 880 Hz -> 660 Hz Master Caution dual-chime for CWP BITE test
-        const notes = [
-          { freq: 880, offset: 0, dur: 0.11 },
-          { freq: 660, offset: 0.13, dur: 0.18 },
-        ];
-        for (const n of notes) {
-          const t = now + n.offset;
-          const osc = ctx.createOscillator();
-          const g = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(n.freq, t);
-          g.gain.setValueAtTime(0.001, t);
-          g.gain.linearRampToValueAtTime(0.09, t + 0.01);
-          g.gain.exponentialRampToValueAtTime(0.0008, t + n.dur);
-          osc.connect(g);
-          g.connect(ctx.destination);
-          osc.onended = () => {
-            osc.disconnect();
-            g.disconnect();
-          };
-          osc.start(t);
-          osc.stop(t + n.dur + 0.01);
-        }
-      } else if (kind === 'crt') {
-        // Crisp 1979 rotary CRT MFD switch click + subtle phosphor ping
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(1420, now);
-        osc.frequency.exponentialRampToValueAtTime(480, now + 0.028);
-        g.gain.setValueAtTime(0.08, now);
-        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.036);
-        osc.connect(g);
-        g.connect(ctx.destination);
-        osc.onended = () => {
-          osc.disconnect();
-          g.disconnect();
-        };
-        osc.start(now);
-        osc.stop(now + 0.04);
-      } else if (kind === 'latch') {
-        // Solid mechanical throttle detent latch clunk
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(240, now);
-        osc.frequency.exponentialRampToValueAtTime(88, now + 0.045);
-        g.gain.setValueAtTime(0.11, now);
-        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
-        osc.connect(g);
-        g.connect(ctx.destination);
-        osc.onended = () => {
-          osc.disconnect();
-          g.disconnect();
-        };
-        osc.start(now);
-        osc.stop(now + 0.06);
-      } else {
-        // Crisp pitch-trim wheel detent click
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(kind === 'trim_up' ? 960 : 720, now);
-        osc.frequency.exponentialRampToValueAtTime(kind === 'trim_up' ? 560 : 420, now + 0.022);
-        g.gain.setValueAtTime(0.065, now);
-        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
-        osc.connect(g);
-        g.connect(ctx.destination);
-        osc.onended = () => {
-          osc.disconnect();
-          g.disconnect();
-        };
-        osc.start(now);
-        osc.stop(now + 0.032);
-      }
-    } catch {
-      // Ignore audio errors in headless environments
-    }
+    this.audio.playCockpitFoley(kind);
   }
 
   private postPhysicsFrameUpdates(_dt: number): void {

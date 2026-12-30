@@ -3001,12 +3001,12 @@ export function createPilot3DModel(
         targetPose.rightFootPos.set(0.14, 0.56 - s * 0.16, 0.72);
         targetPose.leftFootRot.set(-0.68, 0.05, 0);
         targetPose.rightFootRot.set(-0.68, -0.05, 0);
-        targetPose.leftHandPos.set(-0.28 - Math.max(0, c) * 0.12, 0.36 + s * 0.28, -0.36);
-        targetPose.rightHandPos.set(0.28 + Math.max(0, -c) * 0.12, 0.36 - s * 0.28, -0.36);
+        targetPose.leftHandPos.set(-0.28 - Math.max(0, c) * 0.12, 0.36 + s * 0.24, -0.49 - Math.max(0, c) * 0.04);
+        targetPose.rightHandPos.set(0.28 + Math.max(0, -c) * 0.12, 0.36 - s * 0.24, -0.49 - Math.max(0, -c) * 0.04);
         targetPose.leftHandRot.set(0.35, 0.1, -0.1);
         targetPose.rightHandRot.set(0.35, -0.1, 0.1);
-        targetPose.leftElbowPole.set(-0.78, 0.2, 0.58);
-        targetPose.rightElbowPole.set(0.78, 0.2, 0.58);
+        targetPose.leftElbowPole.set(-0.56, -0.36, 0.74);
+        targetPose.rightElbowPole.set(0.56, -0.36, 0.74);
         targetPose.leftKneePole.set(-0.12, -0.45, -0.88);
         targetPose.rightKneePole.set(0.12, -0.45, -0.88);
         targetPose.fingerCurlL = 0.08;
@@ -3033,11 +3033,13 @@ export function createPilot3DModel(
         targetPose.rightHandPos.set(0.003, 0.75, -0.335);
         targetPose.leftHandRot.set(1.32, 0.26, -0.18);
         targetPose.rightHandRot.set(1.35, -0.10, 0.08);
-        const poleXMag = 0.64 - poleBackT * 0.50;
-        const poleY = -0.84 - poleBackT * 0.08;
+        const poleXMagL = 0.64 - poleBackT * 0.50;
+        const poleXMagR = 0.64 + poleBackT * 0.12;
+        const poleYL = -0.84 - poleBackT * 0.08;
+        const poleYR = -0.84 - poleBackT * 0.04;
         const poleZ = 0.06 + poleBackT * 0.28;
-        targetPose.leftElbowPole.set(-poleXMag, poleY, poleZ);
-        targetPose.rightElbowPole.set(poleXMag, poleY, poleZ);
+        targetPose.leftElbowPole.set(-poleXMagL, poleYL, poleZ);
+        targetPose.rightElbowPole.set(poleXMagR, poleYR, poleZ);
         targetPose.leftKneePole.set(-0.14, 0.15, -0.97);
         targetPose.rightKneePole.set(0.14, 0.15, -0.97);
         targetPose.fingerCurlL = 1.0;
@@ -5065,6 +5067,7 @@ export function createPilot3DModel(
   ): void {
     let vCursor = vertStart;
     let sx = -1, sy = 0, sz = 0;
+    let prevWsx = -1, prevWsy = 0, prevWsz = 0;
     let prevTx = 0, prevTy = -1, prevTz = 0;
 
     for (let i = 0; i < n - 1; i++) {
@@ -5085,8 +5088,8 @@ export function createPilot3DModel(
 
       if (i === 0) {
         if (flankBroadside) {
-          // Orient scarf broadside flat along the +X shoulder flank (sx === 0)
-          // so root ribbon edges never stab inward into the backpack AABB even at 35 m/s crosswind.
+          // Keep root edge aligned along the +X shoulder flank (sx === 0) so root never stabs
+          // into the backpack AABB, then progressively twist downstream so scarf reads in rear 3P & profile.
           if (Math.abs(tx) < 0.92) {
             sx = 0;
             sy = tz;
@@ -5110,6 +5113,7 @@ export function createPilot3DModel(
         }
         const sl = Math.hypot(sx, sy, sz) || 1;
         sx /= sl; sy /= sl; sz /= sl;
+        prevWsx = sx; prevWsy = sy; prevWsz = sz;
       } else {
         // Minimal-twist Rodrigues parallel transport from prevT -> T (no hardcoded +Z snap)
         const dot = clamp(prevTx * tx + prevTy * ty + prevTz * tz, -1, 1);
@@ -5142,22 +5146,44 @@ export function createPilot3DModel(
       }
       prevTx = tx; prevTy = ty; prevTz = tz;
 
-      // Face normal = tangent x side
-      let nx = ty * sz - tz * sy;
-      let ny = tz * sx - tx * sz;
-      let nz = tx * sy - ty * sx;
-      const nLen = Math.hypot(nx, ny, nz) || 1;
-      nx /= nLen; ny /= nLen; nz /= nLen;
+      // Untwisted face normal = tangent x side
+      let nx0 = ty * sz - tz * sy;
+      let ny0 = tz * sx - tx * sz;
+      let nz0 = tx * sy - ty * sx;
+      const n0Len = Math.hypot(nx0, ny0, nz0) || 1;
+      nx0 /= n0Len; ny0 /= n0Len; nz0 /= n0Len;
 
       const t0 = i / (n - 1);
       const t1 = (i + 1) / (n - 1);
       const hw0 = 0.5 * lerp(baseWidth, tipWidth, t0);
       const hw1 = 0.5 * lerp(baseWidth, tipWidth, t1);
 
-      const x0L = ax - sx * hw0, y0L = ay - sy * hw0, z0L = az - sz * hw0;
-      const x0R = ax + sx * hw0, y0R = ay + sy * hw0, z0R = az + sz * hw0;
-      const x1L = bx - sx * hw1, y1L = by - sy * hw1, z1L = bz - sz * hw1;
-      const x1R = bx + sx * hw1, y1R = by + sy * hw1, z1R = bz + sz * hw1;
+      let wsx = sx;
+      let wsy = sy;
+      let wsz = sz;
+      if (flankBroadside) {
+        const twistAng = Math.sin(t1 * Math.PI * 0.5) * 0.78;
+        const cTw = Math.cos(twistAng);
+        const sTw = Math.sin(twistAng);
+        wsx = sx * cTw + nx0 * sTw;
+        wsy = sy * cTw + ny0 * sTw;
+        wsz = sz * cTw + nz0 * sTw;
+      }
+
+      const midWx = prevWsx + wsx;
+      const midWy = prevWsy + wsy;
+      const midWz = prevWsz + wsz;
+      let nx = ty * midWz - tz * midWy;
+      let ny = tz * midWx - tx * midWz;
+      let nz = tx * midWy - ty * midWx;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+
+      const x0L = ax - prevWsx * hw0, y0L = ay - prevWsy * hw0, z0L = az - prevWsz * hw0;
+      const x0R = ax + prevWsx * hw0, y0R = ay + prevWsy * hw0, z0R = az + prevWsz * hw0;
+      const x1L = bx - wsx * hw1, y1L = by - wsy * hw1, z1L = bz - wsz * hw1;
+      const x1R = bx + wsx * hw1, y1R = by + wsy * hw1, z1R = bz + wsz * hw1;
+      prevWsx = wsx; prevWsy = wsy; prevWsz = wsz;
 
       let vOut = vCursor * 3;
       secPositions[vOut] = x0L; secPositions[vOut + 1] = y0L; secPositions[vOut + 2] = z0L;

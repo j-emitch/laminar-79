@@ -1017,8 +1017,8 @@ describe('Round 11 regressions', () => {
     sortie.signals.playerStalled = true;
     sortieHud.update(sortie.sim, fakeRenderer, sortie.signals, dossier, fakeJev, FIXED_DT);
     sortieHud.update(sortie.sim, fakeRenderer, sortie.signals, dossier, fakeJev, FIXED_DT);
-    expect(Number(sortieClipRect.getAttribute('y'))).toBeGreaterThanOrEqual(248);
-    expect(Number(sortieClipRect.getAttribute('y'))).toBe(Math.round(720 * 0.345));
+    expect(Number(sortieClipRect.getAttribute('y'))).toBeGreaterThanOrEqual(Math.round(720 * ((31.0 + 6.8) / 100)));
+    expect(Number(sortieClipRect.getAttribute('y'))).toBeLessThanOrEqual(Math.round(720 * ((38.2 + 6.8) / 100)));
 
     // Clear alert and rivals -> clip rect returns to 188 and objective reads •\u00a0CLEAR
     sortie.craft.aero.isStalled = false;

@@ -110,9 +110,9 @@ export type HighAltMachRegime = 'NONE' | 'CLIMB_BOOST' | 'CHRONOS_DIVE' | 'STEEP
 
 export interface HighAltMachAssistResult {
   assistFactor: number; // 0..1 normalized assist envelope
-  extraAccelMs2: number; // 0..38 m/s² supplemental axial acceleration
+  extraAccelMs2: number; // 0..46 m/s² supplemental axial acceleration
   waveDragScale: number; // 1.0 (inactive) -> 0.28 (full high-alt assist)
-  targetSpeedMs: number; // 0 (inactive), else 295..330 m/s supersonic target envelope
+  targetSpeedMs: number; // 0 (inactive), else 295..330 m/s (or >= 1.04..1.09 * speedOfSoundMs when provided)
   active: boolean;
   regime: HighAltMachRegime;
 }
@@ -131,7 +131,8 @@ export function createHighAltMachAssistResult(): HighAltMachAssistResult {
 /**
  * Enables high-altitude climb boost (`altM > 0.55 * karmanM`), Chronos-X shock dive, and steep
  * atmospheric reentry (`altM >= 0.60 * karmanM`, `vy < -34`, and `speedMs >= 110` when provided)
- * to genuinely exceed Mach 1.0 (295–330 m/s) without altering low-altitude flight.
+ * to genuinely exceed Mach 1.0 (295–330 m/s, or scaled to local `speedOfSoundMs` when provided)
+ * without altering low-altitude flight.
  */
 export function computeHighAltMachAssist(
   altM: number,
@@ -140,7 +141,8 @@ export function computeHighAltMachAssist(
   isChronos: boolean,
   verticalSpeed: number,
   out?: HighAltMachAssistResult,
-  speedMs?: number
+  speedMs?: number,
+  speedOfSoundMs?: number
 ): HighAltMachAssistResult {
   const safeAlt = Number.isFinite(altM) ? Math.max(0, altM) : 0;
   const safeKarman = Number.isFinite(karmanM) && karmanM > 200 ? karmanM : REF_KARMAN_ALT_M;
@@ -188,9 +190,13 @@ export function computeHighAltMachAssist(
   }
 
   const active = assistFactor > 0;
-  const extraAccelMs2 = active ? 38 * assistFactor : 0;
+  const extraAccelMs2 = active ? 46 * assistFactor : 0;
   const waveDragScale = 1 - 0.72 * assistFactor;
-  const targetSpeedMs = active ? 295 + 35 * assistFactor : 0;
+  const machFloorMs =
+    speedOfSoundMs !== undefined && Number.isFinite(speedOfSoundMs) && speedOfSoundMs > 200
+      ? speedOfSoundMs * (1.04 + 0.05 * assistFactor)
+      : 0;
+  const targetSpeedMs = active ? Math.max(295 + 35 * assistFactor, machFloorMs) : 0;
 
   const target = out ?? createHighAltMachAssistResult();
   target.assistFactor = assistFactor;

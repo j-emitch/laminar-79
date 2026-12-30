@@ -370,12 +370,7 @@ export function routeKeyDownInto(
     return out;
   }
 
-  // 3. Global camera / atlas toggles (never conflict with aircraft Wing-Glance or Pure Flow).
-  if (code === 'F3' || (code === 'Backslash' && unmodified)) {
-    if (repeat) return setResult(out, 'none', true, true, false);
-    return setResult(out, 'toggle_first_person', true, true, false);
-  }
-
+  // 3. Global atlas toggles (never conflict with aircraft Wing-Glance or Pure Flow).
   if (code === 'F2') {
     if (repeat) return setResult(out, 'none', true, true, false);
     return setResult(out, 'toggle_atlas', true, true, false);
@@ -388,9 +383,14 @@ export function routeKeyDownInto(
     return setResult(out, 'toggle_atlas', true, true, false);
   }
 
-  // 4. When Atlas is open, block all remaining gameplay/mode/flight/Pure-Flow keys.
+  // 4. When Atlas is open, block all remaining camera/gameplay/mode/flight/Pure-Flow keys.
   if (ctx.atlasOpen) {
     return out;
+  }
+
+  if (code === 'F3' || (code === 'Backslash' && unmodified)) {
+    if (repeat) return setResult(out, 'none', true, true, false);
+    return setResult(out, 'toggle_first_person', true, true, false);
   }
 
   if (code === 'KeyV' && unmodified) {

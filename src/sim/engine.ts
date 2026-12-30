@@ -808,6 +808,13 @@ export class FluidSimEngine {
   private readonly _scratchNonGravForce: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _scratchVRel: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _scratchTorqueBody: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchVelBefore: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchAccWorld: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchIw: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchGyroTerm: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchAlphaAng: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchDv: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _beatInfoScratch = { beatPhase: 0, barIndex: 0, isDownbeatWindow: false };
 
   constructor(seed = 1979) {
     this.rng = new SeededRNG(seed);
@@ -4415,8 +4422,11 @@ export class FluidSimEngine {
     const barIndex = Math.floor(totalBeats / 4);
     // Beat window: within +/- 0.16 of a quarter-note downbeat (~80ms each side at 120 BPM)
     const distToBeat = Math.min(beatPhase, 1 - beatPhase);
-    const isDownbeatWindow = distToBeat < 0.19;
-    return { beatPhase, barIndex, isDownbeatWindow };
+    const out = this._beatInfoScratch;
+    out.beatPhase = beatPhase;
+    out.barIndex = barIndex;
+    out.isDownbeatWindow = distToBeat < 0.19;
+    return out;
   }
 
   /**
@@ -4792,12 +4802,19 @@ export class FluidSimEngine {
       }
 
       // Semi-implicit Euler 6DOF integration
-      const velocityBefore = craft.vel;
+      const velocityBefore = this._scratchVelBefore;
+      velocityBefore.x = craft.vel.x;
+      velocityBefore.y = craft.vel.y;
+      velocityBefore.z = craft.vel.z;
       // Split the shared impact from continuous forces so the pair's
       // constraint work sums to the normal energy lost, even under thrust.
       const kick = strike && (craft === pilot ? strike.player : craft === wing ? strike.wing : undefined);
       const afterContact = kick ? vAdd(velocityBefore, kick) : velocityBefore;
-      const accWorld = vScale(totalForceWorld, 1 / craft.mass);
+      const accWorld = this._scratchAccWorld;
+      const invMass = 1 / craft.mass;
+      accWorld.x = totalForceWorld.x * invMass;
+      accWorld.y = totalForceWorld.y * invMass;
+      accWorld.z = totalForceWorld.z * invMass;
       craft.vel = vAddScaled(afterContact, accWorld, dt);
       const energyBudget = forceWork(craft, wrench, afterContact, nonGravityForce, gSample.accel, dt);
 
@@ -4973,7 +4990,8 @@ export class FluidSimEngine {
             craft.tier === 'chronos_dart',
             craft.vel.y,
             this._highAltMachOut,
-            preSpeed
+            preSpeed,
+            wrench.speedOfSound
           );
           if (
             this._highAltMachOut.active &&
@@ -5219,7 +5237,10 @@ export class FluidSimEngine {
         this.airTrim.delete(craft);
       }
       const agl = clearance ?? tSample.agl;
-      const postVRel = vSub(craft.vel, centerFlow.velocity);
+      const postVRel = this._scratchVRel;
+      postVRel.x = craft.vel.x - centerFlow.velocity.x;
+      postVRel.y = craft.vel.y - centerFlow.velocity.y;
+      postVRel.z = craft.vel.z - centerFlow.velocity.z;
       const postAirspeed = vLen(postVRel);
       const cSample = this.climate.sample(
         craft.pos,
@@ -5278,18 +5299,21 @@ export class FluidSimEngine {
       energyBudget.kineticDelta = kinetic(craft.vel) - kinetic(velocityBefore);
 
       // Euler's rotational equations in principal body axes: I*wDot = tau - w x (I*w)
-      const Iw = vec3(
-        craft.inertia.x * craft.omega.x,
-        craft.inertia.y * craft.omega.y,
-        craft.inertia.z * craft.omega.z
-      );
-      const gyroTerm = vCross(craft.omega, Iw);
-      const alphaAng = vec3(
-        (torqueBody.x - gyroTerm.x) / craft.inertia.x,
-        (torqueBody.y - gyroTerm.y) / craft.inertia.y,
-        (torqueBody.z - gyroTerm.z) / craft.inertia.z
-      );
-      craft.omega = vAddScaled(craft.omega, alphaAng, dt);
+      const Iw = this._scratchIw;
+      Iw.x = craft.inertia.x * craft.omega.x;
+      Iw.y = craft.inertia.y * craft.omega.y;
+      Iw.z = craft.inertia.z * craft.omega.z;
+      const gyroTerm = this._scratchGyroTerm;
+      gyroTerm.x = craft.omega.y * Iw.z - craft.omega.z * Iw.y;
+      gyroTerm.y = craft.omega.z * Iw.x - craft.omega.x * Iw.z;
+      gyroTerm.z = craft.omega.x * Iw.y - craft.omega.y * Iw.x;
+      const alphaAng = this._scratchAlphaAng;
+      alphaAng.x = (torqueBody.x - gyroTerm.x) / craft.inertia.x;
+      alphaAng.y = (torqueBody.y - gyroTerm.y) / craft.inertia.y;
+      alphaAng.z = (torqueBody.z - gyroTerm.z) / craft.inertia.z;
+      craft.omega.x += alphaAng.x * dt;
+      craft.omega.y += alphaAng.y * dt;
+      craft.omega.z += alphaAng.z * dt;
       // Safety angular-rate cap to prevent numerical explosion on extreme wake spikes
       craft.omega.x = clamp(craft.omega.x, -5.5, 5.5);
       craft.omega.y = clamp(craft.omega.y, -4.5, 4.5);
@@ -5298,7 +5322,10 @@ export class FluidSimEngine {
       craft.quat = qIntegrateBodyOmega(craft.quat, craft.omega, dt);
 
       // Compute telemetry & dynamic-soaring shear-layer crossing detection
-      const vRelNow = vSub(craft.vel, centerFlow.velocity);
+      const vRelNow = this._scratchVRel;
+      vRelNow.x = craft.vel.x - centerFlow.velocity.x;
+      vRelNow.y = craft.vel.y - centerFlow.velocity.y;
+      vRelNow.z = craft.vel.z - centerFlow.velocity.z;
       const airspeed = vLen(vRelNow);
       const qDyn = 0.5 * centerFlow.density * airspeed * airspeed;
       // Air-relative specific energy E_s = h + V_air^2 / (2 * g_surface) uses the planet's surface gravity
@@ -5331,8 +5358,12 @@ export class FluidSimEngine {
       // Project the actual velocity impulse on the reported body axis. Remove
       // the gravity vector used by the integrator, including moving moon wells.
       const axes = bodyAxes(craft.quat);
+      const dv = this._scratchDv;
+      dv.x = craft.vel.x - velocityBefore.x;
+      dv.y = craft.vel.y - velocityBefore.y;
+      dv.z = craft.vel.z - velocityBefore.z;
       const normalAccel = dt > 0
-        ? (vDot(vSub(craft.vel, velocityBefore), axes.up) / dt - vDot(gSample.accel, axes.up)) / GRAVITY
+        ? (vDot(dv, axes.up) / dt - vDot(gSample.accel, axes.up)) / GRAVITY
         : craft.aero.gLoad;
       const feltG =
         reentryAxialG > 0 && normalAccel > -2.6
@@ -5765,134 +5796,137 @@ export class FluidSimEngine {
       const aeroDensityGate = smoothstep(0.005, 0.04, centerFlow.density);
       const suctionPumpActive =
         Boolean(craft.upgrades.laminarBoundaryPump) && aeroDensityGate > 0.05;
-      craft.aero = {
-        airspeed,
-        dynamicPressure: qDyn,
-        alpha: wrench.alpha,
-        beta: wrench.beta,
-        alphaDot: wrench.alphaDot,
-        cl: wrench.effectiveCl,
-        cd: icedCd,
-        separationX: wrench.separationX,
-        stallMargin: icedStallMargin,
-        buffet: icedBuffet,
-        gLoad: feltG,
-        energyBudget,
-        specificEnergy,
-        energyRate,
-        laminarFlowScore,
-        coandaSectors: wrench.coandaSectors,
-        wakeIntensity: Math.abs(gamma),
-        isStalled,
-        soarBoostPulse,
-        agl,
-        groundEffectFactor: wet ? 0 : tSample.groundEffectFactor,
-        ridgeLift: centerFlow.ridgeLift ?? 0,
-        leeSink: centerFlow.leeSink ?? 0,
-        rotorTurbulence: centerFlow.rotorTurbulence ?? 0,
-        venturiBoost: centerFlow.venturiBoost ?? tSample.venturiFactor,
-        localG: postGSample.localG,
-        gravityWellPull: postGSample.gravityWellPull,
-        dominantBodyDir: postGSample.dominantBodyDir,
-        dominantBodyName: postGSample.dominantBodyName,
-        slingshotPulse,
-        terrainProximityWarn,
-        forwardTerrainProfile,
-        tempC: effTempC,
-        humidity: cSample.humidity,
-        rainOnGlass: cSample.rainOnGlass,
-        mistOnGlass: cSample.mistOnGlass,
-        seaSprayOnGlass: cSample.seaSprayOnGlass,
-        frostOnGlass: effFrostOnGlass,
-        dustOnGlass: cSample.dustOnGlass,
-        inCloudFactor: cSample.inCloudFactor,
-        overWater: cSample.overWater,
-        waterDepth: tSample.waterDepth,
-        diveHeld,
-        waterfallProximity: cSample.waterfallProximity,
-        climateId: this.climate.config.id,
-        icingFactor,
-        machNumber: effMachNumber,
-        speedOfSound: wrench.speedOfSound,
-        prandtlGlauertFactor: wrench.prandtlGlauertFactor,
-        tailDownwashRad: wrench.tailDownwashRad,
-        leftWingSepX: wrench.leftWingSepX,
-        rightWingSepX: wrench.rightWingSepX,
-        wingBendLeftRad: wrench.wingBendLeftRad,
-        wingBendRightRad: wrench.wingBendRightRad,
-        wingFlutterLeftRad: wrench.wingFlutterLeftRad,
-        wingFlutterRightRad: wrench.wingFlutterRightRad,
-        dewpointC: thermo.dewpointC,
-        suctionTempC: thermo.suctionTempC,
-        condensationIntensity: thermo.condensationIntensity,
-        tipVortexCondensation: thermo.tipVortexCondensation,
-        condensationSpanFraction: thermo.condensationSpanFraction,
-        downwashSpeedMs: thermo.downwashSpeedMs,
-        surfaceWakeIntensity: thermo.surfaceWakeIntensity,
-        surfaceWakeKind: thermo.surfaceWakeKind,
-        surfaceWakeRadiusM: thermo.surfaceWakeRadiusM,
-        indicatedAirspeedMs: av.indicatedAirspeedMs,
-        trueAirspeedMs: av.trueAirspeedMs,
-        densityAltitudeM: av.densityAltitudeM,
-        pitotIcingFactor: av.pitotIceBlockage,
-        antiIceActive: antiIceOn,
-        flightLawMode: craft.controls.flightLaw,
-        bleedThrustLossFrac: av.bleedThrustLossFrac,
-        needleJitterRad: av.needleJitterRad,
-        directSunlight: solarSample.directSunlight,
-        heatShimmer: solarSample.heatShimmer,
-        throttleLever: craft.controls.throttleLever ?? craft.controls.throttle,
-        throttleDetent: prop.detentLabel,
-        boostCharge: craft._propulsion?.boostCharge ?? prop.boostCharge,
-        boostLevel: prop.boostLevel,
-        boostActive: prop.boostActive,
-        boostOverheated: prop.boostOverheated,
-        whipCarvePulse: prop.whipCarvePulse,
-        whipPrimed: prop.carve === 'released',
-        momentumChain: prop.momentumChain,
-        boostHarvestRate: prop.harvestRate,
-        cerebralPerfusion: phys.cerebralPerfusion,
-        adrenalineIntensity: phys.adrenalineIntensity,
-        greyoutFactor: phys.greyoutFactor,
-        blackoutFactor: phys.blackoutFactor,
-        redoutFactor: phys.redoutFactor,
-        earMuffleFactor: phys.earMuffleFactor,
-        glocActive: phys.glocActive,
-        glocRecovering: phys.glocRecoveryTimerSec > 0,
-        oberthWindowFactor: postGSample.oberthWindowFactor ?? 0,
-        oberthMultiplier: postGSample.inPeriapsisSlingshotZone ? oberthMultiplierNow : 1.0,
-        tidalSaddleFactor: postGSample.tidalSaddleFactor ?? 0,
-        binaryTidalStrength: postGSample.binaryTidalStrength ?? 0,
-        dominantBodyCircularSpeed: postGSample.dominantBodyCircularSpeed ?? 0,
-        slingshotChain: craft.isPlayer ? this.slingshotChain : 0,
-        reentryHeatFactor: aeroBreakout.reentryHeatFactor,
-        maxQFactor: aeroBreakout.maxQFactor,
-        karmanFraction: aeroBreakout.karmanFraction,
-        atmosphereLayer,
-        entryCorridor,
-        breakoutDeltaVMs,
-        agsmActive: phys.agsmActive,
-        pilotStamina: phys.stamina,
-        pilotHeartRateBpm: phys.heartRateBpm,
-        pilotBreathRateHz: phys.breathRateHz,
-        pilotThermalStress: phys.thermalStress,
-        motorSteadiness: phys.motorSteadiness,
-        flowChainRank: seqState.chainRank,
-        flowChainTimer: seqState.chainTimer,
-        lastSkillSequence: seqState.lastSequence,
-        timingGrade: seqState.timingGrade,
-        suctionPumpActive,
-        shockCompression:
-          craft.tier === 'chronos_dart' ? craft.controls.signature * aeroDensityGate : 0,
-        hydrofoilTrim:
-          craft.tier === 'chronos_dart' && cSample.overWater && (tSample.agl <= 8.0 || wet)
-            ? craft.controls.signature
-            : 0,
-        boundaryLayerSuction: craft.upgrades.laminarBoundaryPump ? aeroDensityGate : 0,
-        worldVolcanicFactor,
-        worldAuroraFactor,
-        nearArchThread: nearArchOrGap,
-      };
+      let aero = craft.aero;
+      if (!aero) {
+        aero = {} as AircraftState['aero'];
+        craft.aero = aero;
+      }
+      aero.airspeed = airspeed;
+      aero.dynamicPressure = qDyn;
+      aero.alpha = wrench.alpha;
+      aero.beta = wrench.beta;
+      aero.alphaDot = wrench.alphaDot;
+      aero.cl = wrench.effectiveCl;
+      aero.cd = icedCd;
+      aero.separationX = wrench.separationX;
+      aero.stallMargin = icedStallMargin;
+      aero.buffet = icedBuffet;
+      aero.gLoad = feltG;
+      aero.energyBudget = energyBudget;
+      aero.specificEnergy = specificEnergy;
+      aero.energyRate = energyRate;
+      aero.laminarFlowScore = laminarFlowScore;
+      aero.coandaSectors = wrench.coandaSectors;
+      aero.wakeIntensity = Math.abs(gamma);
+      aero.isStalled = isStalled;
+      aero.soarBoostPulse = soarBoostPulse;
+      aero.agl = agl;
+      aero.groundEffectFactor = wet ? 0 : tSample.groundEffectFactor;
+      aero.ridgeLift = centerFlow.ridgeLift ?? 0;
+      aero.leeSink = centerFlow.leeSink ?? 0;
+      aero.rotorTurbulence = centerFlow.rotorTurbulence ?? 0;
+      aero.venturiBoost = centerFlow.venturiBoost ?? tSample.venturiFactor;
+      aero.localG = postGSample.localG;
+      aero.gravityWellPull = postGSample.gravityWellPull;
+      aero.dominantBodyDir = postGSample.dominantBodyDir;
+      aero.dominantBodyName = postGSample.dominantBodyName;
+      aero.slingshotPulse = slingshotPulse;
+      aero.terrainProximityWarn = terrainProximityWarn;
+      aero.forwardTerrainProfile = forwardTerrainProfile;
+      aero.tempC = effTempC;
+      aero.humidity = cSample.humidity;
+      aero.rainOnGlass = cSample.rainOnGlass;
+      aero.mistOnGlass = cSample.mistOnGlass;
+      aero.seaSprayOnGlass = cSample.seaSprayOnGlass;
+      aero.frostOnGlass = effFrostOnGlass;
+      aero.dustOnGlass = cSample.dustOnGlass;
+      aero.inCloudFactor = cSample.inCloudFactor;
+      aero.overWater = cSample.overWater;
+      aero.waterDepth = tSample.waterDepth;
+      aero.diveHeld = diveHeld;
+      aero.waterfallProximity = cSample.waterfallProximity;
+      aero.climateId = this.climate.config.id;
+      aero.icingFactor = icingFactor;
+      aero.machNumber = effMachNumber;
+      aero.speedOfSound = wrench.speedOfSound;
+      aero.prandtlGlauertFactor = wrench.prandtlGlauertFactor;
+      aero.tailDownwashRad = wrench.tailDownwashRad;
+      aero.leftWingSepX = wrench.leftWingSepX;
+      aero.rightWingSepX = wrench.rightWingSepX;
+      aero.wingBendLeftRad = wrench.wingBendLeftRad;
+      aero.wingBendRightRad = wrench.wingBendRightRad;
+      aero.wingFlutterLeftRad = wrench.wingFlutterLeftRad;
+      aero.wingFlutterRightRad = wrench.wingFlutterRightRad;
+      aero.dewpointC = thermo.dewpointC;
+      aero.suctionTempC = thermo.suctionTempC;
+      aero.condensationIntensity = thermo.condensationIntensity;
+      aero.tipVortexCondensation = thermo.tipVortexCondensation;
+      aero.condensationSpanFraction = thermo.condensationSpanFraction;
+      aero.downwashSpeedMs = thermo.downwashSpeedMs;
+      aero.surfaceWakeIntensity = thermo.surfaceWakeIntensity;
+      aero.surfaceWakeKind = thermo.surfaceWakeKind;
+      aero.surfaceWakeRadiusM = thermo.surfaceWakeRadiusM;
+      aero.indicatedAirspeedMs = av.indicatedAirspeedMs;
+      aero.trueAirspeedMs = av.trueAirspeedMs;
+      aero.densityAltitudeM = av.densityAltitudeM;
+      aero.pitotIcingFactor = av.pitotIceBlockage;
+      aero.antiIceActive = antiIceOn;
+      aero.flightLawMode = craft.controls.flightLaw;
+      aero.bleedThrustLossFrac = av.bleedThrustLossFrac;
+      aero.needleJitterRad = av.needleJitterRad;
+      aero.directSunlight = solarSample.directSunlight;
+      aero.heatShimmer = solarSample.heatShimmer;
+      aero.throttleLever = craft.controls.throttleLever ?? craft.controls.throttle;
+      aero.throttleDetent = prop.detentLabel;
+      aero.boostCharge = craft._propulsion?.boostCharge ?? prop.boostCharge;
+      aero.boostLevel = prop.boostLevel;
+      aero.boostActive = prop.boostActive;
+      aero.boostOverheated = prop.boostOverheated;
+      aero.whipCarvePulse = prop.whipCarvePulse;
+      aero.whipPrimed = prop.carve === 'released';
+      aero.momentumChain = prop.momentumChain;
+      aero.boostHarvestRate = prop.harvestRate;
+      aero.cerebralPerfusion = phys.cerebralPerfusion;
+      aero.adrenalineIntensity = phys.adrenalineIntensity;
+      aero.greyoutFactor = phys.greyoutFactor;
+      aero.blackoutFactor = phys.blackoutFactor;
+      aero.redoutFactor = phys.redoutFactor;
+      aero.earMuffleFactor = phys.earMuffleFactor;
+      aero.glocActive = phys.glocActive;
+      aero.glocRecovering = phys.glocRecoveryTimerSec > 0;
+      aero.oberthWindowFactor = postGSample.oberthWindowFactor ?? 0;
+      aero.oberthMultiplier = postGSample.inPeriapsisSlingshotZone ? oberthMultiplierNow : 1.0;
+      aero.tidalSaddleFactor = postGSample.tidalSaddleFactor ?? 0;
+      aero.binaryTidalStrength = postGSample.binaryTidalStrength ?? 0;
+      aero.dominantBodyCircularSpeed = postGSample.dominantBodyCircularSpeed ?? 0;
+      aero.slingshotChain = craft.isPlayer ? this.slingshotChain : 0;
+      aero.reentryHeatFactor = aeroBreakout.reentryHeatFactor;
+      aero.maxQFactor = aeroBreakout.maxQFactor;
+      aero.karmanFraction = aeroBreakout.karmanFraction;
+      aero.atmosphereLayer = atmosphereLayer;
+      aero.entryCorridor = entryCorridor;
+      aero.breakoutDeltaVMs = breakoutDeltaVMs;
+      aero.agsmActive = phys.agsmActive;
+      aero.pilotStamina = phys.stamina;
+      aero.pilotHeartRateBpm = phys.heartRateBpm;
+      aero.pilotBreathRateHz = phys.breathRateHz;
+      aero.pilotThermalStress = phys.thermalStress;
+      aero.motorSteadiness = phys.motorSteadiness;
+      aero.flowChainRank = seqState.chainRank;
+      aero.flowChainTimer = seqState.chainTimer;
+      aero.lastSkillSequence = seqState.lastSequence;
+      aero.timingGrade = seqState.timingGrade;
+      aero.suctionPumpActive = suctionPumpActive;
+      aero.shockCompression =
+        craft.tier === 'chronos_dart' ? craft.controls.signature * aeroDensityGate : 0;
+      aero.hydrofoilTrim =
+        craft.tier === 'chronos_dart' && cSample.overWater && (tSample.agl <= 8.0 || wet)
+          ? craft.controls.signature
+          : 0;
+      aero.boundaryLayerSuction = craft.upgrades.laminarBoundaryPump ? aeroDensityGate : 0;
+      aero.worldVolcanicFactor = worldVolcanicFactor;
+      aero.worldAuroraFactor = worldAuroraFactor;
+      aero.nearArchThread = nearArchOrGap;
     }
 
     if (this.vehicleMode === 'on_foot') {

@@ -173,6 +173,8 @@ export interface WorldInteractionsNearShadowUniforms {
   uNearSunShadowMatrix: { value: THREE.Matrix4 };
   uHasNearSunShadow: { value: number };
   uShadowTapCount: { value: number };
+  uNearShadowCenter: { value: THREE.Vector3 };
+  uNearShadowRadius: { value: number };
 }
 
 export interface WorldInteractionsVisualHandle {
@@ -490,6 +492,8 @@ export const THIN_ICE_FRAG = /* glsl */ `
   uniform mat4 uNearSunShadowMatrix;
   uniform float uHasNearSunShadow;
   uniform float uShadowTapCount;
+  uniform vec3 uNearShadowCenter;
+  uniform float uNearShadowRadius;
 
   varying vec2 vLocalXZ;
   varying vec3 vTint;
@@ -515,9 +519,19 @@ export const THIN_ICE_FRAG = /* glsl */ `
     vec3 worldPos,
     vec3 worldNormal,
     vec3 sunDir,
-    float shadowTapCount
+    float shadowTapCount,
+    vec3 nearShadowCenter,
+    float nearShadowRadius
   ) {
     if (hasNearShadow < 0.5) return 1.0;
+
+    float edgeFade = 1.0;
+    if (nearShadowRadius > 0.0) {
+      float rad = max(nearShadowRadius, 4.0);
+      float distXZ = length(worldPos.xz - nearShadowCenter.xz);
+      if (distXZ >= rad) return 1.0;
+      edgeFade = 1.0 - smoothstep(rad * 0.78, rad, distXZ);
+    }
 
     float ndl = clamp(dot(worldNormal, sunDir), 0.0, 1.0);
     float ndlFade = smoothstep(0.06, 0.24, ndl);
@@ -533,6 +547,7 @@ export const THIN_ICE_FRAG = /* glsl */ `
     vec2 ndcXY = proj.xy * 2.0 - 1.0;
     float maxEdge = max(max(abs(ndcXY.x), abs(ndcXY.y)), abs(proj.z * 2.0 - 1.0));
     if (maxEdge >= 0.995) return 1.0;
+    float boxFade = 1.0 - smoothstep(0.82, 0.995, maxEdge);
 
     float bias = 0.00035 + 0.00030 * slopeTan;
     float currentDepth = proj.z - bias;
@@ -552,7 +567,7 @@ export const THIN_ICE_FRAG = /* glsl */ `
       float d = dot(texture2D(nearShadowMap, proj.xy + offset), TI_SHADOW_UNPACK);
       litSum += step(currentDepth, d);
     }
-    return mix(1.0, litSum / tapF, ndlFade);
+    return mix(1.0, litSum / tapF, ndlFade * edgeFade * boxFade);
   }
 
   vec2 hash22(vec2 p) {
@@ -659,7 +674,9 @@ export const THIN_ICE_FRAG = /* glsl */ `
       vWorldPos,
       iceN,
       sunDirN,
-      uShadowTapCount
+      uShadowTapCount,
+      uNearShadowCenter,
+      uNearShadowRadius
     );
     float contactAO = aoEvalContactOccluders(vWorldPos, iceN);
     float hemi = 0.5 + 0.5 * iceN.y;
@@ -1553,6 +1570,8 @@ function applyPbrFogClipPatch(
         shader.uniforms.uNearSunShadowMatrix = opts.nearShadowUniforms.uNearSunShadowMatrix;
         shader.uniforms.uHasNearSunShadow = opts.nearShadowUniforms.uHasNearSunShadow;
         shader.uniforms.uShadowTapCount = opts.nearShadowUniforms.uShadowTapCount;
+        shader.uniforms.uNearShadowCenter = opts.nearShadowUniforms.uNearShadowCenter;
+        shader.uniforms.uNearShadowRadius = opts.nearShadowUniforms.uNearShadowRadius;
       }
     }
 
@@ -1619,6 +1638,8 @@ uniform sampler2D uNearSunShadowMap;
 uniform mat4 uNearSunShadowMatrix;
 uniform float uHasNearSunShadow;
 uniform float uShadowTapCount;
+uniform vec3 uNearShadowCenter;
+uniform float uNearShadowRadius;
 
 const vec4 WI_SHADOW_UNPACK = vec4(
   255.0 / 256.0,
@@ -1629,6 +1650,13 @@ const vec4 WI_SHADOW_UNPACK = vec4(
 
 float wiEvalNearSunShadow(vec3 worldPos, vec3 worldNormal, vec3 sunDir) {
   if (uHasNearSunShadow < 0.5) return 1.0;
+  float edgeFade = 1.0;
+  if (uNearShadowRadius > 0.0) {
+    float rad = max(uNearShadowRadius, 4.0);
+    float distXZ = length(worldPos.xz - uNearShadowCenter.xz);
+    if (distXZ >= rad) return 1.0;
+    edgeFade = 1.0 - smoothstep(rad * 0.78, rad, distXZ);
+  }
   vec3 wn = normalize(worldNormal + vec3(0.0, 1e-6, 0.0));
   vec3 sd = normalize(sunDir + vec3(0.0, 1e-6, 0.0));
   float ndl = clamp(dot(wn, sd), 0.0, 1.0);
@@ -1642,6 +1670,7 @@ float wiEvalNearSunShadow(vec3 worldPos, vec3 worldNormal, vec3 sunDir) {
   vec2 ndcXY = proj.xy * 2.0 - 1.0;
   float maxEdge = max(max(abs(ndcXY.x), abs(ndcXY.y)), abs(proj.z * 2.0 - 1.0));
   if (maxEdge >= 0.995) return 1.0;
+  float boxFade = 1.0 - smoothstep(0.82, 0.995, maxEdge);
   float bias = 0.00035 + 0.00030 * slopeTan;
   float currentDepth = proj.z - bias;
   float spread = 1.45 / 1024.0;
@@ -1658,7 +1687,7 @@ float wiEvalNearSunShadow(vec3 worldPos, vec3 worldNormal, vec3 sunDir) {
     float d = dot(texture2D(uNearSunShadowMap, proj.xy + offset), WI_SHADOW_UNPACK);
     litSum += step(currentDepth, d);
   }
-  return mix(1.0, litSum / tapF, ndlFade);
+  return mix(1.0, litSum / tapF, ndlFade * edgeFade * boxFade);
 }
 `
       : '';
@@ -1879,6 +1908,8 @@ export function buildWorldInteractionsVisual(
     uNearSunShadowMatrix: nearCfg?.uNearSunShadowMatrix ?? { value: new THREE.Matrix4() },
     uHasNearSunShadow: nearCfg?.uHasNearSunShadow ?? { value: 0.0 },
     uShadowTapCount: nearCfg?.uShadowTapCount ?? { value: 9.0 },
+    uNearShadowCenter: nearCfg?.uNearShadowCenter ?? { value: new THREE.Vector3() },
+    uNearShadowRadius: nearCfg?.uNearShadowRadius ?? { value: 0.0 },
   };
   const kineticTimeUniform = { value: 0 };
 
@@ -2152,6 +2183,8 @@ export function buildWorldInteractionsVisual(
         uNearSunShadowMatrix: nearShadowUniforms.uNearSunShadowMatrix,
         uHasNearSunShadow: nearShadowUniforms.uHasNearSunShadow,
         uShadowTapCount: nearShadowUniforms.uShadowTapCount,
+        uNearShadowCenter: nearShadowUniforms.uNearShadowCenter,
+        uNearShadowRadius: nearShadowUniforms.uNearShadowRadius,
         uContactOccluders: contactAOUniforms.uContactOccluders,
         uContactFade: contactAOUniforms.uContactFade,
       },
@@ -2377,13 +2410,30 @@ export function buildWorldInteractionsVisual(
     shadowMatrix: THREE.Matrix4,
     enabled: boolean,
     shadowTapCountOrCenter?: number | { x: number; y: number; z: number } | null,
-    _radiusM?: number
+    radiusM?: number
   ): void => {
     if (disposed) return;
     nearShadowUniforms.uNearSunShadowMap.value = shadowMap ?? getLocalDummyShadowMap();
     nearShadowUniforms.uNearSunShadowMatrix.value.copy(shadowMatrix);
     nearShadowUniforms.uHasNearSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
-    if (typeof shadowTapCountOrCenter === 'number' && Number.isFinite(shadowTapCountOrCenter)) {
+    if (
+      shadowTapCountOrCenter &&
+      typeof shadowTapCountOrCenter === 'object' &&
+      Number.isFinite(shadowTapCountOrCenter.x) &&
+      Number.isFinite(shadowTapCountOrCenter.y) &&
+      Number.isFinite(shadowTapCountOrCenter.z)
+    ) {
+      nearShadowUniforms.uNearShadowCenter.value.set(
+        shadowTapCountOrCenter.x,
+        shadowTapCountOrCenter.y,
+        shadowTapCountOrCenter.z
+      );
+      if (typeof radiusM === 'number' && Number.isFinite(radiusM) && radiusM > 0) {
+        nearShadowUniforms.uNearShadowRadius.value = radiusM;
+      } else if (nearShadowUniforms.uNearShadowRadius.value <= 0) {
+        nearShadowUniforms.uNearShadowRadius.value = 18.0;
+      }
+    } else if (typeof shadowTapCountOrCenter === 'number' && Number.isFinite(shadowTapCountOrCenter)) {
       setShadowTapCount(shadowTapCountOrCenter);
     }
   };

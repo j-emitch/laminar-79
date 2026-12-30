@@ -20,6 +20,7 @@ import {
   PARKOUR_PURE_FLOW_DIM_FACTOR,
   PARKOUR_THERMAL_PLUME_FRAG,
   PARKOUR_THERMAL_PLUME_VERT,
+  VINE_ROPE_TAIL_EXT_M,
   buildParkourMeshes,
   resolveDiegeticCue,
   type ActiveVinePendulum,
@@ -216,12 +217,12 @@ describe('parkourMeshes', () => {
     expect(handle.vineArchMesh?.count).toBe(1);
     expect(handle.thermalPlumeMesh?.count).toBe(1);
 
-    // Rope hangs down by exact ropeLength from anchor underside
+    // Rope hangs down by exact ropeLength + VINE_ROPE_TAIL_EXT_M real braided tail from anchor underside
     const ropeBounds = getInstanceWorldYBounds(handle.vineRopeMesh!, 0);
     const beamBottomY = narrowVine.obb.cy - narrowVine.obb.hy;
     expect(ropeBounds.maxY).toBeGreaterThanOrEqual(beamBottomY);
     expect(ropeBounds.maxY).toBeLessThanOrEqual(narrowVine.deckY);
-    expect(Math.abs(ropeBounds.maxY - ropeBounds.minY - narrowVine.ropeLength)).toBeLessThanOrEqual(0.02);
+    expect(Math.abs(ropeBounds.maxY - ropeBounds.minY - (narrowVine.ropeLength + VINE_ROPE_TAIL_EXT_M))).toBeLessThanOrEqual(0.02);
 
     // Widened stanchions clear the swing lane (>= 3.5m inner clear gap)
     const m0 = new THREE.Matrix4();
@@ -1032,9 +1033,10 @@ describe('parkourMeshes', () => {
       control.update(0.05);
 
       const tipA = getTip(ropeMesh, 0);
-      const expX = anchorAX + ndx * vineA.ropeLength * Math.sin(theta);
-      const expY = anchorAY - vineA.ropeLength * Math.cos(theta);
-      const expZ = anchorAZ + ndz * vineA.ropeLength * Math.sin(theta);
+      const renderedLenA = vineA.ropeLength + VINE_ROPE_TAIL_EXT_M;
+      const expX = anchorAX + ndx * renderedLenA * Math.sin(theta);
+      const expY = anchorAY - renderedLenA * Math.cos(theta);
+      const expZ = anchorAZ + ndz * renderedLenA * Math.sin(theta);
       expect(tipA.x).toBeCloseTo(expX, 4);
       expect(tipA.y).toBeCloseTo(expY, 4);
       expect(tipA.z).toBeCloseTo(expZ, 4);

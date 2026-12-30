@@ -1,4 +1,4 @@
-import { bodyAxes, clamp, vDot, vLen, vSub } from './math';
+import { clamp } from './math';
 import type { AircraftState, EncounterRuntimeState, HonorEvent } from './types';
 
 export interface CombatStepOutcome {
@@ -7,19 +7,25 @@ export interface CombatStepOutcome {
   newHonorEvents: HonorEvent[];
 }
 
+const EMPTY_HONOR_EVENTS: HonorEvent[] = [];
+
 function recordHonor(
   encounter: EncounterRuntimeState,
-  out: HonorEvent[],
+  out: HonorEvent[] | null,
   simTime: number,
   kind: HonorEvent['kind'],
   delta: number,
   description: string
-): void {
+): HonorEvent[] {
   encounter.honorScore = clamp(encounter.honorScore + delta, 0, 100);
   const evt: HonorEvent = { time: simTime, kind, delta, description };
   encounter.honorEvents.push(evt);
   if (encounter.honorEvents.length > 32) encounter.honorEvents.shift();
-  out.push(evt);
+  if (out) {
+    out.push(evt);
+    return out;
+  }
+  return [evt];
 }
 
 /**
@@ -38,11 +44,17 @@ export function stepCombatAndHonor(
   honorCooldowns: Map<string, number>,
   salute: boolean
 ): CombatStepOutcome {
-  const newHonorEvents: HonorEvent[] = [];
+  let newHonorEvents: HonorEvent[] | null = null;
   let playerHitConfirmed = false;
   let playerResonanceLocking = false;
 
-  const player = aircraft.find((a) => a.isPlayer);
+  let player: AircraftState | undefined;
+  for (let i = 0; i < aircraft.length; i++) {
+    if (aircraft[i].isPlayer) {
+      player = aircraft[i];
+      break;
+    }
+  }
 
   // Decay cooldowns
   for (const [k, v] of honorCooldowns.entries()) {
@@ -51,11 +63,12 @@ export function stepCombatAndHonor(
   }
 
   // 1. Evaluate Disc Hit Honor Implications
-  for (const hit of recentDiscHits) {
+  for (let i = 0; i < recentDiscHits.length; i++) {
+    const hit = recentDiscHits[i];
     if (player && hit.ownerId === player.id) {
       playerHitConfirmed = true;
       if (hit.wasTargetStalled && !honorCooldowns.has('struck_stalled')) {
-        recordHonor(
+        newHonorEvents = recordHonor(
           encounter,
           newHonorEvents,
           simTime,
@@ -71,7 +84,7 @@ export function stepCombatAndHonor(
   // 2. Physical Wing-Rock Salute Detection (rapid A-D-A)
   if (player && salute && !honorCooldowns.has('salute')) {
     encounter.saluteAcknowledged = true;
-    recordHonor(
+    newHonorEvents = recordHonor(
       encounter,
       newHonorEvents,
       simTime,
@@ -83,14 +96,21 @@ export function stepCombatAndHonor(
   }
 
   // 3. Resonance Lock & Wake-as-Weapon for every active craft
-  for (const attacker of aircraft) {
+  for (let i = 0; i < aircraft.length; i++) {
+    const attacker = aircraft[i];
     if (attacker.decohered) {
       attacker.lockProgress = 0;
       attacker.lockedTargetId = null;
       continue;
     }
 
-    const axes = bodyAxes(attacker.quat);
+    const qx = attacker.quat.x;
+    const qy = attacker.quat.y;
+    const qz = attacker.quat.z;
+    const qw = attacker.quat.w;
+    const fwdX = -2 * (qx * qz + qw * qy);
+    const fwdY = 2 * (qw * qx - qy * qz);
+    const fwdZ = -(1 - 2 * (qx * qx + qy * qy));
     let bestTarget: AircraftState | null = null;
     let bestScore = -1;
 
@@ -98,15 +118,18 @@ export function stepCombatAndHonor(
     const laminarReady = attacker.aero.stallMargin > 0.3 && !attacker.aero.isStalled;
 
     if (attacker.controls.resonanceLock && laminarReady) {
-      for (const target of aircraft) {
+      for (let j = 0; j < aircraft.length; j++) {
+        const target = aircraft[j];
         if (target.id === attacker.id || target.decohered) continue;
         if (target.isPlayer === attacker.isPlayer) continue; // Don't lock teammates
 
-        const toTarget = vSub(target.pos, attacker.pos);
-        const dist = vLen(toTarget);
+        const dx = target.pos.x - attacker.pos.x;
+        const dy = target.pos.y - attacker.pos.y;
+        const dz = target.pos.z - attacker.pos.z;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (dist < 15 || dist > 540) continue;
 
-        const cosAngle = vDot(axes.forward, toTarget) / dist;
+        const cosAngle = (fwdX * dx + fwdY * dy + fwdZ * dz) / dist;
         // 19-degree lock cone (cos(19 deg) ≈ 0.9455)
         if (cosAngle >= 0.945) {
           const score = cosAngle * 2 - dist / 600;
@@ -141,7 +164,7 @@ export function stepCombatAndHonor(
         if (attacker.isPlayer) {
           playerResonanceLocking = true;
           if (bestTarget.aero.isStalled && !honorCooldowns.has('struck_stalled')) {
-            recordHonor(
+            newHonorEvents = recordHonor(
               encounter,
               newHonorEvents,
               simTime,
@@ -167,7 +190,7 @@ export function stepCombatAndHonor(
         if (attacker.harmony <= 0) attacker.decohered = true;
 
         if (!honorCooldowns.has('wake_tumble')) {
-          recordHonor(
+          newHonorEvents = recordHonor(
             encounter,
             newHonorEvents,
             simTime,
@@ -182,14 +205,17 @@ export function stepCombatAndHonor(
 
     // 5. Honorable Grace Check: Player flies cleanly near a stalled rival WITHOUT locking or firing
     if (!attacker.isPlayer && player && attacker.aero.isStalled && !attacker.decohered) {
-      const dist = vLen(vSub(attacker.pos, player.pos));
+      const dx = attacker.pos.x - player.pos.x;
+      const dy = attacker.pos.y - player.pos.y;
+      const dz = attacker.pos.z - player.pos.z;
+      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (
         dist < 240 &&
         !player.controls.resonanceLock &&
         player.discCooldown <= 0 &&
         !honorCooldowns.has('spared_stalled')
       ) {
-        recordHonor(
+        newHonorEvents = recordHonor(
           encounter,
           newHonorEvents,
           simTime,
@@ -205,6 +231,6 @@ export function stepCombatAndHonor(
   return {
     playerHitConfirmed,
     playerResonanceLocking,
-    newHonorEvents,
+    newHonorEvents: newHonorEvents ?? EMPTY_HONOR_EVENTS,
   };
 }

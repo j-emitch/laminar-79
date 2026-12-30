@@ -2121,6 +2121,9 @@ interface ThermalPlumeEntry {
   heatStrength: number;
 }
 
+/** Extra braided vine rope tail (m) hanging past physics `ropeEnd` so lower-hand grip vertices rest on real braided rope. */
+export const VINE_ROPE_TAIL_EXT_M = 0.18;
+
 const VINE_RELEASE_DECAY_PER_SEC = 4.5;
 
 function writeVineRopeMatrix(
@@ -2178,7 +2181,7 @@ function writeVineRopeMatrix(
     }
   }
 
-  _scale.set(1.0, entry.length, 1.0);
+  _scale.set(1.0, entry.length + VINE_ROPE_TAIL_EXT_M, 1.0);
   _mat4.compose(_pos, _quat, _scale);
 }
 
@@ -2578,7 +2581,7 @@ export function buildParkourMeshes(
       ropeCueArray[off] = e.cueStrength;
       ropeCueArray[off + 1] = e.styleCode;
       ropeCueArray[off + 2] = e.wetness;
-      ropeCueArray[off + 3] = e.length;
+      ropeCueArray[off + 3] = e.length + VINE_ROPE_TAIL_EXT_M;
       ropeGroundArray[i] = -1.0;
     }
 

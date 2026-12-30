@@ -7694,6 +7694,9 @@ export class WorldRenderer {
       this.aeroVisualHints,
       inAircraftAeroMode ? (spaceTel?.maxQ?.condensationCollar ?? 0) : 0
     );
+    if (!inAircraftAeroMode) {
+      this.syncVisorAndStreaksVisibility();
+    }
 
     // 9. Update Biot-Savart Twisted Neon Wake Vortices & Crow Rings
     this.updateVortexVisuals(sim, player, signals.simTime);
