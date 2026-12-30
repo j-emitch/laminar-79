@@ -660,7 +660,7 @@ describe('discoveryAtlas', () => {
     }
   });
 
-  it('makes Pelagia submerged recorder_buoy props reachable and completable from surface swimming', () => {
+  it('requires free-diving to reach and complete deep Pelagia submerged recorder_buoy props (> 4.5m)', () => {
     const rt = new RegionTerrain(getTerrainPreset('saturnia_spires'));
     rt.extended = true;
     const reg = buildWorldInteractables(
@@ -676,22 +676,30 @@ describe('discoveryAtlas', () => {
       expect(buoy.submerged).toBe(true);
       expect(buoy.waterHeight).toBeGreaterThan(buoy.pos.y + 5);
 
-      // Surface swimming directly above buoy within interactRadius
+      // Surface swimming directly above deep buoy (> 4.5m submerged) must NOT allow salvage.
       findNearestInteractable(out, reg, {
         x: buoy.pos.x + 2.0,
         y: buoy.waterHeight,
         z: buoy.pos.z,
       });
-      expect(out.found, `${id} found while surface swimming`).toBe(true);
+      expect(out.found, `${id} unreachable from water surface`).toBe(false);
+
+      // Free-diving down to the buoy depth reaches and completes it cleanly.
+      findNearestInteractable(out, reg, {
+        x: buoy.pos.x + 2.0,
+        y: buoy.pos.y,
+        z: buoy.pos.z,
+      });
+      expect(out.found, `${id} found while diving`).toBe(true);
       expect(out.item).toBe(buoy);
-      expect(out.canInteract, `${id} canInteract while surface swimming`).toBe(true);
+      expect(out.canInteract, `${id} canInteract while diving`).toBe(true);
 
       // Completing [E] interaction with scanner succeeds cleanly
       let completed = false;
       for (let i = 0; i < 80; i++) {
         if (stepInteractableAction(buoy, 0.05, true, 'scanner')) completed = true;
       }
-      expect(completed, `${id} completes from surface`).toBe(true);
+      expect(completed, `${id} completes while diving`).toBe(true);
       expect(buoy.completed).toBe(true);
 
       // Not reachable high overhead in flight

@@ -814,6 +814,15 @@ export class FluidSimEngine {
   private readonly _scratchGyroTerm: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _scratchAlphaAng: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _scratchDv: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchFwd: Vec3 = { x: 0, y: 0, z: -1 };
+  private readonly _scratchRingPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchLeftTip: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _scratchRightTip: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _combatResultScratch: CombatStepOutcome = {
+    playerHitConfirmed: false,
+    playerResonanceLocking: false,
+    newHonorEvents: [],
+  };
   private readonly _beatInfoScratch = { beatPhase: 0, barIndex: 0, isDownbeatWindow: false };
 
   constructor(seed = 1979) {
@@ -4888,9 +4897,18 @@ export class FluidSimEngine {
           1.65
         );
         if (effOberthThrottle > 0.55 && tangencyQuality > 0 && speedWorld > 25 && deltaPhi > 10) {
-          const preAxes = bodyAxes(craft.quat);
-          const vHat = vScale(craft.vel, 1 / speedWorld);
-          const progradeAlign = clamp(vDot(preAxes.forward, vHat), 0, 1);
+          const qx = craft.quat.x;
+          const qy = craft.quat.y;
+          const qz = craft.quat.z;
+          const qw = craft.quat.w;
+          const fx = -2 * (qx * qz + qw * qy);
+          const fy = 2 * (qw * qx - qy * qz);
+          const fz = -(1 - 2 * (qx * qx + qy * qy));
+          const progradeAlign = clamp(
+            (fx * craft.vel.x + fy * craft.vel.y + fz * craft.vel.z) / speedWorld,
+            0,
+            1
+          );
           if (progradeAlign > 0.35) {
             const thrustFrac = clamp((effOberthThrottle - 0.55) / 0.45, 0, 1.65);
             const nomThrust = CRAFT_SPECS[craft.tier].maxThrust;
@@ -4920,6 +4938,7 @@ export class FluidSimEngine {
             );
             const effectiveOberthAccel = oberthAccel * speedHeadroom;
             if (effectiveOberthAccel > 0.05) {
+              const vHat = vScale(craft.vel, 1 / speedWorld);
               const beforeBurn = kinetic(craft.vel);
               craft.vel = vAddScaled(craft.vel, vHat, effectiveOberthAccel * dt);
               energyBudget.oberthAssist = kinetic(craft.vel) - beforeBurn;
@@ -4993,6 +5012,11 @@ export class FluidSimEngine {
             preSpeed,
             wrench.speedOfSound
           );
+          const isActiveChronosDive =
+            craft.tier === 'chronos_dart' &&
+            (this._highAltMachOut.regime === 'CHRONOS_DIVE' ||
+              this._highAltMachOut.regime === 'STEEP_REENTRY') &&
+            (craft.controls.throttle >= 0.75 || prop.boostActive || craft.controls.pitch < -0.25);
           if (
             this._highAltMachOut.active &&
             this._highAltMachOut.extraAccelMs2 > 0 &&
@@ -5006,7 +5030,12 @@ export class FluidSimEngine {
             const fy = 2 * (qw * qx - qy * qz);
             const fz = -(1 - 2 * (qx * qx + qy * qy));
             const maxStepDv = this._highAltMachOut.targetSpeedMs - preSpeed;
-            const dv = Math.min(this._highAltMachOut.extraAccelMs2 * dt, maxStepDv);
+            const effectiveExtraAccel = isActiveChronosDive
+              ? 98 * this._highAltMachOut.assistFactor
+              : this._highAltMachOut.regime === 'CHRONOS_DIVE'
+                ? 46 * this._highAltMachOut.assistFactor
+                : this._highAltMachOut.extraAccelMs2;
+            const dv = Math.min(effectiveExtraAccel * dt, maxStepDv);
             const beforeMach = kinetic(craft.vel);
             craft.vel.x += fx * dv;
             craft.vel.y += fy * dv;
@@ -5074,9 +5103,18 @@ export class FluidSimEngine {
             this._reentryForcesOut,
             estAeroNormalG
           );
+          const isActiveChronosDive =
+            craft.tier === 'chronos_dart' &&
+            (this._highAltMachOut.regime === 'CHRONOS_DIVE' ||
+              this._highAltMachOut.regime === 'STEEP_REENTRY') &&
+            (craft.controls.throttle >= 0.75 || prop.boostActive || craft.controls.pitch < -0.25);
+          const dragSurgeAccel =
+            isActiveChronosDive && craft.pos.y < 0.90 * atmoProfile.karmanAltitudeM
+              ? this._reentryForcesOut.dragSurgeAccel * 0.22
+              : this._reentryForcesOut.dragSurgeAccel;
           const dragDv =
-            this._reentryForcesOut.dragSurgeAccel > 0 && curSpeed > 1
-              ? Math.min(this._reentryForcesOut.dragSurgeAccel * dt, curSpeed * 0.25)
+            dragSurgeAccel > 0 && curSpeed > 1
+              ? Math.min(dragSurgeAccel * dt, curSpeed * 0.25)
               : 0;
           const skipDv = this._reentryForcesOut.skipLiftAccel * dt;
           if (dragDv > 0 || skipDv > 0) {
@@ -5357,20 +5395,43 @@ export class FluidSimEngine {
 
       // Project the actual velocity impulse on the reported body axis. Remove
       // the gravity vector used by the integrator, including moving moon wells.
-      const axes = bodyAxes(craft.quat);
+      const qx = craft.quat.x;
+      const qy = craft.quat.y;
+      const qz = craft.quat.z;
+      const qw = craft.quat.w;
+      const upX = 2 * (qx * qy - qw * qz);
+      const upY = 1 - 2 * (qx * qx + qz * qz);
+      const upZ = 2 * (qy * qz + qw * qx);
+      const fwdX = -2 * (qx * qz + qw * qy);
+      const fwdY = 2 * (qw * qx - qy * qz);
+      const fwdZ = -(1 - 2 * (qx * qx + qy * qy));
+      const rightX = 1 - 2 * (qy * qy + qz * qz);
+      const rightY = 2 * (qx * qy + qw * qz);
+      const rightZ = 2 * (qx * qz - qw * qy);
+      const fwd = this._scratchFwd;
+      fwd.x = fwdX;
+      fwd.y = fwdY;
+      fwd.z = fwdZ;
       const dv = this._scratchDv;
       dv.x = craft.vel.x - velocityBefore.x;
       dv.y = craft.vel.y - velocityBefore.y;
       dv.z = craft.vel.z - velocityBefore.z;
       const normalAccel = dt > 0
-        ? (vDot(dv, axes.up) / dt - vDot(gSample.accel, axes.up)) / GRAVITY
+        ? ((dv.x * upX + dv.y * upY + dv.z * upZ) / dt -
+            (gSample.accel.x * upX + gSample.accel.y * upY + gSample.accel.z * upZ)) /
+          GRAVITY
         : craft.aero.gLoad;
       const feltG =
         reentryAxialG > 0 && normalAccel > -2.6
           ? Math.hypot(normalAccel, reentryAxialG)
           : normalAccel;
-      const impactG = dt > 0 ? ((impactVelocity ? vDot(impactVelocity, axes.up) : 0)
-        + (kick ? vDot(kick, axes.up) : 0)) / (GRAVITY * dt) : 0;
+      const impactG = dt > 0
+        ? ((impactVelocity
+            ? impactVelocity.x * upX + impactVelocity.y * upY + impactVelocity.z * upZ
+            : 0) +
+            (kick ? kick.x * upX + kick.y * upY + kick.z * upZ : 0)) /
+          (GRAVITY * dt)
+        : 0;
       stepInertialSupport(flight, feltG, dt, impactG);
 
       // Pure aerodynamic separation stall (automatically scales V_stall ~ sqrt(W / (rho * S * Cl_max)) across planets,
@@ -5425,8 +5486,14 @@ export class FluidSimEngine {
       if (craft._vortexEmitAccum >= 0.14 && !craft.decohered) {
         craft._vortexEmitAccum = 0;
         const halfSpan = craft.wingspan * 0.48;
-        const leftTip = vAdd(craft.pos, qRotateVec(craft.quat, vec3(-halfSpan, 0, 0.5)));
-        const rightTip = vAdd(craft.pos, qRotateVec(craft.quat, vec3(halfSpan, 0, 0.5)));
+        const leftTip = this._scratchLeftTip;
+        leftTip.x = craft.pos.x - rightX * halfSpan - fwdX * 0.5;
+        leftTip.y = craft.pos.y - rightY * halfSpan - fwdY * 0.5;
+        leftTip.z = craft.pos.z - rightZ * halfSpan - fwdZ * 0.5;
+        const rightTip = this._scratchRightTip;
+        rightTip.x = craft.pos.x + rightX * halfSpan - fwdX * 0.5;
+        rightTip.y = craft.pos.y + rightY * halfSpan - fwdY * 0.5;
+        rightTip.z = craft.pos.z + rightZ * halfSpan - fwdZ * 0.5;
         if (craft._prevLeftTip && craft._prevRightTip && Math.abs(gamma) > 6) {
           // Right wingtip (+X) carries +gamma (outboard right upwash); left tip carries -gamma (outboard left upwash)
           this.flowField.emitVortexSegment(
@@ -5444,17 +5511,32 @@ export class FluidSimEngine {
             1.75
           );
         }
-        craft._prevLeftTip = leftTip;
-        craft._prevRightTip = rightTip;
+        if (craft._prevLeftTip) {
+          craft._prevLeftTip.x = leftTip.x;
+          craft._prevLeftTip.y = leftTip.y;
+          craft._prevLeftTip.z = leftTip.z;
+        } else {
+          craft._prevLeftTip = { x: leftTip.x, y: leftTip.y, z: leftTip.z };
+        }
+        if (craft._prevRightTip) {
+          craft._prevRightTip.x = rightTip.x;
+          craft._prevRightTip.y = rightTip.y;
+          craft._prevRightTip.z = rightTip.z;
+        } else {
+          craft._prevRightTip = { x: rightTip.x, y: rightTip.y, z: rightTip.z };
+        }
       }
 
       // T3 Stardust sculpted neon vortex ring shedding!
       if (wrench.sculptRingTriggered) {
-        const ringPos = vAdd(craft.pos, vScale(axes.forward, -9));
+        const ringPos = this._scratchRingPos;
+        ringPos.x = craft.pos.x - fwdX * 9;
+        ringPos.y = craft.pos.y - fwdY * 9;
+        ringPos.z = craft.pos.z - fwdZ * 9;
         this.flowField.spawnSculptedRing(
           craft.id,
           ringPos,
-          axes.forward,
+          fwd,
           11.5,
           (craft.upgrades.vortexSculptor ? 115 : 85) * (craft.controls.roll >= 0 ? 1 : -1)
         );
@@ -5474,8 +5556,8 @@ export class FluidSimEngine {
 
       const forwardTerrainProfile =
         this.tickCount % 4 === 0 || !craft.aero.forwardTerrainProfile || wet !== Boolean(immersion)
-          ? wet ? seabedProfile(this.terrain, craft, axes.forward)
-            : this.terrain.sampleForwardProfile(craft.pos, axes.forward, 24, 35, false, this.simTime)
+          ? wet ? seabedProfile(this.terrain, craft, fwd)
+            : this.terrain.sampleForwardProfile(craft.pos, fwd, 24, 35, false, this.simTime)
           : craft.aero.forwardTerrainProfile;
 
       const recoveryAccel = wet && !beforeImpact && craft.controls.pitch > -0.08 && craft.omega.x > 0
@@ -5695,7 +5777,7 @@ export class FluidSimEngine {
           else if (inWaterfallMist) threadId = 'waterfall_mist';
           else if (inThermalPlume) threadId = 'thermal_plume';
         }
-        const bankNow = Math.atan2(-axes.right.y, axes.up.y);
+        const bankNow = Math.atan2(-rightY, upY);
         const sIn = this._skillSeqInput;
         sIn.dt = dt;
         sIn.simTime = this.simTime;
@@ -5751,7 +5833,7 @@ export class FluidSimEngine {
               craft.controls.throttle > 0.05 || (craft._propulsion?.boostLevel ?? 0) > 0.05;
             if (hasActivePropulsion && allowSequenceVelocity) {
               const beforeSeq = kinetic(craft.vel);
-              craft.vel = vAddScaled(craft.vel, axes.forward, seqState.speedPreserveImpulse);
+              craft.vel = vAddScaled(craft.vel, fwd, seqState.speedPreserveImpulse);
               const seqDelta = kinetic(craft.vel) - beforeSeq;
               energyBudget.thrust += seqDelta;
               energyBudget.kineticDelta += seqDelta;
@@ -5784,7 +5866,7 @@ export class FluidSimEngine {
         ) {
           const carryAccel = Math.min(2.8, (wrench.dragTotal / craft.mass) * seqState.momentumCarryBonus);
           const beforeCarry = kinetic(craft.vel);
-          craft.vel = vAddScaled(craft.vel, axes.forward, carryAccel * dt);
+          craft.vel = vAddScaled(craft.vel, fwd, carryAccel * dt);
           const carryDelta = kinetic(craft.vel) - beforeCarry;
           energyBudget.thrust += carryDelta;
           energyBudget.kineticDelta += carryDelta;
@@ -6090,7 +6172,8 @@ export class FluidSimEngine {
         this.simTime,
         this._discHitBridgeScratch,
         this.honorCooldowns,
-        salute
+        salute,
+        this._combatResultScratch
       );
       // Avoid a second +12 radio call while the Honor cooldown is active.
       if (crew) {

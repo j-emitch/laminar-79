@@ -174,16 +174,21 @@ describe('r17SpaceZeroGc', () => {
     expect(legacy).toBe(out);
     expect(legacy.targetSpeedMs).toBeGreaterThanOrEqual(295);
     expect(legacy.targetSpeedMs).toBeLessThanOrEqual(330);
-    expect(legacy.extraAccelMs2).toBeCloseTo(46 * legacy.assistFactor, 6);
+    expect(legacy.extraAccelMs2).toBeCloseTo(98 * legacy.assistFactor, 6);
+    expect(legacy.regime).toBe('CLIMB_BOOST');
+
+    const steep = computeHighAltMachAssist(960, 1200, false, false, -60, out, 220);
+    expect(steep.regime).toBe('STEEP_REENTRY');
+    expect(steep.extraAccelMs2).toBeCloseTo(46 * steep.assistFactor, 6);
 
     const vulcan = computeHighAltMachAssist(960, 1200, true, true, 18, out, 250, 357.7);
     expect(vulcan.active).toBe(true);
-    expect(vulcan.targetSpeedMs).toBeCloseTo(357.7 * (1.04 + 0.05 * vulcan.assistFactor), 6);
-    expect(vulcan.targetSpeedMs / 357.7).toBeGreaterThanOrEqual(1.04);
+    expect(vulcan.targetSpeedMs).toBeCloseTo(357.7 * (1.05 + 0.05 * vulcan.assistFactor), 6);
+    expect(vulcan.targetSpeedMs / 357.7).toBeGreaterThanOrEqual(1.05);
 
     const cool = computeHighAltMachAssist(960, 1200, true, true, 18, out, 250, 305.0);
-    expect(cool.targetSpeedMs).toBeCloseTo(305.0 * (1.04 + 0.05 * cool.assistFactor), 6);
-    expect(cool.targetSpeedMs / 305.0).toBeGreaterThanOrEqual(1.04);
+    expect(cool.targetSpeedMs).toBeCloseTo(305.0 * (1.05 + 0.05 * cool.assistFactor), 6);
+    expect(cool.targetSpeedMs / 305.0).toBeGreaterThanOrEqual(1.05);
   });
 
   it('crosses Mach >= 1.01 and emits sonicBoomCrossedThisTick across ALL 8/8 worlds without setReentryState override', () => {

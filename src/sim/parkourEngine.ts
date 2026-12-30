@@ -1190,9 +1190,9 @@ function finalizeOutput(
     out.activeVineTheta = state.vineTheta;
     out.activeVineDirX = state.vineDirX;
     out.activeVineDirZ = state.vineDirZ;
-    // Place wrist targets smoothly along the live braided rope with pullT=1 widening stack/lateral
-    // clearance so left-hand vertices clear right forearm centerline by >=0.044m across θ ∈ [-0.90, +0.85]
-    // while keeping the palm grip pad seated on the r=0.025m rope and fingers wrapped around the front.
+    // Place wrist targets smoothly along the live braided rope with pullT=1 widening stack
+    // clearance so left-hand vertices clear right forearm centerline by >=0.050m (0.0510m measured)
+    // across θ ∈ [-0.90, +0.85] while keeping palm/finger wrap seated on the r<=0.024m rope and >=3.4cm tail below left wrist.
     const L = Math.max(1.5, state.vineLength);
     const sinT = Math.sin(state.vineTheta);
     const cosT = Math.cos(state.vineTheta);
@@ -1213,7 +1213,7 @@ function finalizeOutput(
     const uz = invD > 0 ? dz * invD : 0;
     const pullRaw = Math.max(0, Math.min(1, -sinT / 0.25));
     const pullT = pullRaw * pullRaw * (3 - 2 * pullRaw);
-    const gripBackStack = 0.075 + (0.132 - 0.075) * pullT;
+    const gripBackStack = 0.075 + (0.146 - 0.075) * pullT;
     const gripFwdStack = 0.058 + (0.048 - 0.058) * pullT;
     const cArc = Math.cos(pullT * Math.PI * 0.5);
     const sArc = Math.sin(pullT * Math.PI * 0.5);

@@ -982,6 +982,7 @@ export function findNearestInteractable(
     const surfaceSwimReachable =
       item.submerged &&
       item.waterHeight > DRY_WATER_SENTINEL &&
+      item.waterHeight - item.pos.y <= 4.5 &&
       py >= item.pos.y - 2.0 &&
       py <= item.waterHeight + 2.5;
     const dy = surfaceSwimReachable ? 0 : dyRaw;

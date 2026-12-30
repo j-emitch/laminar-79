@@ -187,8 +187,8 @@ describe('Round 16 Wave 16A pilot vine circumferential grip & P2 polish', () => 
     expect(pilotSrc).toContain('new THREE.CylinderGeometry(0.036, 0.032, 0.068, 12)');
 
     const secSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'pilot', 'secondaryPhysics.ts'), 'utf8');
-    expect(secSrc).toContain('bendStiffness: 7.5');
-    expect(secSrc).toContain('restDirLocal: [0.30, -0.82, -0.49]');
+    expect(secSrc).toContain('bendStiffness: 4.2');
+    expect(secSrc).toContain('restDirLocal: [0.34, -0.86, -0.38]');
   });
 
   it('keeps stationary crouching hands symmetric while moving crouch preserves arm swing and slide eye sits in [0.72, 0.82]m', () => {

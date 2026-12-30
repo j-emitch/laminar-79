@@ -290,6 +290,8 @@ export interface JourneymanAudioState {
   reentryHeat?: number;
   /** Alias for AeroState / engine reentryHeatFactor (0..1) */
   reentryHeatFactor?: number;
+  /** Suppress plasma roar bed when another audio layer owns it while keeping pre-blackout VHF static ramp active */
+  suppressReentryRoar?: boolean;
   /** Active VHF plasma ionization blackout state */
   isVhfBlackout?: boolean;
   /** Alias for vhfBlackoutActive */
@@ -1642,7 +1644,11 @@ export class JourneymanAudioEngine {
     // 5. Reentry plasma roar + VHF blackout RF static
     const roarRipple = 0.86 + 0.14 * Math.sin(this.continuousTime * 19.3);
     const reentryActive = heat > 0.03 ? clamp((heat - 0.03) / 0.97, 0, 1) : 0;
-    const reentryGain = reentryActive > 0 ? safeGain(reentryActive * 0.36 * roarRipple) : MIN_AUDIO_GAIN;
+    const reentryGain = state.suppressReentryRoar
+      ? MIN_AUDIO_GAIN
+      : reentryActive > 0
+        ? safeGain(reentryActive * 0.36 * roarRipple)
+        : MIN_AUDIO_GAIN;
     const reentryFreq = safeFreq(320 + reentryActive * 1240);
 
     let vhfStaticGain = MIN_AUDIO_GAIN;

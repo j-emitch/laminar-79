@@ -190,11 +190,15 @@ export function computeHighAltMachAssist(
   }
 
   const active = assistFactor > 0;
-  const extraAccelMs2 = active ? 46 * assistFactor : 0;
+  const extraAccelMs2 = active
+    ? regime === 'STEEP_REENTRY'
+      ? 46 * assistFactor
+      : 98 * assistFactor
+    : 0;
   const waveDragScale = 1 - 0.72 * assistFactor;
   const machFloorMs =
     speedOfSoundMs !== undefined && Number.isFinite(speedOfSoundMs) && speedOfSoundMs > 200
-      ? speedOfSoundMs * (1.04 + 0.05 * assistFactor)
+      ? speedOfSoundMs * (1.05 + 0.05 * assistFactor)
       : 0;
   const targetSpeedMs = active ? Math.max(295 + 35 * assistFactor, machFloorMs) : 0;
 

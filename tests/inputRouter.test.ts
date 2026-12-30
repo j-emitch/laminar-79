@@ -231,7 +231,9 @@ describe('Global camera, optics, Wing-Glance M, and Atlas routing', () => {
 
   it('preserves aircraft Wing-Glance Right M while using F2 globally and M outside aircraft/boarding for Atlas', () => {
     for (const mode of ALL_MODES) {
-      expect(routeKeyDown('F2', createDefaultInputRouterContext({ mode })).action).toBe('toggle_atlas');
+      expect(routeKeyDown('F2', createDefaultInputRouterContext({ mode })).action).toBe(
+        mode === 'boarding' ? 'none' : 'toggle_atlas'
+      );
       expect(
         routeKeyDown('F2', createDefaultInputRouterContext({ mode, atlasOpen: true })).action
       ).toBe('toggle_atlas');
@@ -243,13 +245,12 @@ describe('Global camera, optics, Wing-Glance M, and Atlas routing', () => {
     expect(airM.action).not.toBe('toggle_atlas');
     expect(airM.preventDefault).toBe(false);
 
-    // Even when Atlas was opened with F2 in aircraft, KeyM MUST NEVER toggle Atlas.
+    // When Atlas was opened with F2 in aircraft, KeyM closes it to match the HUD footer (CLOSE: ESC · F2 · M).
     const airAtlasM = routeKeyDown(
       'KeyM',
       createDefaultInputRouterContext({ mode: 'aircraft', atlasOpen: true })
     );
-    expect(airAtlasM.action).toBe('none');
-    expect(airAtlasM.action).not.toBe('toggle_atlas');
+    expect(airAtlasM.action).toBe('toggle_atlas');
 
     expect(routeKeyDown('KeyZ', airCtx).action).toBe('wing_glance_left');
 

@@ -101,7 +101,7 @@ describe('Round 16 Wave 16A props, thin-ice, parkour & secret-site upgrades', ()
       expect(THIN_ICE_FRAG).toContain('uContactOccluders');
       expect(THIN_ICE_FRAG).toContain('uContactFade');
       expect(THIN_ICE_FRAG).toContain('aoEvalContactOccluders(vWorldPos, iceN)');
-      expect(THIN_ICE_FRAG).toContain('smoothstep(0.32, 0.88, vVerticalAO)');
+      expect(THIN_ICE_FRAG).toContain('smoothstep(0.46, 0.92, vVerticalAO)');
       expect(THIN_ICE_FRAG).toContain('crackLoc');
       expect(THIN_ICE_FRAG).toContain('bootLoc');
       expect(THIN_ICE_FRAG).toContain('skyFill');
@@ -268,15 +268,26 @@ describe('Round 16 Wave 16A props, thin-ice, parkour & secret-site upgrades', ()
     try {
       expect(handle.drawableCount).toBeLessThanOrEqual(PARKOUR_MAX_DRAWABLES);
       expect(handle.vineArchMesh).not.toBeNull();
+      expect(handle.vinePostMesh).not.toBeNull();
+      expect(handle.skirtMesh).toBeNull();
       const archMesh = handle.vineArchMesh!;
       const archMat = archMesh.material as THREE.MeshStandardMaterial;
-      const skirtMat = handle.skirtMesh!.material as THREE.MeshStandardMaterial;
-
-      // Dedicated cedar timber material (distinct from SKIRT_MATERIAL_SPEC, outside vineWeight/ventWeight).
-      expect(archMat).not.toBe(skirtMat);
-      expect(archMat.color.getHex()).toBe(0x5d4a36);
-      expect(archMat.roughness).toBeCloseTo(0.90, 4);
-      expect(archMat.metalness).toBeCloseTo(0.02, 4);
+      const postMat = handle.vinePostMesh!.material as THREE.MeshStandardMaterial;
+      const ledgeHandle = buildParkourMeshes([
+        resolveCoursePiece({ id: 'r16_skirt_ref', kind: 'ledge', biomeTag: 'aurelia_mesa', x: 40, z: 0, yaw: 0, width: 3, depth: 3, height: 0.4, elevationOffset: 4.0 }, () => 10),
+      ]);
+      const skirtMat = ledgeHandle.skirtMesh!.material as THREE.MeshStandardMaterial;
+      try {
+        // Dedicated cedar timber material (distinct from SKIRT_MATERIAL_SPEC, outside vineWeight/ventWeight).
+        expect(archMat).not.toBe(skirtMat);
+        expect(postMat).not.toBe(skirtMat);
+        expect(postMat.color.getHex()).toBe(0x5d4a36);
+        expect(archMat.color.getHex()).toBe(0x5d4a36);
+        expect(archMat.roughness).toBeCloseTo(0.90, 4);
+        expect(archMat.metalness).toBeCloseTo(0.02, 4);
+      } finally {
+        ledgeHandle.dispose();
+      }
 
       // archCueArray[0] = 0.85 so hanging tails actually receive biome lichen hue.
       const archCueState = archMesh.geometry.getAttribute('aCueState') as THREE.InstancedBufferAttribute;

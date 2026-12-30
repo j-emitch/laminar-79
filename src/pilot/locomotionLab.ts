@@ -80,18 +80,43 @@ import {
 } from '../sim/parkourEngine';
 import { buildCalibrationCourse } from '../sim/surface/parkourCoursesA';
 import { buildVelvetShearCourse } from '../sim/surface/parkourCoursesB';
+import {
+  ON_FOOT_BASE_FOV_DEG,
+  ON_FOOT_MAX_FOV_DEG,
+} from '../cockpit/headKinematics';
+import {
+  FP_EYE_DOWN_DROP_M,
+  FP_EYE_DOWN_FORWARD_SHIFT_M,
+  FP_EYE_OFFSET_X,
+  FP_EYE_OFFSET_Y,
+  FP_EYE_OFFSET_Z,
+  FP_EYE_SLIDE_EXTRA_FWD_M,
+  FP_EYE_STEEP_DOWN_END_RAD,
+  FP_EYE_STEEP_DOWN_EXTRA_FWD_M,
+  FP_EYE_STEEP_DOWN_START_RAD,
+  ON_FOOT_NEAR_PLANE_M,
+  SCARF_BASE_WIDTH_M,
+  SCARF_TIP_WIDTH_M,
+  SCARF_VERT_COUNT,
+  SCARF_VERT_START,
+  evalScarfTwistRad,
+} from './pilotConstants';
 
 // ── Constants & Canonical Regime List ────────────────────────────────
 
 export const LOCOMOTION_LAB_SCHEMA_VERSION = '1.0.0';
 export const DEFAULT_LAB_SAMPLE_RATE_HZ = 120;
-export const DEFAULT_NEAR_PLANE_M = 0.13; // Matches src/main.ts ON_FOOT_NEAR_PLANE = 0.13
+export const DEFAULT_NEAR_PLANE_M = ON_FOOT_NEAR_PLANE_M;
 export const DEFAULT_EYE_CLEARANCE_MARGIN_M = 0.04;
-export const DEFAULT_EYE_LOCAL_OFFSET: Readonly<Vec3> = { x: 0, y: 0.165, z: -0.125 };
-export const DEFAULT_EYE_PITCH_FORWARD_SHIFT_M = 0.032;
-export const DEFAULT_EYE_STEEP_DOWN_START_RAD = 0.45;
-export const DEFAULT_EYE_STEEP_DOWN_END_RAD = 1.35;
-export const DEFAULT_EYE_STEEP_DOWN_EXTRA_FWD_M = 0.085;
+export const DEFAULT_EYE_LOCAL_OFFSET: Readonly<Vec3> = {
+  x: FP_EYE_OFFSET_X,
+  y: FP_EYE_OFFSET_Y,
+  z: FP_EYE_OFFSET_Z,
+};
+export const DEFAULT_EYE_PITCH_FORWARD_SHIFT_M = FP_EYE_DOWN_FORWARD_SHIFT_M;
+export const DEFAULT_EYE_STEEP_DOWN_START_RAD = FP_EYE_STEEP_DOWN_START_RAD;
+export const DEFAULT_EYE_STEEP_DOWN_END_RAD = FP_EYE_STEEP_DOWN_END_RAD;
+export const DEFAULT_EYE_STEEP_DOWN_EXTRA_FWD_M = FP_EYE_STEEP_DOWN_EXTRA_FWD_M;
 export const DEFAULT_EYE_PITCH_MIN_DEG = -82;
 export const DEFAULT_EYE_PITCH_MAX_DEG = 82;
 export const DEFAULT_GUST_SPEED_MS = 35;
@@ -617,6 +642,7 @@ export interface RealRigChecksSummary {
   vineMinWristSepM?: number;
   vineHandOverlapCount?: number;
   vineMinHandToOppForeM?: number;
+  vineMinHandToOppForeSurfaceM?: number;
   stationaryCrouchSymmetryPassed?: boolean;
   vineThumbUpValid?: boolean;
   vineMinThumbUpDotL?: number;
@@ -708,6 +734,13 @@ export interface RealRigChecksSummary {
   renderedScarfBackpackViolations?: number;
   scarfRootGapM?: number;
   scarfChevronViolations?: number;
+  scarfRootVisibilityPassed?: boolean;
+  scarfRootMinWidthXM?: number;
+  swimStrokePassed?: boolean;
+  swimStrokeRangeYM?: number;
+  swimStrokeMaxAbsXM?: number;
+  swimStrokeOppCorr?: number;
+  swimStrokeRomViolations?: number;
   liveTransitionsPassed?: boolean;
   liveTransitionsMaxJointAngVelRadS?: number;
   liveTransitionsWorstJoint?: string;
@@ -1007,12 +1040,13 @@ export function evaluateFirstPersonEyeClearance(
       // Transform world look pitch into spine-relative neck pitch envelope
       const relPitchDeg = clamp(clampedPitchDeg - spinePitchDeg, pitchMinDeg, pitchMaxDeg);
       const pitchRad = relPitchDeg * DEG_TO_RAD;
-      // Slight forward cranial shift when pitching downward to look at boots / footing.
+      // Slight forward cranial shift when pitching downward or sliding to look at boots / footing.
       const downFactor = relPitchDeg < 0 ? Math.sin(-pitchRad) : 0;
       const steepExtra = computeEyeSteepDownExtraShiftM(pitchRad) * steepScale;
+      const slideExtra = pose === 'slide' ? FP_EYE_SLIDE_EXTRA_FWD_M : 0;
       const eyeX = eyeLocalOffset.x;
-      const eyeY = PILOT_RIG_METRICS.headPivotY + eyeLocalOffset.y - downFactor * 0.014;
-      const eyeZ = eyeLocalOffset.z - downFactor * eyePitchForwardShiftM - steepExtra;
+      const eyeY = PILOT_RIG_METRICS.headPivotY + eyeLocalOffset.y - downFactor * FP_EYE_DOWN_DROP_M;
+      const eyeZ = eyeLocalOffset.z - slideExtra - downFactor * eyePitchForwardShiftM - steepExtra;
 
       // Sample both eye origin and forward near-plane midpoint along view ray.
       const eyeDist = closestVisible1PBodyDistance(eyeX, eyeY, eyeZ, hoseMeshVisible);
@@ -3190,6 +3224,36 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         `realRig vineLiveArmKinematicsValid failed (maxArmW=${rrc.vineLiveMaxArmAngVelRadS}, romViol=${rrc.vineLiveArmRomViolations})`
       );
     }
+    if (rrc.vineMinHandToOppForeSurfaceM !== undefined) {
+      recordRealRig(
+        'vineMinHandToOppForeSurfaceM',
+        rrc.vineMinHandToOppForeSurfaceM >= 0.012,
+        rrc.vineMinHandToOppForeSurfaceM,
+        0.012,
+        'm',
+        `realRig vineMinHandToOppForeSurfaceM ${rrc.vineMinHandToOppForeSurfaceM} < 0.012m`
+      );
+    }
+    if (rrc.scarfRootVisibilityPassed !== undefined) {
+      recordRealRig(
+        'scarfRootVisibility',
+        rrc.scarfRootVisibilityPassed,
+        rrc.scarfRootMinWidthXM ?? 0,
+        0.012,
+        'm',
+        `realRig scarfRootVisibility failed (rootMinWidthX=${rrc.scarfRootMinWidthXM})`
+      );
+    }
+    if (rrc.swimStrokePassed !== undefined) {
+      recordRealRig(
+        'swimStroke',
+        rrc.swimStrokePassed,
+        rrc.swimStrokeRangeYM ?? 0,
+        0.62,
+        'm',
+        `realRig swimStroke failed (rangeY=${rrc.swimStrokeRangeYM}, maxAbsX=${rrc.swimStrokeMaxAbsXM}, oppCorr=${rrc.swimStrokeOppCorr}, romViol=${rrc.swimStrokeRomViolations})`
+      );
+    }
   }
 
   const passedRegimes = regimes.filter((r) => r.passed).length;
@@ -3293,6 +3357,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
     import('../render/surface/parkourMeshes'),
   ]);
   const VINE_ROPE_TAIL_EXT_M = parkourMeshesMod.VINE_ROPE_TAIL_EXT_M;
+  const VINE_ROPE_RADIUS_M = parkourMeshesMod.VINE_ROPE_RADIUS_M;
   const model = pilotMod.createPilot3DModel();
   try {
         const baseParams = {
@@ -3371,8 +3436,9 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           -82, -72, -62, -52, -50, -45, -42, -32, -26, -25, -22, -12, -2, 0, 10, 20, 30, 40, 50, 60, 70, 82,
         ];
         const nearPlane = DEFAULT_NEAR_PLANE_M;
-        const tanHalfV = Math.tan((100 * 0.5) * DEG_TO_RAD);
-        const tanHalfH = tanHalfV * (16 / 9);
+        const flowMaxTanHalfV = Math.tan(ON_FOOT_MAX_FOV_DEG * 0.5 * DEG_TO_RAD);
+        const tanHalfV = flowMaxTanHalfV;
+        const tanHalfH = flowMaxTanHalfV * (16 / 9);
         const frustumPoses = [
           'standing_idle',
           'crouching',
@@ -3387,6 +3453,15 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           'scanning',
           'hoverboard_stance',
           'windsurf_stance',
+          'swimming',
+          'wading',
+          'walking',
+          'jogging',
+          'sprinting',
+          'airborne_fall',
+          'stumble',
+          'bracing',
+          'turn_pivot',
         ] as const;
         let minEyeClearanceM = Infinity;
         let nearPlaneStraddlingTris = 0;
@@ -3410,7 +3485,6 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           downPressed: false,
           quickTurnPressed: false,
         };
-        const VINE_ROPE_RADIUS_M = 0.025;
         let upperArmsVisibleIn1P = true;
         const scanFrustumMeshPass = (sinP: number, cosP: number) => {
           const upArmL = model.group.getObjectByName('pilot3d_arm_upper_l');
@@ -4188,6 +4262,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
         let vineMinWristSepM = Infinity;
         let vineHandOverlapCount = 0;
         let vineMinHandToOppForeM = Infinity;
+        let vineMinHandToOppForeSurfaceM = Infinity;
         let stationaryCrouchSymmetryPassed = false;
         let vineFingerMinDistM = -Infinity;
         let vineFingerMaxDistM = -Infinity;
@@ -4228,8 +4303,10 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
         let kongVaultMaxForePronAbsRad = 0;
         let kongVaultSamples = 0;
         let kongVaultDualPalmValid = false;
-        const onFootTanHalfV = Math.tan(43 * DEG_TO_RAD);
+        const onFootTanHalfV = Math.tan(ON_FOOT_BASE_FOV_DEG * 0.5 * DEG_TO_RAD);
         const onFootTanHalfH = onFootTanHalfV * (16 / 9);
+        const oppForeInvMat = new threeMod.Matrix4();
+        const vOppLocal = new threeMod.Vector3();
         try {
           const distPointToSeg = (
             p: { x: number; y: number; z: number },
@@ -4413,6 +4490,8 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
               ] as const) {
                 const oppEl = tag === 'l' ? elRPos : elLPos;
                 const oppWr = tag === 'l' ? hR : hL;
+                const oppForeObj = ikRig.group.getObjectByName(tag === 'l' ? 'pilot3d_arm_fore_r' : 'pilot3d_arm_fore_l')!;
+                oppForeInvMat.copy(oppForeObj.matrixWorld).invert();
                 obj.traverse((ch) => {
                   const m = ch as {
                     isMesh?: boolean;
@@ -4426,6 +4505,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
                   const pa = m.geometry.getAttribute('position');
                   if (!pa) return;
                   const useSkin = m.isSkinnedMesh === true && typeof m.getVertexPosition === 'function';
+                  const foreLen = PILOT_RIG_METRICS.foreArmLen;
                   for (let k = 0; k < pa.count; k++) {
                     if (useSkin) m.getVertexPosition!(k, vVert).applyMatrix4(m.matrixWorld);
                     else vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
@@ -4438,6 +4518,24 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
                     const dOpp = distPointToSeg(vVert, oppEl, oppWr);
                     if (dOpp < vineMinHandToOppForeM) vineMinHandToOppForeM = dOpp;
                     if (dOpp < 0.044) foreOverlap = true;
+                    // True elliptical forearm surface clearance in opposite forearm local space
+                    vOppLocal.copy(vVert).applyMatrix4(oppForeInvMat);
+                    const yc = clamp(vOppLocal.y, -foreLen, 0);
+                    const dyAx = vOppLocal.y - yc;
+                    const uTaper = -yc / foreLen;
+                    const rX = 0.044 + (0.031 - 0.044) * uTaper;
+                    const rZ = rX * 0.72;
+                    const k0 = Math.hypot(vOppLocal.x / rX, vOppLocal.z / rZ);
+                    const radDist = k0 <= 1e-9
+                      ? -Math.min(rX, rZ)
+                      : (k0 * (k0 - 1)) / Math.max(Math.hypot(vOppLocal.x / (rX * rX), vOppLocal.z / (rZ * rZ)), 1e-9);
+                    let surfDist: number;
+                    if (radDist > 0 || dyAx !== 0) {
+                      surfDist = radDist <= 0 ? Math.abs(dyAx) : Math.hypot(radDist, dyAx);
+                    } else {
+                      surfDist = Math.max(radDist, -Math.min(-vOppLocal.y, vOppLocal.y + foreLen));
+                    }
+                    if (surfDist < vineMinHandToOppForeSurfaceM) vineMinHandToOppForeSurfaceM = surfDist;
                   }
                 });
               }
@@ -4456,8 +4554,8 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
                 ikRig.getFirstPersonEyeWorldPos(vEye, 0);
                 const eyeSurf = Math.max(0, distPointToSeg(vEye, ropeLowWrap, anchor) - VINE_ROPE_RADIUS_M);
                 if (eyeSurf < vineEyeMinClearanceM) vineEyeMinClearanceM = eyeSurf;
-                const yNdcL = (hL.y - vEye.y) / (Math.max(1e-4, -(hL.z - vEye.z)) * tanHalfV);
-                const yNdcR = (hR.y - vEye.y) / (Math.max(1e-4, -(hR.z - vEye.z)) * tanHalfV);
+                const yNdcL = (hL.y - vEye.y) / (Math.max(1e-4, -(hL.z - vEye.z)) * onFootTanHalfV);
+                const yNdcR = (hR.y - vEye.y) / (Math.max(1e-4, -(hR.z - vEye.z)) * onFootTanHalfV);
                 vineHandsMinYNdc = Math.min(vineHandsMinYNdc, yNdcL, yNdcR);
                 vineHandsMaxYNdc = Math.max(vineHandsMaxYNdc, yNdcL, yNdcR);
                 // Projected rope width % across normal swing (<=0.50: <=4.5%) and apex (+0.85: <=5.5%) at 86° FOV
@@ -5138,6 +5236,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
         if (!Number.isFinite(vineOuterPalmDotMin)) vineOuterPalmDotMin = 0;
         if (!Number.isFinite(vineCircumThumbDotMin)) vineCircumThumbDotMin = 0;
         if (!Number.isFinite(vineMinWristSepM)) vineMinWristSepM = 0;
+        if (!Number.isFinite(vineMinHandToOppForeSurfaceM)) vineMinHandToOppForeSurfaceM = 0;
         if (!Number.isFinite(vineMinThumbUpDotL)) vineMinThumbUpDotL = 0;
         if (!Number.isFinite(vineMinThumbUpDotR)) vineMinThumbUpDotR = 0;
         if (!Number.isFinite(vineFingerMinDistM)) vineFingerMinDistM = 1;
@@ -5171,6 +5270,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           vineMinWristSepM >= 0.11 &&
           vineHandOverlapCount === 0 &&
           vineMinHandToOppForeM >= 0.044 &&
+          vineMinHandToOppForeSurfaceM >= 0.012 &&
           vineThumbUpValid &&
           vineFingerMinDistM <= 0.028 &&
           vineFingerMaxDistM <= 0.053 &&
@@ -5200,6 +5300,11 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
         let slideEntry100msPassed = false;
         let slideScarfMinYM = Infinity;
         let slideCrouchParityPassed = false;
+        let swimStrokePassed = false;
+        let swimStrokeRangeYM = 0;
+        let swimStrokeMaxAbsXM = 0;
+        let swimStrokeOppCorr = 0;
+        let swimStrokeRomViolations = 0;
         try {
           const flatSurf = {
             kind: 'dock' as const,
@@ -5247,7 +5352,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           const e100 = scRig.getFirstPersonEyeWorldPos(new threeMod.Vector3(), 0);
           const b100 = scRig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(new threeMod.Vector3());
           slideEntry100msEyeYM = e100.y;
-          slideEntry100msBootLYNdc = (b100.y - e100.y) / (Math.max(1e-4, -(b100.z - e100.z)) * tanHalfV);
+          slideEntry100msBootLYNdc = (b100.y - e100.y) / (Math.max(1e-4, -(b100.z - e100.z)) * onFootTanHalfV);
           slideEntry100msPassed =
             gotSlidePose &&
             slideEntry100msEyeYM >= 0.72 &&
@@ -5266,9 +5371,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           } | undefined;
           const secPa = secMesh?.geometry?.getAttribute('position');
           if (secMesh && secPa) {
-            const scarfVertStart = 3 * 4 * 2 * 3;
-            const scarfVertCount = 16 * 6;
-            for (let k = scarfVertStart; k < scarfVertStart + scarfVertCount; k++) {
+            for (let k = SCARF_VERT_START; k < SCARF_VERT_START + SCARF_VERT_COUNT; k++) {
               vTmp.set(secPa.getX(k), secPa.getY(k), secPa.getZ(k)).applyMatrix4(secMesh.matrixWorld);
               if (vTmp.y < slideScarfMinYM) slideScarfMinYM = vTmp.y;
             }
@@ -5309,6 +5412,70 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             slideBootLZ >= -0.88 &&
             slideBootLZ <= -0.78 &&
             crouchPelvisY < standPelvisY - 0.15;
+
+          // Athletic freestyle crawl stroke validation in 3P spinePivot frame
+          scRig.setFirstPersonMode(false);
+          scRig.setLocomotionContext(null);
+          scRig.resetContactPinState();
+          scRig.group.position.set(0, 0, 0);
+          scRig.group.rotation.y = 0;
+          const swSp = scRig.group.getObjectByName('pilot3d_spine')!;
+          const swSpPos = new threeMod.Vector3();
+          const swSpQ = new threeMod.Quaternion();
+          const swSpInvQ = new threeMod.Quaternion();
+          const swHL = new threeMod.Vector3();
+          const swHR = new threeMod.Vector3();
+          const swSh = new threeMod.Vector3();
+          const swEl = new threeMod.Vector3();
+          const swU1 = new threeMod.Vector3();
+          const swU2 = new threeMod.Vector3();
+          const swLYs: number[] = [];
+          const swRYs: number[] = [];
+          for (let i = 0; i < 110; i++) {
+            scRig.update('swimming', { ...baseParams, walkPhase: (i * TWO_PI) / 80 }, dt, 8 + i * dt);
+            if (i < 30) continue;
+            scRig.group.updateMatrixWorld(true);
+            swSp.getWorldPosition(swSpPos);
+            swSp.getWorldQuaternion(swSpQ);
+            swSpInvQ.copy(swSpQ).invert();
+            scRig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(swHL).sub(swSpPos).applyQuaternion(swSpInvQ);
+            scRig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(swHR).sub(swSpPos).applyQuaternion(swSpInvQ);
+            swLYs.push(swHL.y);
+            swRYs.push(swHR.y);
+            swimStrokeMaxAbsXM = Math.max(swimStrokeMaxAbsXM, Math.abs(swHL.x), Math.abs(swHR.x));
+            for (const tag of ['l', 'r'] as const) {
+              scRig.group.getObjectByName(`pilot3d_arm_upper_${tag}`)!.getWorldPosition(swSh);
+              scRig.group.getObjectByName(`pilot3d_elbow_${tag}`)!.getWorldPosition(swEl);
+              scRig.group.getObjectByName(`pilot3d_hand_${tag}`)!.getWorldPosition(vTmp);
+              swU1.subVectors(swEl, swSh).normalize();
+              swU2.subVectors(vTmp, swEl).normalize();
+              const elbAng = Math.acos(clamp(swU1.dot(swU2), -1, 1));
+              if (!Number.isFinite(elbAng) || elbAng < -ROM_EPS_RAD || elbAng > ANATOMICAL_ROM_RAD.elbowFlexMax + ROM_EPS_RAD) {
+                swimStrokeRomViolations++;
+              }
+            }
+          }
+          const minLY = Math.min(...swLYs);
+          const maxLY = Math.max(...swLYs);
+          const minRY = Math.min(...swRYs);
+          const maxRY = Math.max(...swRYs);
+          const meanL = swLYs.reduce((a, b) => a + b, 0) / swLYs.length;
+          const meanR = swRYs.reduce((a, b) => a + b, 0) / swRYs.length;
+          let cov = 0, varL = 0, varR = 0;
+          for (let i = 0; i < swLYs.length; i++) {
+            const dl = swLYs[i] - meanL;
+            const dr = swRYs[i] - meanR;
+            cov += dl * dr;
+            varL += dl * dl;
+            varR += dr * dr;
+          }
+          swimStrokeRangeYM = Math.min(maxLY - minLY, maxRY - minRY);
+          swimStrokeOppCorr = cov / Math.max(1e-9, Math.sqrt(varL * varR));
+          swimStrokePassed =
+            swimStrokeRangeYM >= 0.62 &&
+            swimStrokeOppCorr <= -0.80 &&
+            swimStrokeMaxAbsXM <= 0.36 &&
+            swimStrokeRomViolations === 0;
         } finally {
           scRig.dispose();
         }
@@ -5366,20 +5533,33 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             let sz = Math.abs(tx) < 0.92 ? -ty : 0;
             const sLen = Math.hypot(sx, sy, sz) || 1;
             sx /= sLen; sy /= sLen; sz /= sLen;
-            const hw = 0.5 * (0.048 + (0.072 - 0.048) * ((k + 0.5) / (secState.scarfTether.nodeCount - 1)));
-            secEdge.x = secMid.x - sx * hw;
-            secEdge.y = secMid.y - sy * hw;
-            secEdge.z = secMid.z - sz * hw;
+            let nx0 = ty * sz - tz * sy;
+            let ny0 = tz * sx - tx * sz;
+            let nz0 = tx * sy - ty * sx;
+            const n0Len = Math.hypot(nx0, ny0, nz0) || 1;
+            nx0 /= n0Len; ny0 /= n0Len; nz0 /= n0Len;
+            const tMid = (k + 0.5) / (secState.scarfTether.nodeCount - 1);
+            const twistAng = evalScarfTwistRad(tMid);
+            const cTw = Math.cos(twistAng);
+            const sTw = Math.sin(twistAng);
+            const wsx = sx * cTw + nx0 * sTw;
+            const wsy = sy * cTw + ny0 * sTw;
+            const wsz = sz * cTw + nz0 * sTw;
+            const hw = 0.5 * (SCARF_BASE_WIDTH_M + (SCARF_TIP_WIDTH_M - SCARF_BASE_WIDTH_M) * tMid);
+            secEdge.x = secMid.x - wsx * hw;
+            secEdge.y = secMid.y - wsy * hw;
+            secEdge.z = secMid.z - wsz * hw;
             if (isPointInsideAABB(secEdge, DEFAULT_PILOT_BACKPACK_AABB, 0)) scarfEdgeViolations++;
-            secEdge.x = secMid.x + sx * hw;
-            secEdge.y = secMid.y + sy * hw;
-            secEdge.z = secMid.z + sz * hw;
+            secEdge.x = secMid.x + wsx * hw;
+            secEdge.y = secMid.y + wsy * hw;
+            secEdge.z = secMid.z + wsz * hw;
             if (isPointInsideAABB(secEdge, DEFAULT_PILOT_BACKPACK_AABB, 0)) scarfEdgeViolations++;
           }
         }
         let renderedScarfBackpackViolations = 0;
         let scarfRootGapM = 0;
         let scarfChevronViolations = 0;
+        let scarfRootMinWidthXM = Infinity;
         const scarfRig = pilotMod.createPilot3DModel();
         try {
           scarfRig.setFirstPersonMode(false);
@@ -5387,8 +5567,6 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             geometry?: { getAttribute: (n: string) => { getX: (i: number) => number; getY: (i: number) => number; getZ: (i: number) => number } | undefined };
           } | undefined;
           const sPa = secMeshObj?.geometry?.getAttribute('position');
-          const scarfVertStart = 3 * 4 * 2 * 3;
-          const scarfVertCount = 16 * 6;
           for (let i = 0; i < 300; i++) {
             const isSlide = i >= 240;
             const wind = isSlide
@@ -5407,9 +5585,9 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             });
             scarfRig.update(isSlide ? 'sliding' : 'standing_idle', { ...baseParams, crouch: isSlide ? 0.8 : 0 }, dt, i * dt);
             if (sPa) {
-              const mx = 0.5 * (sPa.getX(scarfVertStart) + sPa.getX(scarfVertStart + 2));
-              const my = 0.5 * (sPa.getY(scarfVertStart) + sPa.getY(scarfVertStart + 2));
-              const mz = 0.5 * (sPa.getZ(scarfVertStart) + sPa.getZ(scarfVertStart + 2));
+              const mx = 0.5 * (sPa.getX(SCARF_VERT_START) + sPa.getX(SCARF_VERT_START + 2));
+              const my = 0.5 * (sPa.getY(SCARF_VERT_START) + sPa.getY(SCARF_VERT_START + 2));
+              const mz = 0.5 * (sPa.getZ(SCARF_VERT_START) + sPa.getZ(SCARF_VERT_START + 2));
               scarfRootGapM = Math.max(
                 scarfRootGapM,
                 Math.hypot(
@@ -5418,7 +5596,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
                   mz - DEFAULT_PILOT_ANCHORS.scarfTether.z
                 )
               );
-              for (let k = scarfVertStart; k < scarfVertStart + scarfVertCount; k++) {
+              for (let k = SCARF_VERT_START; k < SCARF_VERT_START + SCARF_VERT_COUNT; k++) {
                 secNode.x = sPa.getX(k);
                 secNode.y = sPa.getY(k);
                 secNode.z = sPa.getZ(k);
@@ -5438,8 +5616,6 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             geometry?: { getAttribute: (n: string) => { getX: (i: number) => number; getY: (i: number) => number; getZ: (i: number) => number } | undefined };
           } | undefined;
           const sPa = secMeshObj?.geometry?.getAttribute('position');
-          const scarfVertStart = 3 * 4 * 2 * 3;
-          const scarfVertCount = 16 * 6;
           for (const wx of [-6, -3, 0, 3, 6]) {
             for (const wz of [-6, 0, 6]) {
               for (let i = 0; i < 90; i++) {
@@ -5449,7 +5625,11 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
                 });
                 calmScarfRig.update('standing_idle', baseParams, dt, (wx * 10 + wz + i) * dt);
                 if (i < 30 || !sPa) continue;
-                for (let k = scarfVertStart; k < scarfVertStart + scarfVertCount; k++) {
+                if (wx === 0 && wz === 0 && i >= 60) {
+                  const rootWidthX = Math.abs(sPa.getX(SCARF_VERT_START + 2) - sPa.getX(SCARF_VERT_START));
+                  if (rootWidthX < scarfRootMinWidthXM) scarfRootMinWidthXM = rootWidthX;
+                }
+                for (let k = SCARF_VERT_START; k < SCARF_VERT_START + SCARF_VERT_COUNT; k++) {
                   const px = sPa.getX(k);
                   const py = sPa.getY(k);
                   const pz = sPa.getZ(k);
@@ -5466,6 +5646,11 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
         } finally {
           calmScarfRig.dispose();
         }
+        if (!Number.isFinite(scarfRootMinWidthXM)) scarfRootMinWidthXM = 0;
+        const scarfRootVisibilityPassed =
+          scarfRootMinWidthXM >= 0.012 &&
+          renderedScarfBackpackViolations === 0 &&
+          scarfChevronViolations === 0;
 
         // Live transition checks on real Pilot3DModel at 120 Hz (ON_FOOT_FIXED_DT):
         // sprint->180° pivot, sprint->slide, hard landing->skill_roll, wade->swim,
@@ -5942,6 +6127,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             vineMinWristSepM >= 0.11 &&
             vineHandOverlapCount === 0 &&
             vineMinHandToOppForeM >= 0.044 &&
+            vineMinHandToOppForeSurfaceM >= 0.012 &&
             stationaryCrouchSymmetryPassed &&
             vineFingerMinDistM <= 0.028 &&
             vineFingerMaxDistM <= 0.053 &&
@@ -5982,6 +6168,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             slideCrouchParityPassed &&
             slideEntry100msPassed &&
             slideScarfMinYM >= 0 &&
+            swimStrokePassed &&
             spineSplitPassed &&
             toeRollPassed &&
             scannerPulseMonotonicPassed &&
@@ -5990,6 +6177,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             renderedScarfBackpackViolations === 0 &&
             scarfRootGapM <= 0.015 &&
             scarfChevronViolations === 0 &&
+            scarfRootVisibilityPassed &&
             liveTransitionsPassed &&
             idleYawTurnPassed &&
             bootSightlinePassed &&
@@ -6012,6 +6200,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           vineMinWristSepM: roundMetric(vineMinWristSepM),
           vineHandOverlapCount,
           vineMinHandToOppForeM: roundMetric(vineMinHandToOppForeM),
+          vineMinHandToOppForeSurfaceM: roundMetric(vineMinHandToOppForeSurfaceM),
           stationaryCrouchSymmetryPassed,
           vineThumbUpValid,
           vineMinThumbUpDotL: roundMetric(vineMinThumbUpDotL),
@@ -6103,6 +6292,13 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           renderedScarfBackpackViolations,
           scarfRootGapM: roundMetric(scarfRootGapM),
           scarfChevronViolations,
+          scarfRootVisibilityPassed,
+          scarfRootMinWidthXM: roundMetric(scarfRootMinWidthXM),
+          swimStrokePassed,
+          swimStrokeRangeYM: roundMetric(swimStrokeRangeYM),
+          swimStrokeMaxAbsXM: roundMetric(swimStrokeMaxAbsXM),
+          swimStrokeOppCorr: roundMetric(swimStrokeOppCorr),
+          swimStrokeRomViolations,
           liveTransitionsPassed,
           liveTransitionsMaxJointAngVelRadS: roundMetric(liveTransitionsMaxJointAngVelRadS),
           liveTransitionsWorstJoint,

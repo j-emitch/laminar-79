@@ -6,6 +6,7 @@ export interface CombatStepOutcome {
   playerResonanceLocking: boolean;
   newHonorEvents: HonorEvent[];
 }
+export type CombatStepResult = CombatStepOutcome;
 
 const EMPTY_HONOR_EVENTS: HonorEvent[] = [];
 
@@ -42,8 +43,9 @@ export function stepCombatAndHonor(
   simTime: number,
   recentDiscHits: Array<{ ownerId: string; target: AircraftState; wasTargetStalled: boolean }>,
   honorCooldowns: Map<string, number>,
-  salute: boolean
-): CombatStepOutcome {
+  salute: boolean,
+  out?: CombatStepResult
+): CombatStepResult {
   let newHonorEvents: HonorEvent[] | null = null;
   let playerHitConfirmed = false;
   let playerResonanceLocking = false;
@@ -228,6 +230,12 @@ export function stepCombatAndHonor(
     }
   }
 
+  if (out) {
+    out.playerHitConfirmed = playerHitConfirmed;
+    out.playerResonanceLocking = playerResonanceLocking;
+    out.newHonorEvents = newHonorEvents ?? EMPTY_HONOR_EVENTS;
+    return out;
+  }
   return {
     playerHitConfirmed,
     playerResonanceLocking,

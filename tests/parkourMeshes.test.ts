@@ -150,10 +150,11 @@ describe('parkourMeshes', () => {
 
     expect(PARKOUR_PIECE_KINDS).toHaveLength(11);
     expect(handle.drawableCount).toBeLessThanOrEqual(PARKOUR_MAX_DRAWABLES);
-    expect(handle.drawableCount).toBe(15); // 11 archetypes + skirt + vine_arches + vine_ropes + thermal_plumes
-    expect(handle.group.children).toHaveLength(15);
+    expect(handle.drawableCount).toBe(16); // 11 archetypes + skirt + vine_arches + vine_posts + vine_ropes + thermal_plumes
+    expect(handle.group.children).toHaveLength(16);
     expect(handle.skirtMesh).not.toBeNull();
     expect(handle.vineArchMesh).not.toBeNull();
+    expect(handle.vinePostMesh).not.toBeNull();
     expect(handle.vineRopeMesh).not.toBeNull();
     expect(handle.thermalPlumeMesh).not.toBeNull();
 
@@ -168,12 +169,13 @@ describe('parkourMeshes', () => {
       expect(mesh?.geometry.getAttribute('aGroundOffsetM')?.itemSize).toBe(1);
     }
 
-    // Elevated pieces: ledge (3) + vault_rail (3) + vine_anchor (3) => 9 * 2 = 18 stanchions
-    expect(handle.skirtMesh?.count).toBe(18);
+    // Elevated metallic skirts: ledge (3) + vault_rail (3) => 6 * 2 = 12 stanchions; vine_anchor (3) => 6 warm cedar posts.
+    expect(handle.skirtMesh?.count).toBe(12);
+    expect(handle.vinePostMesh?.count).toBe(6);
     expect(handle.vineArchMesh?.count).toBe(3);
     expect(handle.vineRopeMesh?.count).toBe(3);
     expect(handle.thermalPlumeMesh?.count).toBe(3);
-    expect(handle.instanceCount).toBe(36 + 18 + 3 + 3 + 3);
+    expect(handle.instanceCount).toBe(36 + 12 + 3 + 6 + 3 + 3);
 
     handle.dispose();
   });
@@ -212,7 +214,9 @@ describe('parkourMeshes', () => {
       () => 5,
     );
     const handle = buildParkourMeshes([narrowVine, vent]);
-    expect(handle.drawableCount).toBe(6); // vine_anchor + thermal_vent + skirt + vine_arches + vine_ropes + thermal_plumes
+    expect(handle.drawableCount).toBe(6); // vine_anchor + thermal_vent + vine_arches + vine_posts + vine_ropes + thermal_plumes
+    expect(handle.skirtMesh).toBeNull();
+    expect(handle.vinePostMesh?.count).toBe(2);
     expect(handle.vineRopeMesh?.count).toBe(1);
     expect(handle.vineArchMesh?.count).toBe(1);
     expect(handle.thermalPlumeMesh?.count).toBe(1);
@@ -224,11 +228,11 @@ describe('parkourMeshes', () => {
     expect(ropeBounds.maxY).toBeLessThanOrEqual(narrowVine.deckY);
     expect(Math.abs(ropeBounds.maxY - ropeBounds.minY - (narrowVine.ropeLength + VINE_ROPE_TAIL_EXT_M))).toBeLessThanOrEqual(0.02);
 
-    // Widened stanchions clear the swing lane (>= 3.5m inner clear gap)
+    // Widened warm cedar gantry posts clear the swing lane (>= 3.5m inner clear gap)
     const m0 = new THREE.Matrix4();
     const m1 = new THREE.Matrix4();
-    handle.skirtMesh!.getMatrixAt(0, m0);
-    handle.skirtMesh!.getMatrixAt(1, m1);
+    handle.vinePostMesh!.getMatrixAt(0, m0);
+    handle.vinePostMesh!.getMatrixAt(1, m1);
     const sep = Math.abs(new THREE.Vector3().setFromMatrixPosition(m1).x - new THREE.Vector3().setFromMatrixPosition(m0).x);
     expect(sep).toBeGreaterThanOrEqual(3.8);
 
@@ -248,8 +252,11 @@ describe('parkourMeshes', () => {
 
     const elevatedKinds = new Set<ParkourPieceKind>(['ledge', 'vault_rail', 'vine_anchor']);
     let skirtCursor = 0;
+    let vinePostCursor = 0;
     const skirtMesh = handle.skirtMesh!;
+    const vinePostMesh = handle.vinePostMesh!;
     expect(skirtMesh).not.toBeNull();
+    expect(vinePostMesh).not.toBeNull();
 
     for (const piece of pieces) {
       const mesh = handle.getMeshForKind(piece.kind)!;
@@ -294,10 +301,13 @@ describe('parkourMeshes', () => {
           expect(gOff.getX(0)).toBeLessThan(0);
 
           // Twin foundation stanchions span foundationBottomY up into slab underside (no floating, no gap)
-          const stanchionCount = piece.kind === 'vine_anchor' || piece.obb.hx >= 0.42 ? 2 : 1;
+          const isVine = piece.kind === 'vine_anchor';
+          const stanchionMesh = isVine ? vinePostMesh : skirtMesh;
+          const stanchionCount = isVine || piece.obb.hx >= 0.42 ? 2 : 1;
           for (let s = 0; s < stanchionCount; s++) {
-            const sBounds = getInstanceWorldYBounds(skirtMesh, skirtCursor++);
-            expect(Math.abs(sBounds.minY - piece.foundationBottomY), `${piece.kind} skirt bottom`).toBeLessThanOrEqual(0.02);
+            const idx = isVine ? vinePostCursor++ : skirtCursor++;
+            const sBounds = getInstanceWorldYBounds(stanchionMesh, idx);
+            expect(Math.abs(sBounds.minY - piece.foundationBottomY), `${piece.kind} stanchion bottom`).toBeLessThanOrEqual(0.02);
             expect(sBounds.maxY).toBeGreaterThanOrEqual(slabBottom - 0.001);
             expect(sBounds.maxY).toBeLessThanOrEqual(piece.deckY);
           }
@@ -310,6 +320,7 @@ describe('parkourMeshes', () => {
     }
 
     expect(skirtCursor).toBe(skirtMesh.count);
+    expect(vinePostCursor).toBe(vinePostMesh.count);
     handle.dispose();
   });
 
@@ -987,11 +998,11 @@ describe('parkourMeshes', () => {
       return new THREE.Vector3(0, -1, 0).applyMatrix4(mat);
     };
 
-    // 1) Slender 10-sided braided liana (r in [0.020, 0.025] m) with muted bark/moss shading.
+    // 1) Slender 10-sided braided liana (shaft r in [0.020, 0.024] m, tapered tip) with muted bark/moss shading.
     const rPos = ropeMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
     const ropeMat = ropeMesh.material as THREE.MeshStandardMaterial;
     let maxGrabTopR = 0;
-    let maxGrabBotR = 0;
+    let maxTipRingR = 0;
     let minSideR = Infinity;
     let maxSideR = 0;
     const topRingAngles = new Set<string>();
@@ -1001,20 +1012,23 @@ describe('parkourMeshes', () => {
       const z = rPos.getZ(i);
       const r = Math.hypot(x, z);
       if (r < 1e-4) continue;
-      if (r < minSideR) minSideR = r;
-      if (r > maxSideR) maxSideR = r;
+      if (y >= -0.9401) {
+        if (r < minSideR) minSideR = r;
+        if (r > maxSideR) maxSideR = r;
+      }
       if (Math.abs(y) < 1e-4) {
         topRingAngles.add(Math.atan2(z, x).toFixed(3));
       }
       if (Math.abs(y + 0.92) < 1e-4 && r > maxGrabTopR) maxGrabTopR = r;
-      if (Math.abs(y + 1.0) < 1e-4 && r > maxGrabBotR) maxGrabBotR = r;
+      if (Math.abs(y + 0.995) < 1e-4 && r > maxTipRingR) maxTipRingR = r;
     }
     expect(topRingAngles.size).toBe(10);
     expect(minSideR).toBeGreaterThanOrEqual(0.020 - 1e-4);
-    expect(maxSideR).toBeLessThanOrEqual(0.025 + 1e-4);
+    expect(maxSideR).toBeLessThanOrEqual(0.024 + 1e-4);
     expect(maxGrabTopR).toBeGreaterThanOrEqual(0.020);
-    expect(maxGrabTopR).toBeLessThanOrEqual(0.025 + 1e-4);
-    expect(maxGrabBotR).toBeLessThanOrEqual(0.025 + 1e-4);
+    expect(maxGrabTopR).toBeLessThanOrEqual(0.024 + 1e-4);
+    expect(maxTipRingR).toBeGreaterThan(0);
+    expect(maxTipRingR).toBeLessThan(0.008);
     expect(ropeMat.roughness).toBeGreaterThanOrEqual(0.90);
     expect(ropeMat.emissiveIntensity).toBeLessThanOrEqual(0.22);
 
@@ -1088,11 +1102,22 @@ describe('parkourMeshes', () => {
     }
 
     // 6) Water portal stanchion/skirt base albedo lifted above old 0x565c62 charcoal.
-    const skirtMat = handle.skirtMesh!.material as THREE.MeshStandardMaterial;
-    const oldSkirt = new THREE.Color(0x565c62);
-    expect(skirtMat.color.r).toBeGreaterThan(oldSkirt.r);
-    expect(skirtMat.color.g).toBeGreaterThan(oldSkirt.g);
-    expect(skirtMat.color.b).toBeGreaterThan(oldSkirt.b);
+    expect(handle.skirtMesh).toBeNull();
+    const skirtRef = buildParkourMeshes([
+      resolveCoursePiece(
+        { id: 'skirt_ref', kind: 'ledge', biomeTag: 'hyperion_trench', x: 0, z: 0, yaw: 0, width: 3, depth: 3, height: 0.4, elevationOffset: 4.0 },
+        () => 10,
+      ),
+    ]);
+    try {
+      const skirtMat = skirtRef.skirtMesh!.material as THREE.MeshStandardMaterial;
+      const oldSkirt = new THREE.Color(0x565c62);
+      expect(skirtMat.color.r).toBeGreaterThan(oldSkirt.r);
+      expect(skirtMat.color.g).toBeGreaterThan(oldSkirt.g);
+      expect(skirtMat.color.b).toBeGreaterThan(oldSkirt.b);
+    } finally {
+      skirtRef.dispose();
+    }
 
     handle.dispose();
     control.dispose();

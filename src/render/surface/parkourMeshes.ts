@@ -12,6 +12,12 @@ import type {
   ResolvedParkourPiece,
   WorldOBB,
 } from '../../sim/surface/parkourTypes';
+import {
+  VINE_ROPE_RADIUS_M,
+  VINE_ROPE_RADIUS_MIN_M,
+} from '../../pilot/pilotConstants';
+
+export { VINE_ROPE_RADIUS_M, VINE_ROPE_RADIUS_MIN_M };
 
 /** Strict upper bound on drawables produced for any single world. */
 export const PARKOUR_MAX_DRAWABLES = 18;
@@ -109,6 +115,7 @@ export interface ParkourMeshesHandle {
   skirtMesh: THREE.InstancedMesh | null;
   vineRopeMesh: THREE.InstancedMesh | null;
   vineArchMesh: THREE.InstancedMesh | null;
+  vinePostMesh: THREE.InstancedMesh | null;
   thermalPlumeMesh: THREE.InstancedMesh | null;
   drawableCount: number;
   instanceCount: number;
@@ -1327,10 +1334,100 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
       break;
     }
     case 'vine_anchor': {
-      // Overhead timber/karst beam with central sunlit lichen tie-collar
-      b.box(-0.5, -0.22, -0.44, 0.44, -0.44, 0.44, 0.25, 0.0, 0.0, 0.0);
-      b.box(0.22, 0.5, -0.44, 0.44, -0.44, 0.44, 0.25, 0.0, 0.0, 0.0);
-      b.box(-0.22, 0.22, -0.5, 0.5, -0.5, 0.5, 0.72, 1.0, 0.85, 0.65);
+      // Sculpted octagonal weathered timber sleeve (r 0.36..0.42, subtle bark cue 0.09..0.11),
+      // twin slim lichen/twine lashing collars at x ∈ [-0.21,-0.15] & [0.15,0.21] (cue 0.38..0.46),
+      // and a compact recessed dark wood/bronze tie-lug at the bottom where the rope knots.
+      const extrudeOctX = (
+        x0: number,
+        profA: readonly (readonly [number, number])[],
+        x1: number,
+        profB: readonly (readonly [number, number])[],
+        cueMask: number,
+        capStart = false,
+        capEnd = false,
+      ): void => {
+        const n = profA.length;
+        for (let i = 0; i < n; i++) {
+          const j = (i + 1) % n;
+          const a: Vec3Tuple = [x0, profA[i][0], profA[i][1]];
+          const bPt: Vec3Tuple = [x1, profB[i][0], profB[i][1]];
+          const c: Vec3Tuple = [x1, profB[j][0], profB[j][1]];
+          const d: Vec3Tuple = [x0, profA[j][0], profA[j][1]];
+          const my = (a[1] + bPt[1] + c[1] + d[1]) * 0.25;
+          const mz = (a[2] + bPt[2] + c[2] + d[2]) * 0.25;
+          b.quad(a, bPt, c, d, cueMask, [0, my, mz], 0, i / n, 1, (i + 1) / n);
+        }
+        if (capStart) {
+          const p0: Vec3Tuple = [x0, profA[0][0], profA[0][1]];
+          const uv0: readonly [number, number] = [profA[0][1] + 0.5, profA[0][0] + 0.5];
+          for (let i = 1; i < n - 1; i++) {
+            const p1: Vec3Tuple = [x0, profA[i][0], profA[i][1]];
+            const p2: Vec3Tuple = [x0, profA[i + 1][0], profA[i + 1][1]];
+            b.tri(
+              p0,
+              p1,
+              p2,
+              uv0,
+              [profA[i][1] + 0.5, profA[i][0] + 0.5],
+              [profA[i + 1][1] + 0.5, profA[i + 1][0] + 0.5],
+              cueMask,
+              [-1, 0, 0],
+            );
+          }
+        }
+        if (capEnd) {
+          const p0: Vec3Tuple = [x1, profB[0][0], profB[0][1]];
+          const uv0: readonly [number, number] = [profB[0][1] + 0.5, profB[0][0] + 0.5];
+          for (let i = 1; i < n - 1; i++) {
+            const p1: Vec3Tuple = [x1, profB[i + 1][0], profB[i + 1][1]];
+            const p2: Vec3Tuple = [x1, profB[i][0], profB[i][1]];
+            b.tri(
+              p0,
+              p1,
+              p2,
+              uv0,
+              [profB[i + 1][1] + 0.5, profB[i + 1][0] + 0.5],
+              [profB[i][1] + 0.5, profB[i][0] + 0.5],
+              cueMask,
+              [1, 0, 0],
+            );
+          }
+        }
+      };
+
+      const sleeveEnd = makeOctRing(0.36, 0.36);
+      const sleeveMid = makeOctRing(0.39, 0.39);
+      const sleeveCore = makeOctRing(0.42, 0.42);
+      extrudeOctX(-0.5, sleeveEnd, -0.34, sleeveMid, 0.10, true, false);
+      extrudeOctX(-0.34, sleeveMid, -0.21, sleeveCore, 0.11, false, false);
+      extrudeOctX(-0.21, sleeveCore, 0.21, sleeveCore, 0.12, false, false);
+      extrudeOctX(0.21, sleeveCore, 0.34, sleeveMid, 0.11, false, false);
+      extrudeOctX(0.34, sleeveMid, 0.5, sleeveEnd, 0.10, false, true);
+
+      // Twin slim wrapped lichen/twine lashing collars at x ∈ [-0.21, -0.15] & [0.15, 0.21].
+      const collarEdge = makeOctRing(0.43, 0.43);
+      const collarCrest = makeOctRing(0.50, 0.50);
+      const collarGroove = makeOctRing(0.47, 0.47);
+      for (const xStart of [-0.21, 0.15] as const) {
+        extrudeOctX(xStart, collarEdge, xStart + 0.014, collarCrest, 0.40, true, false);
+        extrudeOctX(xStart + 0.014, collarCrest, xStart + 0.025, collarGroove, 0.46, false, false);
+        extrudeOctX(xStart + 0.025, collarGroove, xStart + 0.035, collarGroove, 0.38, false, false);
+        extrudeOctX(xStart + 0.035, collarGroove, xStart + 0.046, collarCrest, 0.46, false, false);
+        extrudeOctX(xStart + 0.046, collarCrest, xStart + 0.060, collarEdge, 0.40, false, true);
+      }
+
+      // Compact recessed dark wood/bronze tie-lug at the bottom center (y ∈ [-0.50, -0.34]).
+      const lugTop = makeOctRing(0.145, 0.145);
+      const lugWaist = makeOctRing(0.115, 0.115);
+      const lugCollar = makeOctRing(0.125, 0.125);
+      const lugNeck = makeOctRing(0.095, 0.095);
+      const lugTip = makeOctRing(0.078, 0.078);
+      b.ringBand(lugWaist, -0.40, lugTop, -0.34, 0.04);
+      b.ringBand(lugCollar, -0.42, lugWaist, -0.40, 0.02);
+      b.ringBand(lugCollar, -0.445, lugCollar, -0.42, 0.02);
+      b.ringBand(lugNeck, -0.465, lugCollar, -0.445, 0.04);
+      b.ringBand(lugTip, -0.50, lugNeck, -0.465, 0.02);
+      b.capRing(lugTip, -0.50, false, 0.02);
       break;
     }
     case 'snow_cushion': {
@@ -1495,6 +1592,42 @@ function buildSkirtGeometry(): THREE.BufferGeometry {
   b.box(-0.5, 0.5, -0.5, -0.36, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0, false, true);
   b.box(-0.44, 0.44, -0.36, 0.42, -0.44, 0.44, 0.0, 0.0, 0.0, 0.0, true, true);
   b.box(-0.5, 0.5, 0.42, 0.5, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0, true, false);
+  return b.build();
+}
+
+/** Chamfered weathered cedar vertical gantry post (exact [-0.5, +0.5], wood cue 0.0, slim head collar 0.22). */
+function buildVinePostGeometry(): THREE.BufferGeometry {
+  const b = new UnitGeometryBuilder();
+  const makeChamferedPostRing = (halfR: number, chamferFrac = 0.22): Array<[number, number]> => {
+    const c = halfR * chamferFrac;
+    return [
+      [-halfR + c, -halfR],
+      [halfR - c, -halfR],
+      [halfR, -halfR + c],
+      [halfR, halfR - c],
+      [halfR - c, halfR],
+      [-halfR + c, halfR],
+      [-halfR, halfR - c],
+      [-halfR, -halfR + c],
+    ];
+  };
+
+  const footBase = makeChamferedPostRing(0.50, 0.22);
+  const footTop = makeChamferedPostRing(0.48, 0.22);
+  const shaftBot = makeChamferedPostRing(0.43, 0.24);
+  const shaftTop = makeChamferedPostRing(0.42, 0.24);
+  const collarRing = makeChamferedPostRing(0.47, 0.22);
+  const capRingPts = makeChamferedPostRing(0.50, 0.22);
+
+  b.ringBand(footBase, -0.50, footTop, -0.42, 0.0);
+  b.ringBand(footTop, -0.42, shaftBot, -0.39, 0.0);
+  b.ringBand(shaftBot, -0.39, shaftTop, 0.40, 0.0);
+  b.ringBand(shaftTop, 0.40, collarRing, 0.412, 0.22);
+  b.ringBand(collarRing, 0.412, collarRing, 0.442, 0.22);
+  b.ringBand(collarRing, 0.442, capRingPts, 0.455, 0.0);
+  b.ringBand(capRingPts, 0.455, capRingPts, 0.50, 0.0);
+  b.capRing(footBase, -0.50, false, 0.0);
+  b.capRing(capRingPts, 0.50, true, 0.0);
   return b.build();
 }
 
@@ -1709,11 +1842,11 @@ function buildVineArchGeometry(): THREE.BufferGeometry {
   return b.build();
 }
 
-/** Hanging slender 10-sided 3-strand braided liana spanning y ∈ [-1.0, 0.0] (r ∈ [0.020, 0.025] m). */
+/** Hanging slender 10-sided 3-strand braided liana spanning y ∈ [-1.0, 0.0] (shaft r ∈ [VINE_ROPE_RADIUS_MIN_M, VINE_ROPE_RADIUS_M], tapered tip). */
 function buildVineRopeGeometry(): THREE.BufferGeometry {
   const VINE_SIDES = 10;
-  const R_MIN = 0.020;
-  const R_MAX = 0.025;
+  const R_MIN = VINE_ROPE_RADIUS_MIN_M;
+  const R_MAX = VINE_ROPE_RADIUS_M;
 
   interface VineStation {
     y: number;
@@ -1721,9 +1854,11 @@ function buildVineRopeGeometry(): THREE.BufferGeometry {
     twist: number;
     lobe: number;
     cue: number;
+    tapered?: boolean;
   }
 
-  // Crisp 3-strand helical braid relief (lobe 0.14-0.17) with knot swells strictly inside [0.020, 0.025] m.
+  // Crisp 3-strand helical braid relief (lobe 0.14-0.17) clamped to [R_MIN, R_MAX] across y ∈ [0.0, -0.94],
+  // then tapering smoothly to a knotted tip apex at [0, -1.0, 0].
   const stations: readonly VineStation[] = [
     { y: 0.0, baseR: 0.0211, twist: 0.0, lobe: 0.142, cue: 0.22 },
     { y: -0.07, baseR: 0.0206, twist: 1.05, lobe: 0.152, cue: 0.14 },
@@ -1741,8 +1876,10 @@ function buildVineRopeGeometry(): THREE.BufferGeometry {
     { y: -0.82, baseR: 0.0206, twist: 12.3, lobe: 0.154, cue: 0.18 },
     { y: -0.87, baseR: 0.0211, twist: 13.05, lobe: 0.163, cue: 0.30 },
     { y: -0.92, baseR: 0.0215, twist: 13.8, lobe: 0.168, cue: 0.44 },
-    { y: -0.96, baseR: 0.0209, twist: 14.4, lobe: 0.154, cue: 0.40 },
-    { y: -1.0, baseR: 0.0205, twist: 15.0, lobe: 0.140, cue: 0.32 },
+    { y: -0.94, baseR: 0.0212, twist: 14.1, lobe: 0.162, cue: 0.42 },
+    { y: -0.96, baseR: 0.019, twist: 14.4, lobe: 0.11, cue: 0.38, tapered: true },
+    { y: -0.982, baseR: 0.013, twist: 14.75, lobe: 0.07, cue: 0.34, tapered: true },
+    { y: -0.995, baseR: 0.0055, twist: 14.95, lobe: 0.03, cue: 0.30, tapered: true },
   ];
 
   const evalRadiusAndSlope = (s: VineStation, angle: number): [number, number] => {
@@ -1752,12 +1889,15 @@ function buildVineRopeGeometry(): THREE.BufferGeometry {
     // Rounded 3-strand rope lobes separated by crisp pinched valleys
     const braid = Math.sqrt(sp * sp + 0.025);
     const twine = Math.sin(6 * angle - s.twist * 2.0);
-    const raw = s.baseR * (0.975 + s.lobe * (braid + 0.08 * twine));
-    const r = Math.min(R_MAX, Math.max(R_MIN, raw));
+    const raw = s.tapered
+      ? s.baseR * (1.0 + s.lobe * (braid - 0.65 + 0.08 * twine))
+      : s.baseR * (0.975 + s.lobe * (braid + 0.08 * twine));
+    const minClamp = s.tapered ? 0.001 : R_MIN;
+    const r = Math.min(R_MAX, Math.max(minClamp, raw));
     const dbraid = (1.5 * sp * cp) / braid;
     const dtwine = 6 * Math.cos(6 * angle - s.twist * 2.0);
     const drda =
-      raw <= R_MIN || raw >= R_MAX ? 0 : s.baseR * s.lobe * (dbraid + 0.08 * dtwine);
+      raw <= minClamp || raw >= R_MAX ? 0 : s.baseR * s.lobe * (dbraid + 0.08 * dtwine);
     return [r, drda];
   };
 
@@ -1854,7 +1994,7 @@ function buildVineRopeGeometry(): THREE.BufferGeometry {
     }
   }
 
-  // Flat tie-off cap at y = 0.0 (+Y) and tip cap at y = -1.0 (-Y).
+  // Flat tie-off cap at y = 0.0 (+Y) and smooth tapered tip cone converging to [0, -1.0, 0].
   const topPts = ringPts[0];
   const topCue = stations[0].cue;
   for (let i = 0; i < VINE_SIDES; i++) {
@@ -1864,12 +2004,16 @@ function buildVineRopeGeometry(): THREE.BufferGeometry {
     pushVert(topPts[i], [0, 1, 0], 0.5 + topPts[i][0] * 10, 0.5 + topPts[i][2] * 10, topCue);
   }
   const botPts = ringPts[stations.length - 1];
+  const botNorms = ringNorms[stations.length - 1];
   const botCue = stations[stations.length - 1].cue;
+  const botV = -stations[stations.length - 1].y;
   for (let i = 0; i < VINE_SIDES; i++) {
     const j = (i + 1) % VINE_SIDES;
-    pushVert([0, -1, 0], [0, -1, 0], 0.5, 0.5, botCue);
-    pushVert(botPts[i], [0, -1, 0], 0.5 + botPts[i][0] * 10, 0.5 + botPts[i][2] * 10, botCue);
-    pushVert(botPts[j], [0, -1, 0], 0.5 + botPts[j][0] * 10, 0.5 + botPts[j][2] * 10, botCue);
+    const u0 = i / VINE_SIDES;
+    const u1 = (i + 1) / VINE_SIDES;
+    pushVert([0, -1, 0], [0, -1, 0], (u0 + u1) * 0.5, 1.0, botCue);
+    pushVert(botPts[i], botNorms[i], u0, botV, botCue);
+    pushVert(botPts[j], botNorms[j], u1, botV, botCue);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -2188,7 +2332,7 @@ function writeVineRopeMatrix(
 /**
  * Build an ultra-lean instanced parkour renderer for a resolved course/world piece set.
  * Emits at most 11 archetype `InstancedMesh`es + 1 shared elevated-skirt `InstancedMesh`
- * + optional `vineRopeMesh`, `vineArchMesh`, and `thermalPlumeMesh` (max 15 drawables, `<= 18`).
+ * + optional `vineRopeMesh`, `vineArchMesh`, `vinePostMesh`, and `thermalPlumeMesh` (max 16 drawables, `<= 18`).
  */
 export function buildParkourMeshes(
   pieces: readonly ResolvedParkourPiece[],
@@ -2242,6 +2386,7 @@ export function buildParkourMeshes(
   const ownedMaterials: THREE.Material[] = [];
   const skirtEntries: SkirtInstanceEntry[] = [];
   const vineArchEntries: SkirtInstanceEntry[] = [];
+  const vinePostEntries: SkirtInstanceEntry[] = [];
   const vineRopeEntries: VineRopeEntry[] = [];
   const thermalPlumeEntries: ThermalPlumeEntry[] = [];
   let totalInstances = 0;
@@ -2377,10 +2522,11 @@ export function buildParkourMeshes(
               const inset = isVine
                 ? Math.max(halfW - postW * 0.55, 1.95)
                 : Math.max(0.0, Math.min(halfW * 0.68, halfW - postW * 0.55));
+              const targetEntries = isVine ? vinePostEntries : skirtEntries;
               for (const zOff of zOffsets) {
                 const ox = fx * zOff;
                 const oz = fz * zOff;
-                skirtEntries.push(
+                targetEntries.push(
                   {
                     x: piece.obb.cx - rx * inset + ox,
                     y: cy,
@@ -2392,6 +2538,7 @@ export function buildParkourMeshes(
                     styleCode: cue.styleCode,
                     wetness: cue.wetness,
                     groundOffsetM: skirtGroundOffset,
+                    colorHex: isVine ? cue.colorHex : undefined,
                   },
                   {
                     x: piece.obb.cx + rx * inset + ox,
@@ -2404,6 +2551,7 @@ export function buildParkourMeshes(
                     styleCode: cue.styleCode,
                     wetness: cue.wetness,
                     groundOffsetM: skirtGroundOffset,
+                    colorHex: isVine ? cue.colorHex : undefined,
                   },
                 );
               }
@@ -2554,6 +2702,54 @@ export function buildParkourMeshes(
     totalInstances += vineArchEntries.length;
   }
 
+  let vinePostMesh: THREE.InstancedMesh | null = null;
+  if (vinePostEntries.length > 0) {
+    const postGeo = buildVinePostGeometry();
+    const postMat = makeMaterial(VINE_ARCH_MATERIAL_SPEC, sharedUniforms);
+    const postCueArray = new Float32Array(vinePostEntries.length * 4);
+    const postCueAttr = new THREE.InstancedBufferAttribute(postCueArray, 4);
+    const postGroundArray = new Float32Array(vinePostEntries.length);
+    const postGroundAttr = new THREE.InstancedBufferAttribute(postGroundArray, 1);
+    postGeo.setAttribute('aCueState', postCueAttr);
+    postGeo.setAttribute('aGroundOffsetM', postGroundAttr);
+
+    const mesh = new THREE.InstancedMesh(postGeo, postMat, vinePostEntries.length);
+    mesh.name = 'parkour_vine_posts';
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    mesh.count = vinePostEntries.length;
+
+    for (let i = 0; i < vinePostEntries.length; i++) {
+      const e = vinePostEntries[i];
+      _pos.set(e.x, e.y, e.z);
+      _quat.setFromAxisAngle(_UP, e.yaw);
+      _scale.set(e.sx, e.sy, e.sz);
+      _mat4.compose(_pos, _quat, _scale);
+      mesh.setMatrixAt(i, _mat4);
+      _color.set(e.colorHex ?? '#6dd17f');
+      mesh.setColorAt(i, _color);
+      const off = i * 4;
+      postCueArray[off] = 0.55;
+      postCueArray[off + 1] = e.styleCode;
+      postCueArray[off + 2] = e.wetness;
+      postCueArray[off + 3] = e.sy;
+      postGroundArray[i] = e.groundOffsetM;
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    postCueAttr.needsUpdate = true;
+    postGroundAttr.needsUpdate = true;
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
+
+    group.add(mesh);
+    vinePostMesh = mesh;
+    ownedMeshes.push(mesh);
+    ownedMaterials.push(postMat);
+    totalInstances += vinePostEntries.length;
+  }
+
   let vineRopeMesh: THREE.InstancedMesh | null = null;
   if (vineRopeEntries.length > 0) {
     const ropeGeo = buildVineRopeGeometry();
@@ -2661,6 +2857,7 @@ export function buildParkourMeshes(
     skirtMesh,
     vineRopeMesh,
     vineArchMesh,
+    vinePostMesh,
     thermalPlumeMesh,
     drawableCount: ownedMeshes.length,
     instanceCount: totalInstances,
@@ -2747,6 +2944,7 @@ export function buildParkourMeshes(
       ownedMeshes.length = 0;
       ownedMaterials.length = 0;
       vineRopeEntries.length = 0;
+      vinePostEntries.length = 0;
       if (ownDummyShadowTex) {
         ownDummyShadowTex.dispose();
         ownDummyShadowTex = null;
@@ -2754,10 +2952,12 @@ export function buildParkourMeshes(
       skirtMesh = null;
       vineRopeMesh = null;
       vineArchMesh = null;
+      vinePostMesh = null;
       thermalPlumeMesh = null;
       handle.skirtMesh = null;
       handle.vineRopeMesh = null;
       handle.vineArchMesh = null;
+      handle.vinePostMesh = null;
       handle.thermalPlumeMesh = null;
       handle.drawableCount = 0;
       handle.instanceCount = 0;

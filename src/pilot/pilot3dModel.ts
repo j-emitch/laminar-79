@@ -68,6 +68,25 @@ import {
   type PilotSecondaryInput,
   type VerletChainState,
 } from './secondaryPhysics';
+import {
+  ANTENNA_SEGMENTS,
+  ANTENNA_SIDES,
+  FP_CHEST_RECESS_END_RAD,
+  FP_CHEST_RECESS_START_RAD,
+  FP_EYE_DOWN_DROP_M,
+  FP_EYE_DOWN_FORWARD_SHIFT_M,
+  FP_EYE_OFFSET_X,
+  FP_EYE_OFFSET_Y,
+  FP_EYE_OFFSET_Z,
+  FP_EYE_SLIDE_EXTRA_FWD_M,
+  FP_EYE_STEEP_DOWN_END_RAD,
+  FP_EYE_STEEP_DOWN_EXTRA_FWD_M,
+  FP_EYE_STEEP_DOWN_START_RAD,
+  SCARF_BASE_WIDTH_M,
+  SCARF_SEGMENTS,
+  SCARF_TIP_WIDTH_M,
+  evalScarfTwistRad,
+} from './pilotConstants';
 import { createJourneymanToolVisuals } from './toolVisuals';
 
 export interface Pilot3DPoseParams {
@@ -168,20 +187,7 @@ export interface Pilot3DModel {
   dispose(): void;
 }
 
-// First-person cranial eye anchor relative to headPivot (oriented by spinePivot world quaternion).
-// Matches locomotionLab.ts DEFAULT_EYE_LOCAL_OFFSET ({0, 0.165, -0.125}) & pitch shift (0.032),
-// plus steep-downward look pitch extra clearance shift starting at -0.45 rad (~-25.8°).
-const FP_EYE_OFFSET_X = 0;
-const FP_EYE_OFFSET_Y = 0.165;
-const FP_EYE_OFFSET_Z = -0.125;
-const FP_EYE_DOWN_DROP_M = 0.014;
-const FP_EYE_DOWN_FORWARD_SHIFT_M = 0.032;
-const FP_EYE_STEEP_DOWN_START_RAD = 0.45;
-const FP_EYE_STEEP_DOWN_END_RAD = 1.35;
-const FP_EYE_STEEP_DOWN_EXTRA_FWD_M = 0.085;
-// Continuous 1P chest recess/compression window (-8° -> -34°) for 100° Flow FOV safety.
-const FP_CHEST_RECESS_START_RAD = 0.140;
-const FP_CHEST_RECESS_END_RAD = 0.593;
+// First-person cranial eye & chest-recess constants are imported from ./pilotConstants.
 const LUMBAR_TO_THORACIC_Y = 0.088;
 const FOOT_BALL_FWD = PILOT_RIG_METRICS.footBallFwd;
 
@@ -226,9 +232,6 @@ const HOSE_RADIAL = 8;
 const HOSE_BASE_RADIUS = 0.0145;
 const HOSE_RING_COUNT = 16;
 
-const ANTENNA_SEGMENTS = 3; // 4 nodes
-const ANTENNA_SIDES = 4;
-const SCARF_SEGMENTS = 16; // Smooth Catmull-Rom ribbon rendered from 6 physics nodes
 const STRAP_SEGMENTS = 2; // 3 nodes each
 
 const UNIT_X = new THREE.Vector3(1, 0, 0);
@@ -912,7 +915,7 @@ export function createPilot3DModel(
   const agsmGoldColor = new THREE.Color(0xf4c868);
   const ledWorkColor = new THREE.Color(accentHex);
   const tmpColor = new THREE.Color();
-  const scarfBaseColor = new THREE.Color(0xb84a32);
+  const scarfBaseColor = new THREE.Color(0xc85432);
   const scarfWorkColor = new THREE.Color();
   let activeAccentHex = accentHex;
   let disposed = false;
@@ -1254,11 +1257,11 @@ export function createPilot3DModel(
   chuteGeo.rotateZ(Math.PI * 0.5);
   addColoredPart(packStaticGroup, chuteGeo, COL_LEATHER, 0, 0.158, 0.02, 0, 0, 0, 1, 1, 1, true);
 
-  // Right shoulder/pack collar clasp seating DEFAULT_PILOT_ANCHORS.scarfTether ({0.176, 0.438, 0.155} in spinePivot)
-  addColoredPart(packStaticGroup, new THREE.BoxGeometry(0.056, 0.020, 0.032), COL_LEATHER, 0.150, 0.170, -0.010, 0, 0, 0.16, 1, 1, 1, true);
+  // Right shoulder/pack collar clasp seating DEFAULT_PILOT_ANCHORS.scarfTether ({0.183, 0.445, 0.155} in spinePivot)
+  addColoredPart(packStaticGroup, new THREE.BoxGeometry(0.056, 0.020, 0.032), COL_LEATHER, 0.157, 0.177, -0.010, 0, 0, 0.16, 1, 1, 1, true);
   const claspPinGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.024, 10);
   claspPinGeo.rotateZ(Math.PI * 0.5);
-  addColoredPart(packStaticGroup, claspPinGeo, COL_BRASS, 0.173, 0.180, -0.010, 0, 0, 0, 1, 1, 1, true);
+  addColoredPart(packStaticGroup, claspPinGeo, COL_BRASS, 0.180, 0.187, -0.010, 0, 0, 0, 1, 1, 1, true);
 
   for (let side = -1; side <= 1; side += 2) {
     for (let k = 0; k < 4; k++) {
@@ -1464,7 +1467,7 @@ export function createPilot3DModel(
     bicepSeamGeo.rotateX(Math.PI * 0.5);
     addColoredPart(upperGroup, bicepSeamGeo, COL_SUIT_RIB, 0, -UPPER_ARM_LEN * 0.42, 0);
     // Compact elbow armor pad lives on non-pronating upperGroup so forearm pronation never shears it
-    addColoredPart(upperGroup, new THREE.BoxGeometry(0.056, 0.062, 0.026), COL_ARMOR, 0, -UPPER_ARM_LEN, 0.030);
+    addColoredPart(upperGroup, new THREE.BoxGeometry(0.044, 0.046, 0.016), COL_ARMOR, 0, -UPPER_ARM_LEN + 0.006, 0.021);
 
     // Keep named elbowGroup for hierarchy compatibility; meshes folded into foreGroup (-2 drawables)
     const elbowGroup = new THREE.Group();
@@ -1475,7 +1478,7 @@ export function createPilot3DModel(
     foreGroup.name = side < 0 ? 'pilot3d_arm_fore_l' : 'pilot3d_arm_fore_r';
     spinePivot.add(foreGroup);
 
-    addColoredPart(foreGroup, new THREE.SphereGeometry(0.045, 10, 8), COL_SUIT_RIB, 0, 0, 0);
+    addColoredPart(foreGroup, new THREE.SphereGeometry(0.045, 10, 8), COL_SUIT_RIB, 0, 0, 0, 0, 0, 0, 0.88, 0.88, 0.64);
     const foreArmGeo = new THREE.CylinderGeometry(0.044, 0.031, FORE_ARM_LEN, 12);
     foreArmGeo.scale(1.0, 1.0, 0.72);
     foreArmGeo.translate(0, -FORE_ARM_LEN * 0.5, 0);
@@ -1926,7 +1929,7 @@ export function createPilot3DModel(
 
   tmpColor.setHex(COL_BRASS);
   fillVertexColorRange(antVertStart, antTriCount * 3, tmpColor);
-  scarfWorkColor.copy(scarfBaseColor).lerp(accentColor, 0.35);
+  scarfWorkColor.copy(scarfBaseColor).lerp(accentColor, 0.08);
   fillVertexColorRange(scarfVertStart, scarfTriCount * 3, scarfWorkColor);
   tmpColor.setHex(COL_LEATHER);
   fillVertexColorRange(strapLVertStart, strapTriCount * 3, tmpColor);
@@ -2232,7 +2235,8 @@ export function createPilot3DModel(
   let prevPelvisY: number = prevPelvisYDefault;
   // Zero-GC swing-twist wrist & FK-preserving leg/ankle slew limiter state
   const MAX_WRIST_SLEW_RAD_S = 18.0;
-  const MAX_LEG_SLEW_RAD_S = 23.2;
+  const MAX_LEG_SLEW_RAD_S = 22.25;
+  const MAX_ARM_SLEW_RAD_S = 23.2;
   const tmpQuatTwist = new THREE.Quaternion();
   const tmpQuatTwistInv = new THREE.Quaternion();
   const tmpQuatSwing = new THREE.Quaternion();
@@ -2393,7 +2397,8 @@ export function createPilot3DModel(
     sideX: number,
     strideScale: number,
     toeRollOut: ReturnType<typeof computeForefootToeRoll>,
-    isStandingGroundGait: boolean
+    isStandingGroundGait: boolean,
+    heelStrikeDeg: number = 14
   ): void {
     const isLeft = sideX < 0;
     const zLocal = clamp(foot.strideOffsetZ * strideScale, -0.5, 0.5);
@@ -2403,7 +2408,7 @@ export function createPilot3DModel(
       sFootGroundL.z = zLocal;
       // Map cycleU across [0..dutyFactor] to normalized stance progress [0..1]
       const stanceU = clamp(foot.cycleU / Math.max(0.1, gaitParams.dutyFactor), 0, 1);
-      computeForefootToeRoll(toeRollOut, stanceU, sFootGroundL, 14, 28, ANKLE_HEIGHT);
+      computeForefootToeRoll(toeRollOut, stanceU, sFootGroundL, heelStrikeDeg, 28, ANKLE_HEIGHT);
       const w = foot.stanceWeight;
       const toeRampT = clamp((w - 0.35) / 0.35, 0, 1);
       const heelEntryT = clamp(stanceU / 0.24, 0, 1);
@@ -2752,10 +2757,15 @@ export function createPilot3DModel(
         const strideScale =
           (pose === 'sprinting' ? 0.24 : pose === 'jogging' ? 0.31 : pose === 'crouching' ? 0.34 : pose === 'wading' ? 0.32 : 0.42) *
           lowGStride;
-        applyGaitFootToPose(targetPose.leftFootPos, targetPose.leftFootRot, gaitFrame.leftFoot, -0.132, strideScale, toeRollL, true);
-        applyGaitFootToPose(targetPose.rightFootPos, targetPose.rightFootRot, gaitFrame.rightFoot, 0.132, strideScale, toeRollR, true);
+        const sprintHeelDeg = pose === 'sprinting' ? 0 : 14;
+        applyGaitFootToPose(targetPose.leftFootPos, targetPose.leftFootRot, gaitFrame.leftFoot, -0.132, strideScale, toeRollL, true, sprintHeelDeg);
+        applyGaitFootToPose(targetPose.rightFootPos, targetPose.rightFootRot, gaitFrame.rightFoot, 0.132, strideScale, toeRollR, true, sprintHeelDeg);
         applyGaitArmsToPose(gaitFrame, -1, targetPose.leftHandPos, targetPose.leftHandRot);
         applyGaitArmsToPose(gaitFrame, 1, targetPose.rightHandPos, targetPose.rightHandRot);
+        if (pose === 'sprinting') {
+          targetPose.leftHandPos.y -= 0.048;
+          targetPose.rightHandPos.y -= 0.048;
+        }
         if (pose === 'crouching') {
           const speedMps = Math.hypot(locState.forwardSpeedMps, locState.lateralSpeedMps);
           if (speedMps < 0.15) {
@@ -2993,6 +3003,8 @@ export function createPilot3DModel(
       case 'swimming': {
         const s = Math.sin(safePhase);
         const c = Math.cos(safePhase);
+        const rS = Math.sin(safePhase + Math.PI);
+        const rC = Math.cos(safePhase + Math.PI);
         targetPose.pelvisPos.set(s * 0.04, 0.72 + c * 0.03, 0);
         targetPose.pelvisRot.set(-1.18, s * 0.22, s * 0.16);
         targetPose.spineRot.set(-0.18, -s * 0.26, -s * 0.12);
@@ -3001,12 +3013,21 @@ export function createPilot3DModel(
         targetPose.rightFootPos.set(0.14, 0.56 - s * 0.16, 0.72);
         targetPose.leftFootRot.set(-0.68, 0.05, 0);
         targetPose.rightFootRot.set(-0.68, -0.05, 0);
-        targetPose.leftHandPos.set(-0.28 - Math.max(0, c) * 0.12, 0.36 + s * 0.24, -0.49 - Math.max(0, c) * 0.04);
-        targetPose.rightHandPos.set(0.28 + Math.max(0, -c) * 0.12, 0.36 - s * 0.24, -0.49 - Math.max(0, -c) * 0.04);
+        // Alternating freestyle crawl stroke in prone spinePivot frame (+Y = forward ahead of head, -Z = down into water)
+        targetPose.leftHandPos.set(
+          -(0.26 + 0.04 * Math.max(0, -c) + 0.06 * Math.max(0, c)),
+          0.42 + 0.40 * s,
+          -0.32 - 0.10 * Math.max(0, -c) + 0.04 * Math.max(0, c)
+        );
+        targetPose.rightHandPos.set(
+          0.26 + 0.04 * Math.max(0, -rC) + 0.06 * Math.max(0, rC),
+          0.42 + 0.40 * rS,
+          -0.32 - 0.10 * Math.max(0, -rC) + 0.04 * Math.max(0, rC)
+        );
         targetPose.leftHandRot.set(0.35, 0.1, -0.1);
         targetPose.rightHandRot.set(0.35, -0.1, 0.1);
-        targetPose.leftElbowPole.set(-0.56, -0.36, 0.74);
-        targetPose.rightElbowPole.set(0.56, -0.36, 0.74);
+        targetPose.leftElbowPole.set(-0.42, 0.08, 0.64);
+        targetPose.rightElbowPole.set(0.42, 0.08, 0.64);
         targetPose.leftKneePole.set(-0.12, -0.45, -0.88);
         targetPose.rightKneePole.set(0.12, -0.45, -0.88);
         targetPose.fingerCurlL = 0.08;
@@ -3874,7 +3895,7 @@ export function createPilot3DModel(
   ): void {
     let nextPron = 0;
     if (allowSlew && dt > 0 && !contactResetJustHappened && prevValid) {
-      const maxStep = MAX_LEG_SLEW_RAD_S * dt;
+      const maxStep = MAX_ARM_SLEW_RAD_S * dt;
       const dotU = clamp(Math.abs(prevUpperQ.dot(upperObj.quaternion)), 0, 1);
       const angU = 2 * Math.acos(dotU);
       if (angU > maxStep && angU > 1e-6) {
@@ -4336,8 +4357,8 @@ export function createPilot3DModel(
     let dy: number;
     let dz: number;
     if (pose === 'vine_swing') {
-      dx = side * 0.042;
-      dy = -(0.128 + 0.04 * recess);
+      dx = side * 0.048;
+      dy = -(0.134 + 0.04 * recess);
       dz = 0.0;
     } else if (pose === 'vaulting') {
       const fwdReach = clamp(-handTarget.z / 0.45, 0, 1);
@@ -4345,11 +4366,11 @@ export function createPilot3DModel(
       dy = -(0.028 + 0.026 * recess) * recess;
       dz = (0.055 + 0.024 * Math.max(recess, fwdReach)) * recess;
     } else {
-      // Base rearward pullback (+0.065..+0.089m) + lookdown recess & forward reach bias
+      // Base rearward pullback (+0.078..+0.102m) + lookdown recess & forward reach bias
       const fwdReach = clamp(-handTarget.z / 0.45, 0, 1);
       dx = side * (0.018 + 0.016 * Math.max(recess, fwdReach));
-      dy = -(0.042 + 0.026 * recess);
-      dz = 0.065 + 0.024 * Math.max(recess, fwdReach);
+      dy = -(0.056 + 0.026 * recess);
+      dz = 0.078 + 0.024 * Math.max(recess, fwdReach);
     }
 
     // Clamp scale t ∈ [0, 1] along (dx, dy, dz) so dist(sh + t * d, handTarget) <= 0.96 * (L1 + L2)
@@ -4403,23 +4424,24 @@ export function createPilot3DModel(
       pose !== 'skill_roll' &&
       pose !== 'vaulting';
     if (applyReachLower) {
-      // Reserve ~3.5% soft flexion margin (~20° knee bend) during cyclic gaits (~2% idle)
-      // to eliminate straight-leg d(acos)/dε singularity while keeping stance feet planted.
-      const effReach = (THIGH_LEN + SHIN_LEN) * (isCyclicGaitPose(pose) ? 0.955 : 0.982);
+      // Reserve soft flexion margin during cyclic gaits (~2% idle) to avoid straight-leg singularity
+      // while keeping stance feet planted and sprint shin angular velocity <= 22 rad/s.
+      const effReach = (THIGH_LEN + SHIN_LEN) * (pose === 'sprinting' && locState.slopeDeg <= 5 ? 0.942 : isCyclicGaitPose(pose) ? 0.955 : 0.982);
       const effReachSq = effReach * effReach;
       // Keep cyclic gait CoM smoothly seated inside the active stride reach envelope (no heel-strike drop snap or low-g straight-leg spike)
       if (isCyclicGaitPose(pose)) {
         const gScale = locState.surfaceGravity < 9.81 ? clamp(Math.sqrt(9.81 / Math.max(4, locState.surfaceGravity)), 1, 1.35) : 1;
         const lowGFactor = locState.surfaceGravity < 8.5 ? clamp((8.5 - locState.surfaceGravity) / 2.9, 0, 1) : 0;
+        const sprintRamp = smoothstep01((locState.forwardSpeedMps - 5.6) / 1.6);
         const lowGCrouch =
           pose === 'sprinting'
-            ? lowGFactor * 0.123
+            ? lowGFactor * lerp(0.085, 0.148, sprintRamp)
             : pose === 'jogging'
               ? lowGFactor * 0.085
               : 0;
         const slopeSprintDrop =
           pose === 'sprinting' && locState.slopeDeg > 5
-            ? clamp((locState.slopeDeg - 5) / 20, 0, 1) * 0.135
+            ? clamp((locState.slopeDeg - 5) / 20, 0, 1) * 0.135 * sprintRamp
             : 0;
         const envHalfSpan = clamp(0.32 * gScale, 0.28, 0.5);
         const envMaxY =
@@ -4835,7 +4857,7 @@ export function createPilot3DModel(
             const clampedReach = Math.max(0.49, aimReach);
             const cosP = Math.cos(aimPitch);
             targetHx = SHOULDER_OFFSET_X - Math.sin(aimYaw) * cosP * clampedReach;
-            targetHy = SHOULDER_OFFSET_Y - 0.145 + Math.sin(aimPitch) * clampedReach;
+            targetHy = SHOULDER_OFFSET_Y - 0.158 + Math.sin(aimPitch) * clampedReach;
             targetHz = Math.min(-0.48, -Math.cos(aimYaw) * cosP * clampedReach);
           } else {
             targetHx = SHOULDER_OFFSET_X + tmpAimDir.x * aimReach;
@@ -5113,7 +5135,6 @@ export function createPilot3DModel(
         }
         const sl = Math.hypot(sx, sy, sz) || 1;
         sx /= sl; sy /= sl; sz /= sl;
-        prevWsx = sx; prevWsy = sy; prevWsz = sz;
       } else {
         // Minimal-twist Rodrigues parallel transport from prevT -> T (no hardcoded +Z snap)
         const dot = clamp(prevTx * tx + prevTy * ty + prevTz * tz, -1, 1);
@@ -5146,12 +5167,25 @@ export function createPilot3DModel(
       }
       prevTx = tx; prevTy = ty; prevTz = tz;
 
-      // Untwisted face normal = tangent x side
+      // Untwisted face normal = tangent x side (computed before setting root prevWsx/y/z)
       let nx0 = ty * sz - tz * sy;
       let ny0 = tz * sx - tx * sz;
       let nz0 = tx * sy - ty * sx;
       const n0Len = Math.hypot(nx0, ny0, nz0) || 1;
       nx0 /= n0Len; ny0 /= n0Len; nz0 /= n0Len;
+
+      if (i === 0) {
+        if (flankBroadside) {
+          const rootTwist = evalScarfTwistRad(0);
+          const cTw0 = Math.cos(rootTwist);
+          const sTw0 = Math.sin(rootTwist);
+          prevWsx = sx * cTw0 + nx0 * sTw0;
+          prevWsy = sy * cTw0 + ny0 * sTw0;
+          prevWsz = sz * cTw0 + nz0 * sTw0;
+        } else {
+          prevWsx = sx; prevWsy = sy; prevWsz = sz;
+        }
+      }
 
       const t0 = i / (n - 1);
       const t1 = (i + 1) / (n - 1);
@@ -5162,7 +5196,7 @@ export function createPilot3DModel(
       let wsy = sy;
       let wsz = sz;
       if (flankBroadside) {
-        const twistAng = Math.sin(t1 * Math.PI * 0.5) * 0.78;
+        const twistAng = evalScarfTwistRad(t1);
         const cTw = Math.cos(twistAng);
         const sTw = Math.sin(twistAng);
         wsx = sx * cTw + nx0 * sTw;
@@ -5296,7 +5330,7 @@ export function createPilot3DModel(
         );
       }
     }
-    writeRibbonChain(scarfCenters, SCARF_SEGMENTS + 1, scarfVertStart, 0.048, 0.072, true);
+    writeRibbonChain(scarfCenters, SCARF_SEGMENTS + 1, scarfVertStart, SCARF_BASE_WIDTH_M, SCARF_TIP_WIDTH_M, true);
     // Guarantee zero ribbon-edge penetration on downstream vertices while keeping root i=0 untouched
     for (let vIdx = scarfVertStart; vIdx < scarfVertStart + scarfTriCount * 3; vIdx++) {
       if (vIdx === scarfVertStart || vIdx === scarfVertStart + 2 || vIdx === scarfVertStart + 3) continue;
@@ -5502,7 +5536,7 @@ export function createPilot3DModel(
     wristLedMat.color.setHex(cleanHex);
     wristLedMat.emissive.setHex(cleanHex);
 
-    scarfWorkColor.copy(scarfBaseColor).lerp(accentColor, 0.35);
+    scarfWorkColor.copy(scarfBaseColor).lerp(accentColor, 0.08);
     fillVertexColorRange(scarfVertStart, scarfTriCount * 3, scarfWorkColor);
     secColAttr.needsUpdate = true;
 
@@ -5710,7 +5744,7 @@ export function createPilot3DModel(
     } else {
       headPivot.getWorldQuaternion(tmpEyeSpineQuat);
     }
-    const slideExtraFwd = prevPoseKind === 'sliding' ? 0.12 : 0;
+    const slideExtraFwd = prevPoseKind === 'sliding' ? FP_EYE_SLIDE_EXTRA_FWD_M : 0;
     const speederEyeLift = isSpeederPose ? 0.032 : 0;
     const baseEyeY = FP_EYE_OFFSET_Y + speederEyeLift - down * FP_EYE_DOWN_DROP_M;
     const baseEyeZ =
@@ -5722,7 +5756,7 @@ export function createPilot3DModel(
     tmpEyeOffset
       .set(
         FP_EYE_OFFSET_X,
-        lerp(baseEyeY, 0.214, vineEyeBlend),
+        lerp(baseEyeY, 0.224, vineEyeBlend),
         lerp(baseEyeZ, 0.02, vineEyeBlend)
       )
       .applyQuaternion(tmpEyeSpineQuat);
@@ -5879,7 +5913,7 @@ export function createPilot3DModel(
     const breathNorm = 0.5 + 0.5 * Math.sin(safeTime * breathHz * TWO_PI);
     const chestScale = 1 + breathNorm * 0.022 + (params.agsmActive ? 0.026 : 0);
     chestGroup.visible = true;
-    chestGroup.position.set(0, -recess * 0.035, recess * 0.145);
+    chestGroup.position.set(0, -recess * 0.042, recess * 0.152);
     chestGroup.scale.set(
       chestScale * (1 - recess * 0.35),
       (1 + breathNorm * 0.008) * (1 - recess * 0.22),
@@ -5887,8 +5921,8 @@ export function createPilot3DModel(
     );
     // Smoothly recess the thoracic torso skin alongside chestGroup while exactly cancelling
     // on child spinePivot so headPivot/eye, arms, and IK targets stay 0.000m unchanged.
-    const thoRecessY = recess * 0.045;
-    const thoRecessZ = recess * 0.145;
+    const thoRecessY = recess * 0.076;
+    const thoRecessZ = recess * 0.152;
     thoracicPivot.position.set(0, LUMBAR_TO_THORACIC_Y - thoRecessY, thoRecessZ);
     if (recess > 0) {
       tmpEuler.set(thoracicPivot.rotation.x, thoracicPivot.rotation.y, thoracicPivot.rotation.z, 'YXZ');

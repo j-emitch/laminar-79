@@ -1785,7 +1785,8 @@ describe('Round 10 regressions', () => {
     // Aircraft mode zeros jAudio wind/flow/reentry double-stacking while keeping space/scanner cues.
     expect(mainSrc).toContain('jAudio.speedMs = 0;');
     expect(mainSrc).toContain('jAudio.flowFactor = 0;');
-    expect(mainSrc).toContain('jAudio.reentryHeatFactor = 0;');
+    expect(mainSrc).toContain('jAudio.reentryHeatFactor = heatFactor;');
+    expect(mainSrc).toContain('jAudio.suppressReentryRoar = true;');
     expect(mainSrc).toContain('jAudio.inVacuum = karmanFrac >= 0.96;');
     expect(mainSrc).toContain('jAudio.isVhfBlackout = vhfBlackoutActive;');
 

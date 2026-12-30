@@ -208,6 +208,7 @@ export interface WorldInteractionsVisualHandle {
     radiusM?: number
   ): void;
   setShadowTapCount(taps: number): void;
+  setSunDir?(dir: { x: number; y: number; z: number }): void;
   getDrawableCount(): number;
   getThinIceFractureState(id: string): IceFractureState | null;
   isDisposed(): boolean;
@@ -608,7 +609,7 @@ export const THIN_ICE_FRAG = /* glsl */ `
     vec3 iceN = normalize(vWorldNormal + vec3(0.0, 1e-6, 0.0));
     if (!gl_FrontFacing) iceN = -iceN;
     float isSkirt = 1.0 - smoothstep(0.65, 0.90, abs(iceN.y));
-    float skirtFade = smoothstep(0.32, 0.88, vVerticalAO);
+    float skirtFade = smoothstep(0.46, 0.92, vVerticalAO);
 
     // Keep top disc opaque out to the 0.90*R skirt join; fade skirt smoothly into water below.
     float discAlpha = mix(1.0, skirtFade, isSkirt);
@@ -651,17 +652,18 @@ export const THIN_ICE_FRAG = /* glsl */ `
     float baseCrackWidth = (0.014 + loadVal * 0.088 + crackMask * 0.052) * mix(0.25, 1.15, crackLoc);
     float primaryCrack = (1.0 - smoothstep(0.0, max(0.004, baseCrackWidth), edge)) * smoothstep(0.08, 0.62, crackLoc);
     float secondaryCrack = (1.0 - smoothstep(0.0, 0.022 + loadVal * 0.052, fineEdge)) * max(warnMask * 0.55, crackMask) * smoothstep(0.18, 0.72, crackLoc);
-    float crackTotal = clamp(primaryCrack + secondaryCrack, 0.0, 1.0) * mix(1.0, skirtFade * 0.45, isSkirt);
+    float crackTotal = clamp(primaryCrack + secondaryCrack, 0.0, 1.0) * (1.0 - isSkirt);
 
+    vec3 fjordSkirtTint = vec3(0.06, 0.19, 0.27);
     vec3 intactCol = mix(vTint * 0.72, vec3(0.66, 0.82, 0.90), smoothstep(0.20, 0.92, rNorm) * 0.68);
-    intactCol = mix(intactCol, mix(vec3(0.18, 0.34, 0.46), intactCol, smoothstep(0.32, 0.90, vVerticalAO)), isSkirt);
+    intactCol = mix(intactCol, mix(fjordSkirtTint, intactCol, skirtFade), isSkirt);
 
     float warnPulse = 0.5 + 0.5 * sin(uTime * 7.5 + stressT * 4.0);
     vec3 crackGlow = mix(vec3(0.84, 0.93, 0.98), vec3(0.95, 0.68, 0.34), warnMask * (1.0 - crackMask) * 0.55 * warnPulse);
     vec3 darkFissure = vec3(0.04, 0.11, 0.18);
 
     vec3 iceCol = mix(intactCol, crackGlow, crackTotal * (0.28 + 0.26 * loadVal) * min(uMaxEmissive / 0.65, 1.0));
-    float fissureCore = (1.0 - smoothstep(0.0, max(0.003, baseCrackWidth * 0.52), edge)) * max(crackMask, ruptMask) * (1.0 - isSkirt * 0.6);
+    float fissureCore = (1.0 - smoothstep(0.0, max(0.003, baseCrackWidth * 0.52), edge)) * max(crackMask, ruptMask) * (1.0 - isSkirt);
     iceCol = mix(iceCol, darkFissure, fissureCore * 0.85);
 
     // Directional sun + hemisphere diffuse shading with near-cascade PCF shadow map and analytical boot contact AO.
@@ -684,10 +686,11 @@ export const THIN_ICE_FRAG = /* glsl */ `
     vec3 sunDiff = uSunColor * (ndl * 0.95 * mix(0.28, 1.0, nearShadow) * mix(0.38, 1.0, contactAO));
     vec3 litIce = iceCol * (skyFill + sunDiff + vec3(0.06, 0.09, 0.12) * mix(0.45, 1.0, contactAO));
 
-    // Restrained crack glow and broken tilted rim around ruptured cavity.
+    // Restrained crack glow and broken tilted rim around ruptured cavity, suppressed on the waterline skirt.
     float shardRim = ruptMask * smoothstep(0.58, 0.66, cavityR) * (1.0 - smoothstep(0.70, 0.80, cavityR)) * (1.0 - isSkirt);
-    litIce += crackGlow * crackTotal * (0.20 + 0.22 * loadVal) * min(uMaxEmissive / 0.65, 1.0);
-    litIce += vec3(0.68, 0.86, 0.94) * shardRim * min(uMaxEmissive, 0.52);
+    litIce += crackGlow * crackTotal * (0.20 + 0.22 * loadVal) * min(uMaxEmissive / 0.65, 1.0) * (1.0 - isSkirt);
+    litIce += vec3(0.68, 0.86, 0.94) * shardRim * min(uMaxEmissive, 0.52) * (1.0 - isSkirt);
+    litIce = mix(litIce, fjordSkirtTint, isSkirt * (1.0 - skirtFade) * 0.72);
 
     vec3 foggedIce = evalAerialVolumetricFog(
       min(litIce, vec3(0.95)),
@@ -2405,6 +2408,18 @@ export function buildWorldInteractionsVisual(
     }
   };
 
+  const setSunDir = (dir: { x: number; y: number; z: number }): void => {
+    if (disposed || !dir) return;
+    if (!Number.isFinite(dir.x) || !Number.isFinite(dir.y) || !Number.isFinite(dir.z)) return;
+    const lenSq = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z;
+    if (lenSq > 1e-6) {
+      const invLen = 1 / Math.sqrt(lenSq);
+      atmoUniforms.uSunDir.value.set(dir.x * invLen, dir.y * invLen, dir.z * invLen);
+    } else {
+      atmoUniforms.uSunDir.value.set(0.58, 0.56, 0.59).normalize();
+    }
+  };
+
   const setNearSunShadow = (
     shadowMap: THREE.Texture | null,
     shadowMatrix: THREE.Matrix4,
@@ -2477,6 +2492,7 @@ export function buildWorldInteractionsVisual(
     setContactOccluders,
     setNearSunShadow,
     setShadowTapCount,
+    setSunDir,
     getDrawableCount: () => drawableCount,
     getThinIceFractureState: (id: string) => thinIceStateById.get(id) ?? null,
     isDisposed: () => disposed,

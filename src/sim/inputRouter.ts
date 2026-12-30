@@ -371,14 +371,22 @@ export function routeKeyDownInto(
   }
 
   // 3. Global atlas toggles (never conflict with aircraft Wing-Glance or Pure Flow).
-  if (code === 'F2') {
+  if (code === 'F2' && unmodified) {
+    if (!ctx.atlasOpen && ctx.mode === 'boarding') {
+      return out;
+    }
     if (repeat) return setResult(out, 'none', true, true, false);
     return setResult(out, 'toggle_atlas', true, true, false);
   }
 
-  // KeyM toggles Atlas ONLY outside aircraft & boarding so aircraft Wing-Glance Right (M) is preserved
-  // and modal Atlas cannot open mid-transition!
-  if (code === 'KeyM' && unmodified && ctx.mode !== 'aircraft' && ctx.mode !== 'boarding') {
+  // Unmodified KeyM closes Atlas in any mode (matching footer CLOSE: ESC · F2 · M),
+  // and opens Atlas outside aircraft & boarding so aircraft Wing-Glance Right (M) is preserved
+  // and modal Atlas cannot open mid-transition.
+  if (
+    code === 'KeyM' &&
+    unmodified &&
+    (ctx.atlasOpen || (ctx.mode !== 'aircraft' && ctx.mode !== 'boarding'))
+  ) {
     if (repeat) return setResult(out, 'none', true, true, false);
     return setResult(out, 'toggle_atlas', true, true, false);
   }

@@ -43,6 +43,14 @@ import {
   stepParkour,
 } from '../src/sim/parkourEngine';
 import { buildVelvetShearCourse } from '../src/sim/surface/parkourCoursesB';
+import { ON_FOOT_BASE_FOV_DEG } from '../src/cockpit/headKinematics';
+import {
+  FP_EYE_OFFSET_Z,
+  ON_FOOT_NEAR_PLANE_M,
+  SCARF_VERT_COUNT,
+  SCARF_VERT_START,
+  VINE_ROPE_RADIUS_M,
+} from '../src/pilot/pilotConstants';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1129,9 +1137,11 @@ describe('Animation & Locomotion Lab', () => {
         downPressed: false,
         quickTurnPressed: false,
       };
-      const VINE_R = 0.025;
-      const tanHalfV = Math.tan(37.5 * DEG);
-      const onFootTanHalfV = Math.tan(43 * DEG);
+      expect(DEFAULT_NEAR_PLANE_M).toBe(ON_FOOT_NEAR_PLANE_M);
+      expect(DEFAULT_EYE_LOCAL_OFFSET.z).toBe(FP_EYE_OFFSET_Z);
+      const VINE_R = VINE_ROPE_RADIUS_M;
+      const tanHalfV = Math.tan(ON_FOOT_BASE_FOV_DEG * 0.5 * DEG);
+      const onFootTanHalfV = tanHalfV;
       const onFootTanHalfH = onFootTanHalfV * (16 / 9);
       const distPointToSeg = (
         p: { x: number; y: number; z: number },
@@ -1402,7 +1412,7 @@ describe('Animation & Locomotion Lab', () => {
             mz - DEFAULT_PILOT_ANCHORS.scarfTether.z
           )
         );
-        for (let k = 72; k < 72 + 16 * 6; k++) {
+        for (let k = SCARF_VERT_START; k < SCARF_VERT_START + SCARF_VERT_COUNT; k++) {
           if (isPointInsideAABB({ x: sPa.getX(k), y: sPa.getY(k), z: sPa.getZ(k) }, DEFAULT_PILOT_BACKPACK_AABB, 0)) {
             renderedHits++;
           }
@@ -1417,7 +1427,7 @@ describe('Animation & Locomotion Lab', () => {
             rig.setLocomotionContext({ surfaceGravity: 9.81, wind: { x: wx, y: 0, z: wz } });
             rig.update('standing_idle', baseParams, dt, 6 + i * dt);
             if (i < 25) continue;
-            for (let k = 72; k < 72 + 16 * 6; k++) {
+            for (let k = SCARF_VERT_START; k < SCARF_VERT_START + SCARF_VERT_COUNT; k++) {
               const px = sPa.getX(k), py = sPa.getY(k), pz = sPa.getZ(k);
               if (Math.abs(px) < 0.10 && py >= 0.14 && py <= 0.36 && pz > 0.24) chevronHits++;
             }

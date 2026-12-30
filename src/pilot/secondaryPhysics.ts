@@ -97,7 +97,7 @@ export interface VerletChainConfig {
  */
 export const DEFAULT_PILOT_ANCHORS: Readonly<Required<PilotSecondaryAnchors>> = {
   antenna: { x: -0.11, y: 0.488, z: 0.205 },
-  scarfTether: { x: 0.176, y: 0.438, z: 0.155 },
+  scarfTether: { x: 0.183, y: 0.445, z: 0.155 },
   strapL: { x: -0.088, y: 0.15, z: -0.148 },
   strapR: { x: 0.088, y: 0.15, z: -0.148 },
   o2HoseStart: { x: 0.072, y: 0.242, z: -0.173 },
@@ -145,8 +145,8 @@ export const PILOT_CHAIN_CONFIGS: Readonly<Record<SecondaryChainName, VerletChai
     segmentLength: 0.112,
     dualPinned: false,
     dampingPer60Hz: 0.885,
-    bendStiffness: 7.5,
-    aeroDragGain: 2.25,
+    bendStiffness: 4.2,
+    aeroDragGain: 1.45,
     flutterGain: 7.5,
     flutterHz: 4.1,
     inertiaGain: 1.0,
@@ -155,8 +155,8 @@ export const PILOT_CHAIN_CONFIGS: Readonly<Record<SecondaryChainName, VerletChai
     maxStretchRatio: 1.05,
     maxAngleRad: 1.32,
     capsuleMargin: 0.016,
-    // Cleanly routes off right (+X) flank clear of dorsal cyan chevron (pilot forward is -Z -> -0.49 is +Z aft).
-    restDirLocal: [0.30, -0.82, -0.49],
+    // Cleanly routes off right (+X) flank clear of dorsal cyan chevron (pilot forward is -Z -> -0.38 is +Z aft).
+    restDirLocal: [0.34, -0.86, -0.38],
     fallbackPushLocal: [0.76, 0.08, -0.64],
     catenaryBowM: 0.0,
     phaseSeed: 1.15,

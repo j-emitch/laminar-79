@@ -73,6 +73,7 @@ import {
   mapPoseToGaitRegime,
 } from './pilot/gaitBiomechanics';
 import type { Pilot3DPoseParams, PilotLocomotionContext } from './pilot/pilot3dModel';
+import { ON_FOOT_NEAR_PLANE_M } from './pilot/pilotConstants';
 import type { CraftWeatheringState } from './render/crafts/craftWeathering';
 import type { FootprintStampInput } from './render/footprintDecals';
 import {
@@ -584,7 +585,7 @@ class LaminarApp {
   private static readonly HEAD_LOOK_SENSITIVITY = 0.0042;
   private static readonly ON_FOOT_MOUSE_SENSITIVITY = 0.0024;
   private static readonly ON_FOOT_KEY_TURN_RATE = 2.1;
-  private static readonly ON_FOOT_NEAR_PLANE = 0.13;
+  private static readonly ON_FOOT_NEAR_PLANE = ON_FOOT_NEAR_PLANE_M;
   private static readonly ON_FOOT_EYE_LOCAL_OFFSET_Z = -0.125;
   private static readonly ON_FOOT_EYE_PITCH_FORWARD_SHIFT_M = 0.032;
 
@@ -2882,6 +2883,7 @@ class LaminarApp {
 
   private toggleAtlas(): void {
     if (this.dialog.open || this.landingScreen?.isVisible()) return;
+    if (!this.atlasOpen && this.sim.getVehicleMode() === 'boarding') return;
     this.setAtlasOpen(!this.atlasOpen);
   }
 
@@ -4632,7 +4634,6 @@ class LaminarApp {
         startCameraRollRad: startCamRollRad,
         targetCameraRollRad: 0,
       });
-      this.audio.playMountFoley('dismount', 'on_foot');
       this.audio.triggerHydraulicGear?.(true);
       this.transmitRadioBark('DISMOUNTING // ON-FOOT JOURNEYMAN MODE', 2.4, false);
       return;
@@ -4710,7 +4711,6 @@ class LaminarApp {
         startCameraRollRad: startCamRollRad,
         targetCameraRollRad: 0,
       });
-      this.audio.playMountFoley('dismount', toMode);
       this.audio.triggerHydraulicGear?.(true);
       this.transmitRadioBark(
         toMode === 'windsurf'
@@ -4781,8 +4781,11 @@ class LaminarApp {
       startCameraRollRad: startCamRollRad,
       targetCameraRollRad: 0,
     });
-    this.audio.playMountFoley(toMode === 'aircraft' ? 'mount' : 'dismount', toMode);
-    this.audio.triggerHydraulicGear?.(toMode !== 'aircraft');
+    if (toMode === 'aircraft') {
+      this.audio.triggerHydraulicGear?.(false);
+    } else {
+      this.audio.playMountFoley(toMode === 'on_foot' ? 'dismount' : 'mount', toMode);
+    }
   }
 
   private completeVehicleTransition(completedMode: VehicleMode): void {
@@ -5535,7 +5538,6 @@ class LaminarApp {
       } else if (ev.visorWipe) {
         (this.renderer as ExtendedWorldRenderer).resetVisorEnvSmoothers?.();
         this.audio.triggerInteractableCue?.('generic');
-        this.playCockpitFoley('crt');
         this.transmitRadioBark(`VISOR CLEARED // ${ev.label.toUpperCase()}`, 2.6, false);
       } else {
         this.audio.triggerInteractableCue?.('generic');
@@ -6127,6 +6129,7 @@ class LaminarApp {
     jAudio.vacuumFactor = 0;
     jAudio.maxQFactor = 0;
     jAudio.reentryHeatFactor = 0;
+    jAudio.suppressReentryRoar = false;
     jAudio.isVhfBlackout = false;
     jAudio.carrierReacquired = false;
     jAudio.headYawRad = headOut.totalHeadYawRad;
@@ -6247,7 +6250,8 @@ class LaminarApp {
       jAudio.inVacuum = karmanFrac >= 0.96;
       jAudio.vacuumFactor = clamp((karmanFrac - 0.72) / 0.28, 0, 1);
       jAudio.maxQFactor = clamp(Math.max(spaceTel.maxQ.normalizedLoad ?? 0, maxQRumble), 0, 1);
-      jAudio.reentryHeatFactor = 0;
+      jAudio.reentryHeatFactor = heatFactor;
+      jAudio.suppressReentryRoar = true;
       jAudio.isVhfBlackout = vhfBlackoutActive;
       jAudio.carrierReacquired = carrierReacquired;
       jAudio.headYawRad = this.renderer.getHeadLookYaw();
@@ -6549,6 +6553,7 @@ class LaminarApp {
       jAudio.vacuumFactor = 0;
       jAudio.maxQFactor = 0;
       jAudio.reentryHeatFactor = 0;
+      jAudio.suppressReentryRoar = false;
       jAudio.isVhfBlackout = false;
       jAudio.carrierReacquired = false;
       jAudio.headYawRad = activeExtYaw;
@@ -6614,6 +6619,7 @@ class LaminarApp {
       jAudio.vacuumFactor = 0;
       jAudio.maxQFactor = 0;
       jAudio.reentryHeatFactor = 0;
+      jAudio.suppressReentryRoar = false;
       jAudio.isVhfBlackout = false;
       jAudio.carrierReacquired = false;
       jAudio.headYawRad = activeExtYaw;
@@ -6678,6 +6684,7 @@ class LaminarApp {
     jAudio.vacuumFactor = 0;
     jAudio.maxQFactor = 0;
     jAudio.reentryHeatFactor = 0;
+    jAudio.suppressReentryRoar = false;
     jAudio.isVhfBlackout = false;
     jAudio.carrierReacquired = false;
     jAudio.headYawRad = activeExtYaw;

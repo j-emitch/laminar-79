@@ -388,8 +388,8 @@ describe('secondaryPhysics — pilot damped Verlet soft/trailing props', () => {
     expect(isChainFinite(dropState.o2Hose)).toBe(true);
   });
 
-  it('keeps scarf anchor flush on right shoulder/pack collar clasp {0.176, 0.438, 0.155} with zero backpack AABB corner penetrations', () => {
-    expect(DEFAULT_PILOT_ANCHORS.scarfTether).toEqual({ x: 0.176, y: 0.438, z: 0.155 });
+  it('keeps scarf anchor flush on right shoulder/pack collar clasp {0.183, 0.445, 0.155} with zero backpack AABB corner penetrations', () => {
+    expect(DEFAULT_PILOT_ANCHORS.scarfTether).toEqual({ x: 0.183, y: 0.445, z: 0.155 });
     const state = createPilotSecondaryState(DEFAULT_PILOT_ANCHORS);
     const nA: Vec3 = { x: 0, y: 0, z: 0 };
     const nB: Vec3 = { x: 0, y: 0, z: 0 };
