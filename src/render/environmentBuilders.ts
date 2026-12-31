@@ -2315,7 +2315,7 @@ export function buildHyperRealTerrain(
           float hexRidge = hexInfo.x;
           float brinePan = hexInfo.y;
           vec3 saltPanBase = mix(vec3(0.82, 0.86, 0.90), vec3(0.90, 0.90, 0.87), fBroad * 0.45 + fMed * 0.35);
-          vec3 saltRidgeCol = mix(vec3(0.88, 0.86, 0.81), vec3(0.95, 0.94, 0.91), 0.5 + 0.5 * fMicro);
+          vec3 saltRidgeCol = mix(vec3(0.88, 0.86, 0.81), vec3(0.94, 0.93, 0.90), 0.5 + 0.5 * fMicro);
           vec3 playaCol = mix(saltPanBase, saltRidgeCol, clamp(hexRidge * 0.82 + hexInfo.z * 0.16, 0.0, 1.0));
           float ridgeEdgeAO = smoothstep(0.32, 0.43, hexRidge) * (1.0 - smoothstep(0.46, 0.50, hexRidge));
           playaCol *= 1.0 - ridgeEdgeAO * 0.15;
@@ -3787,12 +3787,12 @@ export function buildHyperRealWater(
 // 4. Animated Plunging Cliff Waterfalls, Splash Pools, Mist & Prismatic Rainbow
 // ============================================================================
 
-export function buildWaterfallsAndMist(
+export function* buildWaterfallsAndMistSteps(
   waterfalls: WaterfallDef[],
   terrain: TerrainField,
   climate: ClimateConfig,
   disposables: Array<{ dispose(): void }>
-): WaterfallVisualHandle | null {
+): Generator<string, WaterfallVisualHandle | null, void> {
   if (waterfalls.length === 0) return null;
 
   const group = new THREE.Group();
@@ -4425,6 +4425,7 @@ export function buildWaterfallsAndMist(
       aMistSeed[i4 + 3] = 0.13 + nextRand() * 0.04; // wispy translucent peak alpha [0.13..0.17]
       mistIdx++;
     }
+    yield `waterfall:${wIdx}`;
   }
 
   // Single instanced low-hugging wispy translucent waterfall vapor mesh across all waterfalls
@@ -4572,6 +4573,19 @@ export function buildWaterfallsAndMist(
       }
     },
   };
+}
+
+export function buildWaterfallsAndMist(
+  waterfalls: WaterfallDef[],
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  disposables: Array<{ dispose(): void }>
+): WaterfallVisualHandle | null {
+  const gen = buildWaterfallsAndMistSteps(waterfalls, terrain, climate, disposables);
+  while (true) {
+    const step = gen.next();
+    if (step.done) return step.value;
+  }
 }
 
 // ============================================================================

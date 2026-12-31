@@ -763,6 +763,7 @@ class LaminarApp {
   private readonly boundLoop = (t: number): void => this.loop(t);
   private readonly eventsAbort = new AbortController();
   private onFootBreathHoldSec = 0;
+  private lastLowO2WarnTime = -10;
   private lastTouchdownHapticTime = -10;
   private outcomeHandled = false;
   private lastManeuverSampleTime = 0;
@@ -3175,6 +3176,7 @@ class LaminarApp {
     this.prevToolRepairCompleted = false;
     this.prevToolRangefinderLock = false;
     this.onFootBreathHoldSec = 0;
+    this.lastLowO2WarnTime = -10;
     this.lastTouchdownHapticTime = -10;
     this.clearInputsScratch();
     this.prevRcsPosX = false;
@@ -6037,7 +6039,11 @@ class LaminarApp {
     }
 
     const nearest = this.sim.getNearestInteractable();
-    const isHazard = nearest.found && nearest.item?.category === 'hazard';
+    const isHazard =
+      nearest.found &&
+      nearest.item?.category === 'hazard' &&
+      (nearest.distM <= (nearest.item.interactRadius ?? 8.5) + 0.34 ||
+        (nearest.holdProgress ?? nearest.progress ?? 0) > 0);
     const hasInteract = nearest.found && nearest.canInteract;
     const showInteractOrHazard = hasInteract || isHazard;
     const reqTool = hasInteract ? (nearest.requiredTool ?? nearest.item?.requiresTool ?? 'none') : 'none';
@@ -6058,9 +6064,19 @@ class LaminarApp {
     if (onFootDepthM > 1.5) {
       if (!this.paused) {
         this.onFootBreathHoldSec = Math.min(60, this.onFootBreathHoldSec + dt);
+        if (this.onFootBreathHoldSec >= 60) {
+          (ofs as { stamina: number }).stamina = Math.max(0, ofs.stamina - dt * 0.25);
+          ofs.vel.y = Math.max(ofs.vel.y, 1.8);
+          if (this.sim.simTime - this.lastLowO2WarnTime >= 2.5) {
+            this.lastLowO2WarnTime = this.sim.simTime;
+            this.transmitRadioBark('O2 DEPLETED // EMERGENCY ASCENT', 2.4, false);
+            this.audio.playCockpitFoley?.('cwp_chime');
+          }
+        }
       }
-    } else if (this.onFootBreathHoldSec > 0) {
+    } else if (this.onFootBreathHoldSec > 0 || this.lastLowO2WarnTime > -10) {
       this.onFootBreathHoldSec = 0;
+      this.lastLowO2WarnTime = -10;
     }
 
     const hudOut = this.onFootHudScratch;
@@ -6072,7 +6088,7 @@ class LaminarApp {
     hudOut.chainTimer = visorTel.chainTimer;
     hudOut.parkourVerb = visorTel.parkourVerb;
     hudOut.verbLabel = visorTel.verbLabel;
-    hudOut.stamina = visorTel.stamina;
+    hudOut.stamina = Math.min(visorTel.stamina, ofs.stamina);
     hudOut.heatLoad = visorTel.heatLoad;
     hudOut.frostLoad = visorTel.frostLoad;
     hudOut.surfaceKind = visorTel.surfaceKind;
@@ -6088,7 +6104,11 @@ class LaminarApp {
     hudOut.submersionM = onFootDepthM;
     hudOut.breathPct = Math.max(0, 100 * (1 - this.onFootBreathHoldSec / 60));
     hudOut.interactPrompt = showInteractOrHazard ? nearest.promptLabel : '';
-    hudOut.interactCategory = isHazard ? 'hazard' : nearest.item?.category;
+    hudOut.interactCategory = isHazard
+      ? 'hazard'
+      : hasInteract
+      ? nearest.item?.category
+      : undefined;
     hudOut.interactActionVerb = hasInteract ? nearest.actionVerb : '';
     hudOut.interactLabel = showInteractOrHazard ? (nearest.item?.label ?? '') : '';
     hudOut.interactRequiredTool = reqTool;

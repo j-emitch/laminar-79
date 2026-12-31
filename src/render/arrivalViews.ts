@@ -2,13 +2,13 @@ import * as THREE from 'three';
 import { RegionTerrain } from '../sim/regionTerrain';
 import type { ClimateConfig } from '../sim/types';
 import type { QualityTier } from '../sim/vehicleMode';
-import { buildDepthScenery } from './depthScenery';
+import { buildDepthScenerySteps } from './depthScenery';
 import {
   buildHyperRealTerrain, buildHyperRealWater, buildInstancedBiomeProps,
-  buildWaterfallsAndMist,
+  buildWaterfallsAndMistSteps,
 } from './environmentBuilders';
 import { unpack, type RegionRequest, type RegionScenery } from './regionScenery';
-import { buildScenicLandmarksAndLife } from './scenicLandmarks';
+import { buildScenicLandmarksSteps } from './scenicLandmarks';
 
 type Reflections = (climate: ClimateConfig) => THREE.WebGLRenderTarget;
 type Resource = { dispose(): void };
@@ -26,22 +26,40 @@ function* assemble(
   request: RegionRequest,
   data: RegionScenery,
   resources: Resource[],
-  canBakePmrem: () => boolean = () => true
+  canBakePmrem: () => boolean = () => true,
+  stepBudget?: { total: number }
 ) {
   const { climate } = request;
   const terrain = new RegionTerrain(request.terrain);
   terrain.extended = true;
-  const landmarks = buildScenicLandmarksAndLife(terrain.placeLandmarksForBiome(), terrain, climate, resources);
-  yield 'landmarks';
-  const falls = terrain.placeWaterfallsForBiome();
-  const waterfalls = buildWaterfallsAndMist(falls.length ? falls : climate.waterfalls, terrain, climate, resources);
-  yield 'waterfalls';
+  const landmarkDefs = terrain.placeLandmarksForBiome();
+  const fallDefs = terrain.placeWaterfallsForBiome();
+  const activeFalls = fallDefs.length ? fallDefs : climate.waterfalls;
+  if (stepBudget) {
+    let rigExtra = 0;
+    for (let i = 0; i < landmarkDefs.length; i++) {
+      if (landmarkDefs[i].kind === 'ocean_rig') rigExtra += 14;
+    }
+    const lifeSteps = terrain.config.maxRelief > 0.001 ? 2 : 0;
+    const mergeEstimate = landmarkDefs.length > 0 ? 5 : 0;
+    const depthsEstimate = 6;
+    // landmarks + life + merges + waterfalls + terrain + water + depths + props + reflections
+    stepBudget.total = Math.max(
+      1,
+      landmarkDefs.length + rigExtra + lifeSteps + mergeEstimate + activeFalls.length + depthsEstimate + 4
+    );
+  }
+  const landmarks = yield* buildScenicLandmarksSteps(landmarkDefs, terrain, climate, resources);
+  const waterfalls = yield* buildWaterfallsAndMistSteps(activeFalls, terrain, climate, resources);
   const land = buildHyperRealTerrain(terrain, climate, resources, unpack(data.land));
   yield 'terrain';
   const water = buildHyperRealWater(terrain, climate, resources, data.water && unpack(data.water));
-  const depths = water && buildDepthScenery(terrain, land.mesh, water.mesh, new THREE.Vector3().copy(climate.sunDir));
-  if (depths) resources.push(depths);
   yield 'water';
+  const depths = water
+    ? yield* buildDepthScenerySteps(terrain, land.mesh, water.mesh, new THREE.Vector3().copy(climate.sunDir))
+    : undefined;
+  if (depths) resources.push(depths);
+  yield 'depths';
   const props = buildInstancedBiomeProps(terrain, climate, [], resources, data.props);
   yield 'props';
   const reflections = canBakePmrem() ? reflect(climate) : undefined;
@@ -89,8 +107,6 @@ export interface ArrivalViewsOptions {
   qualityTier?: QualityTier;
 }
 
-const ASSEMBLE_STAGE_COUNT = 6;
-
 function createAbortError(): Error {
   const err = new Error('Arrival view build aborted');
   err.name = 'AbortError';
@@ -137,12 +153,14 @@ export async function buildArrivalViewAsync(
     throw createAbortError();
   }
 
-  const tasks = assemble(reflect, request, data, localResources, canBakePmrem);
+  const stepBudget = { total: 6 };
+  const tasks = assemble(reflect, request, data, localResources, canBakePmrem, stepBudget);
   let completedSteps = 0;
 
   try {
     while (true) {
       if (signal?.aborted) {
+        tasks.return(undefined as never);
         disposePartial(localResources);
         throw createAbortError();
       }
@@ -153,7 +171,7 @@ export async function buildArrivalViewAsync(
           disposePartial(localResources, step.value.reflections);
           throw createAbortError();
         }
-        options?.onProgress?.(ASSEMBLE_STAGE_COUNT, ASSEMBLE_STAGE_COUNT, 'reflections');
+        options?.onProgress?.(completedSteps, completedSteps, 'reflections');
         const views = step.value;
         const ownedResources: Resource[] = [];
         if (options?.resources) {
@@ -174,10 +192,14 @@ export async function buildArrivalViewAsync(
           },
         };
       }
-      options?.onProgress?.(completedSteps, ASSEMBLE_STAGE_COUNT, String(step.value));
+      if (stepBudget.total <= completedSteps) {
+        stepBudget.total = completedSteps + 1;
+      }
+      options?.onProgress?.(completedSteps, stepBudget.total, String(step.value));
       await yieldStep();
     }
   } catch (err) {
+    tasks.return(undefined as never);
     disposePartial(localResources);
     throw err;
   }
@@ -185,6 +207,8 @@ export async function buildArrivalViewAsync(
 
 class Pending {
   private readonly resources: Resource[] = [];
+  private readonly tasks: ReturnType<typeof assemble>;
+  private readonly climate: ClimateConfig;
   private timer?: ReturnType<typeof setTimeout>;
   private bakeTimer?: ReturnType<typeof setTimeout>;
   private views?: Views;
@@ -200,10 +224,10 @@ class Pending {
   ) {
     this.climate = request.climate;
     this.lighting = palette(request.climate);
-    const tasks = assemble(reflect, request, scene, this.resources, canBakePmrem);
+    this.tasks = assemble(reflect, request, scene, this.resources, canBakePmrem);
     const advance = () => {
       if (this.disposed) return;
-      const step = tasks.next();
+      const step = this.tasks.next();
       if (step.done) {
         this.views = step.value;
         this.awaitingPmrem = !step.value.reflections;
@@ -213,8 +237,6 @@ class Pending {
     };
     this.timer = setTimeout(advance, 8);
   }
-
-  private readonly climate: ClimateConfig;
 
   /** Schedule a deferred Stage-6 PMREM bake if geometry completed while baking was gated off. */
   maybeBakePmrem(): void {
@@ -251,8 +273,10 @@ class Pending {
     this.disposed = true;
     clearTimeout(this.timer);
     this.cancelPendingBake();
+    this.tasks.return(undefined as never);
     this.views?.reflections?.dispose();
     for (const item of this.resources) item.dispose();
+    this.resources.length = 0;
   }
 }
 

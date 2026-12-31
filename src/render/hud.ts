@@ -4619,6 +4619,12 @@ export class FlightHud {
     );
   }
 
+  private getAlertFloorBaseY(h: number, heroActive: boolean): number {
+    return heroActive
+      ? Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))
+      : Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)));
+  }
+
   private applyMarkerExclusionZones(
     m: { x: number; y: number; halfW: number; topExtent: number; botExtent: number },
     w: number,
@@ -4651,9 +4657,7 @@ export class FlightHud {
     const alertRight = heroActive ? w * 0.80 : w * 0.76;
     const alertHalfW = heroActive ? m.halfW : m.halfW * 0.6;
     const alertSafeY =
-      (heroActive
-        ? Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))
-        : Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))) +
+      this.getAlertFloorBaseY(h, heroActive) +
       (heroActive ? m.topExtent : Math.max(0, m.topExtent - 14));
     if (alertActive && m.x + alertHalfW > alertLeft && m.x - alertHalfW < alertRight) {
       if (m.y < alertSafeY) {
@@ -5027,9 +5031,7 @@ export class FlightHud {
     const alertLeft = heroActive ? w * 0.20 : w * 0.24;
     const alertRight = heroActive ? w * 0.80 : w * 0.76;
     const baseMinY = Math.max(56, Math.round(h * 0.076));
-    const baseAlertY = heroActive
-      ? Math.max(286, Math.round(h * ((this.lastAlertTopPct + 14.5) / 100)))
-      : Math.max(242, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)));
+    const baseAlertY = this.getAlertFloorBaseY(h, heroActive);
     const padX = 12;
     const padY = 10;
     for (let pass = 0; pass < 10; pass++) {
@@ -5149,7 +5151,7 @@ export class FlightHud {
           } else {
             // Absolute fallback when corner-clamped: stack below/above without re-clamping X onto `a`
             b.x = origBx;
-            b.y = dy < 0 ? upY : downY;
+            b.y = clamp(dy < 0 ? upY : downY, floorY, maxEdgeY);
             moved = true;
           }
         }

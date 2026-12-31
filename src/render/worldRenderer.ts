@@ -2062,6 +2062,9 @@ export class WorldRenderer {
     this.sunDir.normalize();
     this.skyDome.applyClimate(climate);
     this.worldInteractionsVisual?.setSunDir?.(this.sunDir);
+    this.secretSitesVisual?.setSunDir?.(this.sunDir);
+    this.livingEcosystems?.applyClimate?.(climate);
+    this.speederScene?.applyClimate?.(climate);
 
     // 2. Drive scene DirectionalLight sun & HemisphereLight sky/ground-bounce from live climate!
     const cid = climate.id as string;
@@ -5058,6 +5061,7 @@ export class WorldRenderer {
         this.secretSitesVisual.setDiscoveredMask(discovered);
         this.lastDiscoveredSecretCount = discovered.size;
       }
+      this.secretSitesVisual.setSunDir?.(this.sunDir);
       this.worldGroup.add(this.secretSitesVisual.group);
     }
     if (hasReliefTerrain && terrain && typeof sim.getWorldInteractables === 'function') {

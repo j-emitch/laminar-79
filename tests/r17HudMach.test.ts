@@ -256,8 +256,8 @@ describe('R17 HUD clip/clearance, Mach vapor collar, kinetic streaks & near-shad
     expect(Number(clipRect.getAttribute('y'))).toBe(Math.round(720 * ((38.2 + 6.8) / 100)));
 
     const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/hud.ts'), 'utf8');
-    expect(hudSrc).toContain('Math.max(286, Math.round(h * ((this.lastAlertTopPct + 14.5) / 100)))');
-    expect(hudSrc).toContain('Math.max(242, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))');
+    expect(hudSrc).toContain('Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))');
+    expect(hudSrc).toContain('Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))');
   });
 
   it('clears hidden speederCamEl and speederSurfaceEl text and resets caches on hide and on-foot switch', () => {

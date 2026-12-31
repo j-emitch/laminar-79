@@ -145,6 +145,8 @@ export interface SpeederScene {
   setMicroDetailVisible(visible: boolean): void;
   isMicroDetailVisible(): boolean;
   setPureFlow(enabled: boolean): void;
+  applyClimate(climate: ClimateConfig): void;
+  setSunDir(dir: { x: number; y: number; z: number }): void;
   setFirstPersonMode(enabled: boolean): void;
   getFirstPersonEyeWorldPos(out: THREE.Vector3, pitchRad: number): THREE.Vector3 | null;
   setParkourContactOccluders(input: ContactOccludersInput): void;
@@ -361,6 +363,16 @@ export function createSpeederScene(): SpeederScene {
     pureFlowEnabled = next;
     if (parkourMeshes) parkourMeshes.setPureFlow(next);
     if (livingEcosystems) livingEcosystems.setPureFlow(next);
+  }
+
+  function applyClimate(climate: ClimateConfig): void {
+    if (disposed) return;
+    if (livingEcosystems) livingEcosystems.applyClimate(climate);
+  }
+
+  function setSunDir(dir: { x: number; y: number; z: number }): void {
+    if (disposed) return;
+    if (livingEcosystems) livingEcosystems.setSunDir(dir);
   }
 
   function applyPilotFirstPerson(enabled: boolean): void {
@@ -1719,6 +1731,8 @@ export function createSpeederScene(): SpeederScene {
     setMicroDetailVisible,
     isMicroDetailVisible,
     setPureFlow,
+    applyClimate,
+    setSunDir,
     setFirstPersonMode,
     getFirstPersonEyeWorldPos,
     setParkourContactOccluders,

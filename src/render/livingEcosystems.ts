@@ -74,6 +74,8 @@ export interface LivingEcosystemsSystem {
   /** Hides close-range micro layers (flora strips + weather drift shafts) while keeping aerial/marine cues. */
   setMicroDetailVisible(visible: boolean): void;
   setPureFlow(enabled: boolean): void;
+  applyClimate(climate: ClimateConfig): void;
+  setSunDir(dir: { x: number; y: number; z: number }): void;
   getDrawableCount(): number;
   isDisposed(): boolean;
   dispose(): void;
@@ -1646,6 +1648,42 @@ export function createLivingEcosystems(options: LivingEcosystemsOptions): Living
       if (driftUniforms) {
         driftUniforms.uPureFlowDim.value = enabled ? 0.25 : 1.0;
       }
+    },
+
+    applyClimate(nextClimate: ClimateConfig): void {
+      if (disposed || !nextClimate) return;
+      const hazeDensity = resolveEcoHazeDensity(nextClimate);
+      const dustFactor = finiteOr(nextClimate.dustIntensity, 0);
+      const applyTo = (u: Record<string, THREE.IUniform> | undefined): void => {
+        if (!u) return;
+        if (u.uSunColor) (u.uSunColor.value as THREE.Color).set(nextClimate.sunColorHex);
+        if (u.uSkyZenith) (u.uSkyZenith.value as THREE.Color).set(nextClimate.skyZenithHex);
+        if (u.uSkyHorizon) (u.uSkyHorizon.value as THREE.Color).set(nextClimate.skyHorizonHex);
+        if (u.uHazeColor) (u.uHazeColor.value as THREE.Color).set(nextClimate.hazeColorHex);
+        if (u.uHazeDensity) u.uHazeDensity.value = hazeDensity;
+        if (u.uDustFactor) u.uDustFactor.value = dustFactor;
+      };
+      applyTo(flockUniforms);
+      applyTo(marineUniforms);
+      applyTo(floraUniforms);
+      applyTo(driftUniforms);
+      system.setSunDir(nextClimate.sunDir);
+    },
+
+    setSunDir(dir: { x: number; y: number; z: number }): void {
+      if (disposed || !dir) return;
+      const { x, y, z } = dir;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+      const lenSq = x * x + y * y + z * z;
+      if (lenSq <= 1e-6) return;
+      const invLen = 1 / Math.sqrt(lenSq);
+      const nx = x * invLen;
+      const ny = y * invLen;
+      const nz = z * invLen;
+      if (flockUniforms?.uSunDir) (flockUniforms.uSunDir.value as THREE.Vector3).set(nx, ny, nz);
+      if (marineUniforms?.uSunDir) (marineUniforms.uSunDir.value as THREE.Vector3).set(nx, ny, nz);
+      if (floraUniforms?.uSunDir) (floraUniforms.uSunDir.value as THREE.Vector3).set(nx, ny, nz);
+      if (driftUniforms?.uSunDir) (driftUniforms.uSunDir.value as THREE.Vector3).set(nx, ny, nz);
     },
 
     getDrawableCount(): number {

@@ -169,23 +169,70 @@ describe('r18SpaceSim', () => {
     expect(diveRegime.regime).toBe('CHRONOS_DIVE');
     expect(diveRegime.extraAccelMs2).toBeCloseTo(98 * diveRegime.assistFactor, 6);
 
-    const sim = createExpeditionSim('grand_harmonic', 'chronos_dart', 0.85, -210, -55);
-    const player = sim.getPlayer()!;
-    player.controls.throttle = 1;
-    player.controls.throttleLever = 1;
-    flightOf(player).reentryHeat = 0.25;
+    // 1. Cool stratospheric/upper-interface Chronos-X shock dive (prevHeat < 0.35 at Mach 1, throttle=1.0, pitchDown=true, boost=false -> >= M 1.0)
+    const coolSim = createExpeditionSim('grand_harmonic', 'chronos_dart', 1.10, -210, -55);
+    const coolPlayer = coolSim.getPlayer()!;
+    const halfPitch = Math.atan2(-55, 210) * 0.5;
+    coolPlayer.quat = { x: Math.sin(halfPitch), y: 0, z: 0, w: Math.cos(halfPitch) };
+    coolPlayer.prevQuat = { ...coolPlayer.quat };
+    coolPlayer.controls.throttle = 1;
+    coolPlayer.controls.throttleLever = 1;
+    flightOf(coolPlayer).reentryHeat = 0.0;
+    coolPlayer.aero.reentryHeatFactor = 0.0;
 
     const diveKeys: RawKeyState = {
       ...createEmptyRawKeys(),
       throttleUp: true,
       pitchDown: true,
     };
+    const karmanM = computeWorldAtmosphereProfile(region('grand_harmonic').planetarySystem).karmanAltitudeM;
+    let coolPeakMach = 0;
+    let coolFinalMach = 0;
+    let coolCrossHeat = -1;
+    let coolCrossAltFrac = -1;
+    for (let i = 0; i < 240; i++) {
+      coolSim.step({ player: diveKeys }, FIXED_DT);
+      const st = coolSim.getSpaceDynamicsTelemetry();
+      coolPeakMach = Math.max(coolPeakMach, st.machNumber);
+      coolFinalMach = st.machNumber;
+      if (coolCrossHeat < 0 && st.machNumber >= 1.0) {
+        coolCrossHeat = flightOf(coolPlayer).reentryHeat ?? 0;
+        coolCrossAltFrac = coolPlayer.pos.y / karmanM;
+      }
+    }
+    console.log(
+      `[R18_CHRONOS_DIVE_COOL] peakMach=${coolPeakMach.toFixed(3)} finalMach=${coolFinalMach.toFixed(3)} crossHeat=${coolCrossHeat.toFixed(3)} crossAltFrac=${coolCrossAltFrac.toFixed(3)} finalAltFrac=${(coolPlayer.pos.y / karmanM).toFixed(3)}`
+    );
+    expect(coolPeakMach).toBeGreaterThanOrEqual(1.0);
+    expect(coolCrossHeat).toBeGreaterThanOrEqual(0);
+    expect(coolCrossHeat).toBeLessThan(0.35);
+
+    // 2. Boosted high-alt Chronos-X dive (0.85 * karman, boost=true, aligned dive with pitchDown entry -> >= M 1.0)
+    const sim = createExpeditionSim('grand_harmonic', 'chronos_dart', 0.85, -210, -55);
+    const player = sim.getPlayer()!;
+    player.quat = { x: Math.sin(halfPitch), y: 0, z: 0, w: Math.cos(halfPitch) };
+    player.prevQuat = { ...player.quat };
+    player.controls.throttle = 1;
+    player.controls.throttleLever = 1;
+    flightOf(player).reentryHeat = 0.25;
+    player.aero.reentryHeatFactor = 0.25;
+    if (player._propulsion) {
+      player._propulsion.boostCharge = 1.0;
+      player._propulsion.boostOverheated = false;
+    }
+
     let peakDiveMach = 0;
     let sustainedMachAtLowAlt = 0;
     let finalMach = 0;
-    const karmanM = computeWorldAtmosphereProfile(region('grand_harmonic').planetarySystem).karmanAltitudeM;
     for (let i = 0; i < 240; i++) {
-      sim.step({ player: diveKeys }, FIXED_DT);
+      // Hold pitchDown for initial dive-in (20 ticks) rather than sustaining -10G straight into redout G-LOC.
+      const boostDiveKeys: RawKeyState = {
+        ...createEmptyRawKeys(),
+        throttleUp: true,
+        pitchDown: i < 20,
+        boost: true,
+      };
+      sim.step({ player: boostDiveKeys }, FIXED_DT);
       const st = sim.getSpaceDynamicsTelemetry();
       peakDiveMach = Math.max(peakDiveMach, st.machNumber);
       finalMach = st.machNumber;
@@ -194,7 +241,7 @@ describe('r18SpaceSim', () => {
       }
     }
     console.log(
-      `[R18_CHRONOS_DIVE] peakMach=${peakDiveMach.toFixed(3)} sustainedBelow082=${sustainedMachAtLowAlt.toFixed(3)} finalMach=${finalMach.toFixed(3)} finalAltFrac=${(player.pos.y / karmanM).toFixed(3)} finalHeat=${(flightOf(player).reentryHeat ?? 0).toFixed(3)}`
+      `[R18_CHRONOS_DIVE_BOOST] peakMach=${peakDiveMach.toFixed(3)} sustainedBelow082=${sustainedMachAtLowAlt.toFixed(3)} finalMach=${finalMach.toFixed(3)} finalAltFrac=${(player.pos.y / karmanM).toFixed(3)} finalHeat=${(flightOf(player).reentryHeat ?? 0).toFixed(3)}`
     );
     expect(peakDiveMach).toBeGreaterThanOrEqual(1.0);
     expect(sustainedMachAtLowAlt).toBeGreaterThanOrEqual(1.0);

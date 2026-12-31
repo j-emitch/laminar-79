@@ -265,36 +265,66 @@ function mergeGeometriesWithCustomAttrs(
     const triCount = Math.floor((index ? index.count : pos.count) / 3);
     if (triCount <= 0) continue;
 
+    const posInterleaved = (pos as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute === true;
+    const posArr = !posInterleaved ? (pos.array as ArrayLike<number>) : null;
+    const posStride = pos.itemSize;
+    const idxArr = index ? (index.array as ArrayLike<number>) : null;
+    const posCount = pos.count;
+
     let geoValidTris = 0;
-    for (let t = 0; t < triCount; t++) {
-      const i0 = index ? index.getX(t * 3) : t * 3;
-      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-      if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= pos.count || i1 >= pos.count || i2 >= pos.count) {
-        continue;
+    if (posArr) {
+      for (let t = 0; t < triCount; t++) {
+        const b = t * 3;
+        const i0 = idxArr ? idxArr[b] : b;
+        const i1 = idxArr ? idxArr[b + 1] : b + 1;
+        const i2 = idxArr ? idxArr[b + 2] : b + 2;
+        if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= posCount || i1 >= posCount || i2 >= posCount) {
+          continue;
+        }
+        const o0 = i0 * posStride;
+        const o1 = i1 * posStride;
+        const o2 = i2 * posStride;
+        if (
+          !Number.isFinite(posArr[o0]) || !Number.isFinite(posArr[o0 + 1]) || !Number.isFinite(posArr[o0 + 2]) ||
+          !Number.isFinite(posArr[o1]) || !Number.isFinite(posArr[o1 + 1]) || !Number.isFinite(posArr[o1 + 2]) ||
+          !Number.isFinite(posArr[o2]) || !Number.isFinite(posArr[o2 + 1]) || !Number.isFinite(posArr[o2 + 2])
+        ) {
+          continue;
+        }
+        geoValidTris++;
       }
-      if (
-        !Number.isFinite(pos.getX(i0)) || !Number.isFinite(pos.getY(i0)) || !Number.isFinite(pos.getZ(i0)) ||
-        !Number.isFinite(pos.getX(i1)) || !Number.isFinite(pos.getY(i1)) || !Number.isFinite(pos.getZ(i1)) ||
-        !Number.isFinite(pos.getX(i2)) || !Number.isFinite(pos.getY(i2)) || !Number.isFinite(pos.getZ(i2))
-      ) {
-        continue;
+    } else {
+      for (let t = 0; t < triCount; t++) {
+        const b = t * 3;
+        const i0 = idxArr ? idxArr[b] : b;
+        const i1 = idxArr ? idxArr[b + 1] : b + 1;
+        const i2 = idxArr ? idxArr[b + 2] : b + 2;
+        if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= posCount || i1 >= posCount || i2 >= posCount) {
+          continue;
+        }
+        if (
+          !Number.isFinite(pos.getX(i0)) || !Number.isFinite(pos.getY(i0)) || !Number.isFinite(pos.getZ(i0)) ||
+          !Number.isFinite(pos.getX(i1)) || !Number.isFinite(pos.getY(i1)) || !Number.isFinite(pos.getZ(i1)) ||
+          !Number.isFinite(pos.getX(i2)) || !Number.isFinite(pos.getY(i2)) || !Number.isFinite(pos.getZ(i2))
+        ) {
+          continue;
+        }
+        geoValidTris++;
       }
-      geoValidTris++;
     }
     if (geoValidTris === 0) continue;
 
     const normAttr = geo.getAttribute('normal');
-    const norm = normAttr && normAttr.itemSize >= 3 && normAttr.count >= pos.count ? normAttr : null;
+    const norm = normAttr && normAttr.itemSize >= 3 && normAttr.count >= posCount ? normAttr : null;
     const uvAttr = geo.getAttribute('uv');
-    const uv = uvAttr && uvAttr.itemSize >= 2 && uvAttr.count >= pos.count ? uvAttr : null;
+    const uv = uvAttr && uvAttr.itemSize >= 2 && uvAttr.count >= posCount ? uvAttr : null;
     if (norm) hasNorm = true;
     if (uv) hasUv = true;
 
     const custom: Array<THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null> = [];
     for (let c = 0; c < customAttrs.length; c++) {
       const attr = geo.getAttribute(customAttrs[c]);
-      if (attr && attr.itemSize >= 1 && attr.count >= pos.count) {
+      if (attr && attr.itemSize >= 1 && attr.count >= posCount) {
         custom.push(attr);
         hasCustom[c] = 1;
         if (attr.itemSize > customSizes[c]) customSizes[c] = Math.min(4, attr.itemSize);
@@ -323,16 +353,44 @@ function mergeGeometriesWithCustomAttrs(
   let vCursor = 0;
   for (let g = 0; g < valid.length; g++) {
     const { pos, norm, uv, custom, index, triCount } = valid[g];
+    const posCount = pos.count;
+    const idxArr = index ? (index.array as ArrayLike<number>) : null;
+    const posArr = (pos as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute === true ? null : (pos.array as ArrayLike<number>);
+    const posStride = pos.itemSize;
+    const normArr = norm && (norm as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute !== true ? (norm.array as ArrayLike<number>) : null;
+    const normStride = norm ? norm.itemSize : 0;
+    const uvArr = uv && (uv as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute !== true ? (uv.array as ArrayLike<number>) : null;
+    const uvStride = uv ? uv.itemSize : 0;
+    const customArrs = custom.map((attr) =>
+      attr && (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute !== true
+        ? (attr.array as ArrayLike<number>)
+        : null
+    );
+    const customStrides = custom.map((attr) => (attr ? attr.itemSize : 0));
+
     for (let t = 0; t < triCount; t++) {
-      const i0 = index ? index.getX(t * 3) : t * 3;
-      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-      if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= pos.count || i1 >= pos.count || i2 >= pos.count) {
+      const b = t * 3;
+      const i0 = idxArr ? idxArr[b] : b;
+      const i1 = idxArr ? idxArr[b + 1] : b + 1;
+      const i2 = idxArr ? idxArr[b + 2] : b + 2;
+      if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= posCount || i1 >= posCount || i2 >= posCount) {
         continue;
       }
-      const ax = pos.getX(i0), ay = pos.getY(i0), az = pos.getZ(i0);
-      const bx = pos.getX(i1), by = pos.getY(i1), bz = pos.getZ(i1);
-      const cx = pos.getX(i2), cy = pos.getY(i2), cz = pos.getZ(i2);
+      let ax: number, ay: number, az: number;
+      let bx: number, by: number, bz: number;
+      let cx: number, cy: number, cz: number;
+      if (posArr) {
+        const o0 = i0 * posStride;
+        const o1 = i1 * posStride;
+        const o2 = i2 * posStride;
+        ax = posArr[o0]; ay = posArr[o0 + 1]; az = posArr[o0 + 2];
+        bx = posArr[o1]; by = posArr[o1 + 1]; bz = posArr[o1 + 2];
+        cx = posArr[o2]; cy = posArr[o2 + 1]; cz = posArr[o2 + 2];
+      } else {
+        ax = pos.getX(i0); ay = pos.getY(i0); az = pos.getZ(i0);
+        bx = pos.getX(i1); by = pos.getY(i1); bz = pos.getZ(i1);
+        cx = pos.getX(i2); cy = pos.getY(i2); cz = pos.getZ(i2);
+      }
       if (
         !Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az) ||
         !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz) ||
@@ -346,7 +404,19 @@ function mergeGeometriesWithCustomAttrs(
       outPos[pBase + 6] = cx; outPos[pBase + 7] = cy; outPos[pBase + 8] = cz;
 
       if (outNorm) {
-        if (norm) {
+        if (normArr) {
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const s = idx * normStride;
+            const nx = normArr[s], ny = normArr[s + 1], nz = normArr[s + 2];
+            const dst = pBase + k * 3;
+            if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
+              outNorm[dst] = nx; outNorm[dst + 1] = ny; outNorm[dst + 2] = nz;
+            } else {
+              outNorm[dst] = 0; outNorm[dst + 1] = 1; outNorm[dst + 2] = 0;
+            }
+          }
+        } else if (norm) {
           for (let k = 0; k < 3; k++) {
             const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
             const nx = norm.getX(idx), ny = norm.getY(idx), nz = norm.getZ(idx);
@@ -378,12 +448,23 @@ function mergeGeometriesWithCustomAttrs(
 
       if (outUv && uv) {
         const uBase = vCursor * 2;
-        for (let k = 0; k < 3; k++) {
-          const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
-          const u = uv.getX(idx), v = uv.getY(idx);
-          const dst = uBase + k * 2;
-          outUv[dst] = Number.isFinite(u) ? u : 0;
-          outUv[dst + 1] = Number.isFinite(v) ? v : 0;
+        if (uvArr) {
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const s = idx * uvStride;
+            const u = uvArr[s], v = uvArr[s + 1];
+            const dst = uBase + k * 2;
+            outUv[dst] = Number.isFinite(u) ? u : 0;
+            outUv[dst + 1] = Number.isFinite(v) ? v : 0;
+          }
+        } else {
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const u = uv.getX(idx), v = uv.getY(idx);
+            const dst = uBase + k * 2;
+            outUv[dst] = Number.isFinite(u) ? u : 0;
+            outUv[dst + 1] = Number.isFinite(v) ? v : 0;
+          }
         }
       }
 
@@ -392,24 +473,47 @@ function mergeGeometriesWithCustomAttrs(
         const attr = custom[c];
         if (!outArr || !attr) continue;
         const size = customSizes[c];
-        const srcSize = attr.itemSize;
+        const srcSize = customStrides[c];
+        const srcArr = customArrs[c];
         const base = vCursor * size;
-        for (let k = 0; k < 3; k++) {
-          const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
-          const dst = base + k * size;
-          const vx = attr.getX(idx);
-          outArr[dst] = Number.isFinite(vx) ? vx : 0;
-          if (size >= 2 && srcSize >= 2) {
-            const vy = attr.getY(idx);
-            outArr[dst + 1] = Number.isFinite(vy) ? vy : 0;
+        if (srcArr) {
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const s = idx * srcSize;
+            const dst = base + k * size;
+            const vx = srcArr[s];
+            outArr[dst] = Number.isFinite(vx) ? vx : 0;
+            if (size >= 2 && srcSize >= 2) {
+              const vy = srcArr[s + 1];
+              outArr[dst + 1] = Number.isFinite(vy) ? vy : 0;
+            }
+            if (size >= 3 && srcSize >= 3) {
+              const vz = srcArr[s + 2];
+              outArr[dst + 2] = Number.isFinite(vz) ? vz : 0;
+            }
+            if (size >= 4 && srcSize >= 4) {
+              const vw = srcArr[s + 3];
+              outArr[dst + 3] = Number.isFinite(vw) ? vw : 0;
+            }
           }
-          if (size >= 3 && srcSize >= 3) {
-            const vz = attr.getZ(idx);
-            outArr[dst + 2] = Number.isFinite(vz) ? vz : 0;
-          }
-          if (size >= 4 && srcSize >= 4) {
-            const vw = attr.getW(idx);
-            outArr[dst + 3] = Number.isFinite(vw) ? vw : 0;
+        } else {
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const dst = base + k * size;
+            const vx = attr.getX(idx);
+            outArr[dst] = Number.isFinite(vx) ? vx : 0;
+            if (size >= 2 && srcSize >= 2) {
+              const vy = attr.getY(idx);
+              outArr[dst + 1] = Number.isFinite(vy) ? vy : 0;
+            }
+            if (size >= 3 && srcSize >= 3) {
+              const vz = attr.getZ(idx);
+              outArr[dst + 2] = Number.isFinite(vz) ? vz : 0;
+            }
+            if (size >= 4 && srcSize >= 4) {
+              const vw = attr.getW(idx);
+              outArr[dst + 3] = Number.isFinite(vw) ? vw : 0;
+            }
           }
         }
       }
@@ -478,8 +582,18 @@ class StaticMeshBatcher {
     bucket.geos.push(cloned);
   }
 
-  public flush(): THREE.Mesh[] {
+  public disposePending(): void {
+    for (const bucket of this.buckets.values()) {
+      for (let i = 0; i < bucket.geos.length; i++) {
+        bucket.geos[i].dispose();
+      }
+    }
+    this.buckets.clear();
+  }
+
+  public *flushSteps(labelPrefix = 'batch'): Generator<string, THREE.Mesh[], void> {
     const created: THREE.Mesh[] = [];
+    let bucketIdx = 0;
     for (const bucket of this.buckets.values()) {
       if (bucket.geos.length === 0) continue;
       let hasGeoAttrs = false;
@@ -496,15 +610,25 @@ class StaticMeshBatcher {
       for (let i = 0; i < bucket.geos.length; i++) {
         bucket.geos[i].dispose();
       }
+      bucket.geos.length = 0;
       this.disposables.push(mergedGeo);
       const mesh = new THREE.Mesh(mergedGeo, bucket.mat);
       mesh.castShadow = bucket.castShadow;
       mesh.receiveShadow = bucket.receiveShadow;
       bucket.parent.add(mesh);
       created.push(mesh);
+      yield `${labelPrefix}:${bucketIdx++}`;
     }
     this.buckets.clear();
     return created;
+  }
+
+  public flush(): THREE.Mesh[] {
+    const gen = this.flushSteps();
+    while (true) {
+      const step = gen.next();
+      if (step.done) return step.value;
+    }
   }
 }
 
@@ -4109,7 +4233,7 @@ function buildObservatoryDomeLandmark(
  * Museum-Grade 1979 Offshore Oceanographic Research Platform, Latticework Pedestal Crane,
  * 2-Story Telemetry Bridge, Helipad ('H') & Architectural Fresnel Lighthouse
  */
-function buildOceanRigLandmark(
+function* buildOceanRigLandmarkSteps(
   lm: ScenicLandmarkDef,
   terrain: TerrainField,
   env: SharedEnvUniforms,
@@ -4119,8 +4243,9 @@ function buildOceanRigLandmark(
   updaters: Array<(simTime: number) => void>,
   cullRegistry: DistanceCullRegistry,
   caches: LandmarkMaterialCaches,
-  protectedObjects: Set<THREE.Object3D>
-): THREE.Group {
+  protectedObjects: Set<THREE.Object3D>,
+  yieldTag: string
+): Generator<string, THREE.Group, void> {
   const root = new THREE.Group();
   root.position.set(lm.pos.x, lm.pos.y, lm.pos.z);
   root.rotation.y = lm.yaw;
@@ -4263,6 +4388,7 @@ function buildOceanRigLandmark(
   const unitCyl8Geo = getSharedCylinder(1, 1, 1, 6, true);
   const unitBoxGeo = getSharedBox(1, 1, 1);
   const batcher = new StaticMeshBatcher(disposables);
+  try {
 
   const upVec = new THREE.Vector3(0, 1, 0);
   const tmpA = new THREE.Vector3();
@@ -4460,6 +4586,7 @@ function buildOceanRigLandmark(
   for (let fy = waterLocalY + 1.5; fy <= cellarY - 1.0; fy += 3.2) {
     addStrut(root, -3.4, fy, fZ, 3.4, fy, fZ, 0.16, darkTrussMat);
   }
+  yield `${yieldTag}:legs`;
 
   // =========================================================================
   // 2. Multi-Deck Structural Truss Framework (Cellar Deck + Open Warren Truss + Main Ops Deck)
@@ -4560,6 +4687,7 @@ function buildOceanRigLandmark(
       addStrut(root, px, mainDeckTopY, pz, px, railTopY, pz, 0.075, darkTrussMat, false, false);
     }
   }
+  yield `${yieldTag}:decks`;
 
   // =========================================================================
   // 3. 2-Story Oceanographic Operations Cabin, Recessed Amber Control-Room Slits & Radar Mast
@@ -4749,6 +4877,7 @@ function buildOceanRigLandmark(
   const mastBeaconY = roofY + mastH + 3.2;
   addBatched(root, beaconGeo, redBeaconMat, mastX, mastBeaconY, mastZ, false, false);
   addStrut(root, mastX, roofY + mastH + 0.8, mastZ, mastX, roofY + mastH + 3.0, mastZ, 0.07, darkTrussMat);
+  yield `${yieldTag}:cabin`;
 
   // =========================================================================
   // 4. Articulated Latticework Pedestal Deck Crane with Angled Boom & Cable Jib
@@ -4848,6 +4977,7 @@ function buildOceanRigLandmark(
   addBox(root, 0, hookDropY - 0.55, tipLocalZ, 0.72, 1.15, 0.58, safetyYellowMat);
   addBox(root, 0, hookDropY - 1.35, tipLocalZ, 0.38, 0.55, 0.38, darkTrussMat);
   curTransform = null;
+  yield `${yieldTag}:crane`;
 
   // =========================================================================
   // 5. Weathered Oil-Stained Industrial Helipad Deck ('H' Circle + Safety Catch-Net + Amber Nav Lights)
@@ -4907,6 +5037,7 @@ function buildOceanRigLandmark(
   for (let i = 0; i < navLightGeos.length; i++) navLightGeos[i].dispose();
   disposables.push(mergedNavGeo);
   root.add(new THREE.Mesh(mergedNavGeo, amberNavMat));
+  yield `${yieldTag}:helipad`;
 
   // =========================================================================
   // 6. Architectural Steel-Plate Lighthouse Tower, Gallery Catwalk,
@@ -5280,7 +5411,8 @@ function buildOceanRigLandmark(
   root.add(mastStrobe.mesh, lighthouseStrobe.mesh);
 
   // Collapse static struts, trusses, rails, mullions, and window boxes into 1 merged mesh per (parent, material, castShadow).
-  batcher.flush();
+  yield `${yieldTag}:lighthouse`;
+  yield* batcher.flushSteps(`${yieldTag}:batch`);
 
   const phaseOff = (hashStringSeed(lm.id) % 100) * 0.0628;
   updaters.push((simTime: number) => {
@@ -5299,6 +5431,9 @@ function buildOceanRigLandmark(
   });
 
   return root;
+  } finally {
+    batcher.disposePending();
+  }
 }
 
 /**
@@ -7372,12 +7507,12 @@ function buildAlpineSpindriftPlumes(
 // 6. Main Public Entrypoint: Build All Scenic Landmarks & Living Wildlife
 // ============================================================================
 
-export function buildScenicLandmarksAndLife(
+export function* buildScenicLandmarksSteps(
   landmarks: ScenicLandmarkDef[],
   terrain: TerrainField,
   climate: ClimateConfig,
   disposables: Array<{ dispose(): void }>
-): ScenicLandmarksHandle | null {
+): Generator<string, ScenicLandmarksHandle | null, void> {
   if (landmarks.length === 0 && terrain.config.maxRelief <= 0.001) {
     return null;
   }
@@ -7412,6 +7547,7 @@ export function buildScenicLandmarksAndLife(
             protectedObjects
           )
         );
+        yield `landmark:${i}:${lm.kind}`;
         break;
       case 'observatory_dome':
         group.add(
@@ -7428,23 +7564,25 @@ export function buildScenicLandmarksAndLife(
             protectedObjects
           )
         );
+        yield `landmark:${i}:${lm.kind}`;
         break;
-      case 'ocean_rig':
-        group.add(
-          buildOceanRigLandmark(
-            lm,
-            terrain,
-            env,
-            disposables,
-            timeUniforms,
-            shadowUniforms,
-            updaters,
-            cullRegistry,
-            caches,
-            protectedObjects
-          )
+      case 'ocean_rig': {
+        const rigGroup = yield* buildOceanRigLandmarkSteps(
+          lm,
+          terrain,
+          env,
+          disposables,
+          timeUniforms,
+          shadowUniforms,
+          updaters,
+          cullRegistry,
+          caches,
+          protectedObjects,
+          `landmark:${i}:ocean_rig`
         );
+        group.add(rigGroup);
         break;
+      }
       case 'solar_array':
         group.add(
           buildSolarArrayLandmark(
@@ -7460,6 +7598,7 @@ export function buildScenicLandmarksAndLife(
             protectedObjects
           )
         );
+        yield `landmark:${i}:${lm.kind}`;
         break;
       case 'volcano_vent':
         group.add(
@@ -7474,6 +7613,7 @@ export function buildScenicLandmarksAndLife(
             protectedObjects
           )
         );
+        yield `landmark:${i}:${lm.kind}`;
         break;
     }
   }
@@ -7482,10 +7622,12 @@ export function buildScenicLandmarksAndLife(
   if (terrain.config.maxRelief > 0.001) {
     const birds = buildLivingBirdFlocks(landmarks, terrain, climate, env, disposables, timeUniforms);
     if (birds) group.add(birds);
+    yield 'wildlife:birds';
 
     // Duplicate underwater marine pass disabled; livingEcosystems.ts owns the sole marine silhouette layer.
     const spindrift = buildAlpineSpindriftPlumes(landmarks, terrain, climate, env, disposables, timeUniforms);
     if (spindrift) group.add(spindrift);
+    yield 'wildlife:spindrift';
   }
 
   if (group.children.length === 0) {
@@ -7573,6 +7715,7 @@ export function buildScenicLandmarksAndLife(
     protectedObjects.add(mergedMesh);
     group.add(mergedMesh);
     disposables.push(mergedGeo);
+    yield `merge:geo:${styleId}`;
   }
 
   // 2. Merge all ocean surf foam collars into a single draw call (preserving aDepthAtten, aCollarMeta, aCollarLocalXZ).
@@ -7596,6 +7739,7 @@ export function buildScenicLandmarksAndLife(
     protectedObjects.add(mergedCollarMesh);
     group.add(mergedCollarMesh);
     disposables.push(mergedCollarGeo);
+    yield 'merge:collars';
   }
 
   // 2B. Merge ice-arch icicles & rim crystal shards into 1 draw call (preserving aTipFrac).
@@ -7640,6 +7784,7 @@ export function buildScenicLandmarksAndLife(
     protectedObjects.add(mergedIceMesh);
     group.add(mergedIceMesh);
     disposables.push(mergedIceGeo);
+    yield 'merge:icicles';
   }
 
   // 2C. Merge karst hanging vines into 1 draw call (preserving aSway).
@@ -7661,6 +7806,7 @@ export function buildScenicLandmarksAndLife(
     protectedObjects.add(mergedVinesMesh);
     group.add(mergedVinesMesh);
     disposables.push(mergedVinesGeo);
+    yield 'merge:vines';
   }
 
   // 2D. Merge karst crown foliage domes into 1 draw call (preserving aTint, aHFrac).
@@ -7684,6 +7830,7 @@ export function buildScenicLandmarksAndLife(
     protectedObjects.add(mergedCrownMesh);
     group.add(mergedCrownMesh);
     disposables.push(mergedCrownGeo);
+    yield 'merge:crowns';
   }
 
   // 2E. Collapse multiple solar_array mirror/pylon InstancedMeshes into 1 InstancedMesh each.
@@ -7712,8 +7859,14 @@ export function buildScenicLandmarksAndLife(
     group.add(mergedInst);
     disposables.push(mergedInst);
   };
-  mergeInstGroup(solarMirrorInsts, true, true);
-  mergeInstGroup(solarPylonInsts, false, true);
+  if (solarMirrorInsts.length >= 2) {
+    mergeInstGroup(solarMirrorInsts, true, true);
+    yield 'merge:solar_mirrors';
+  }
+  if (solarPylonInsts.length >= 2) {
+    mergeInstGroup(solarPylonInsts, false, true);
+    yield 'merge:solar_pylons';
+  }
 
   // 2F. Collapse all long-range aviation strobes / beacon flares into 1 InstancedMesh draw call.
   const strobes = caches.strobeEntries;
@@ -7840,6 +7993,7 @@ export function buildScenicLandmarksAndLife(
       }
       if (dirty) intensityAttr.needsUpdate = true;
     });
+    yield 'merge:strobes';
   }
 
   // 3. Batch remaining standard static architectural meshes via shared batchStaticSubtree.
@@ -7855,6 +8009,7 @@ export function buildScenicLandmarksAndLife(
     preserveVertexColors: true,
     disposableGeometries: disposables,
   });
+  yield 'merge:static_subtree';
 
   // 3B. Collapse static FrontSide architectural PBR meshes across materials into <= 3 attribute-packed draw calls
   //     (preserving exact color, roughness, metalness, emissive, weatherMode, shadows, planar clipping, and Layer-2 reflection).
@@ -8008,6 +8163,7 @@ export function buildScenicLandmarksAndLife(
     protectedObjects.add(mergedArchMesh);
     group.add(mergedArchMesh);
     disposables.push(mergedArchGeo);
+    yield `merge:arch:${b}`;
   }
 
   // Dispose custom-merged originals and prune all replaced geometries/materials/instanced meshes from disposables (zero double-dispose).
@@ -8104,4 +8260,17 @@ export function buildScenicLandmarksAndLife(
       }
     },
   };
+}
+
+export function buildScenicLandmarksAndLife(
+  landmarks: ScenicLandmarkDef[],
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  disposables: Array<{ dispose(): void }>
+): ScenicLandmarksHandle | null {
+  const gen = buildScenicLandmarksSteps(landmarks, terrain, climate, disposables);
+  while (true) {
+    const step = gen.next();
+    if (step.done) return step.value;
+  }
 }

@@ -3681,6 +3681,63 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             }
           }
         }
+        // Loaded 1P speeder frustum sweep (heavy carve hoverboard + boom-locked windsurf starboard/port at windPull 0.9)
+        const loadedSpeederConfigs = [
+          {
+            pose: 'hoverboard_stance' as const,
+            neutralRad: -0.14,
+            params: { ...baseParams, leanX: 1, leanZ: 0.6, crouch: 0.5, walkPhase: 0, airborne: false },
+          },
+          {
+            pose: 'windsurf_stance' as const,
+            neutralRad: -0.12,
+            params: {
+              ...baseParams,
+              sailSide: 1,
+              windPull: 0.9,
+              boomLeftLocal: { x: 0.24, y: 1.24, z: -0.32 },
+              boomRightLocal: { x: 0.24, y: 1.24, z: 0.04 },
+              walkPhase: 0,
+              airborne: false,
+            },
+          },
+          {
+            pose: 'windsurf_stance' as const,
+            neutralRad: -0.12,
+            params: {
+              ...baseParams,
+              sailSide: -1,
+              windPull: 0.9,
+              boomLeftLocal: { x: -0.24, y: 1.24, z: 0.04 },
+              boomRightLocal: { x: -0.24, y: 1.24, z: -0.32 },
+              walkPhase: 0,
+              airborne: false,
+            },
+          },
+        ] as const;
+        for (const cfg of loadedSpeederConfigs) {
+          model.resetContactPinState();
+          model.group.position.set(0, 0, 0);
+          model.group.rotation.y = 0;
+          for (let i = 0; i < 45; i++) {
+            simTime += dt;
+            model.setLocomotionContext({ eyePitchRad: 0 });
+            model.update(cfg.pose, cfg.params, dt, simTime);
+          }
+          for (const pitchDeg of sweepPitchesDeg) {
+            const pRad = pitchDeg * DEG_TO_RAD;
+            model.setLocomotionContext({ eyePitchRad: pRad });
+            model.update(cfg.pose, cfg.params, dt, (simTime += dt));
+            model.group.updateMatrixWorld(true);
+            model.getFirstPersonEyeWorldPos(eyePos, pRad);
+            scanFrustumMeshPass(Math.sin(pRad), Math.cos(pRad));
+          }
+          model.setLocomotionContext({ eyePitchRad: cfg.neutralRad });
+          model.update(cfg.pose, cfg.params, dt, (simTime += dt));
+          model.group.updateMatrixWorld(true);
+          model.getFirstPersonEyeWorldPos(eyePos, cfg.neutralRad);
+          scanFrustumMeshPass(Math.sin(cfg.neutralRad), Math.cos(cfg.neutralRad));
+        }
         // 4-tool 1P frustum sweep (scanner, repair, grapple, rangefinder) with forward AND rear ikAimTarget
         const toolFrustumKinds = ['scanner', 'repair', 'grapple', 'rangefinder'] as const;
         const toolAimTargets = [
@@ -4235,6 +4292,8 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
         const liveSahara = measureLiveTreadmill('sprint', 12.6);
         const liveSlope20 = measureLiveTreadmill('walk', 9.81, 20);
         const liveSlope20Sprint = measureLiveTreadmill('sprint', 9.81, 20);
+        const liveSlopeNeg20 = measureLiveTreadmill('walk', 9.81, -20);
+        const liveSlopeNeg20Sprint = measureLiveTreadmill('sprint', 9.81, -20);
         const allTreadmills = [
           liveWalk,
           liveJog,
@@ -4244,6 +4303,8 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           liveSahara,
           liveSlope20,
           liveSlope20Sprint,
+          liveSlopeNeg20,
+          liveSlopeNeg20Sprint,
         ];
         const trackedLiveJointCount = 22;
         const liveMaxKneeAngVelRadS = Math.max(...allTreadmills.map((t) => t.maxKneeAngVel));
@@ -4265,7 +4326,9 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           livePelagiaSprint.maxSlide < 0.015 && livePelagiaSprint.maxSkate < 0.35 && livePelagiaSprint.maxGap <= 0.04 &&
           liveSahara.maxSlide < 0.015 && liveSahara.maxSkate < 0.35 && liveSahara.maxGap <= 0.04 &&
           liveSlope20.maxSlide < 0.015 && liveSlope20.maxSkate < 0.35 && liveSlope20.maxGap <= 0.04 &&
-          liveSlope20Sprint.maxSlide < 0.015 && liveSlope20Sprint.maxSkate < 0.35 && liveSlope20Sprint.maxGap <= 0.04;
+          liveSlope20Sprint.maxSlide < 0.015 && liveSlope20Sprint.maxSkate < 0.35 && liveSlope20Sprint.maxGap <= 0.04 &&
+          liveSlopeNeg20.maxSlide < 0.015 && liveSlopeNeg20.maxSkate < 0.35 && liveSlopeNeg20.maxGap <= 0.04 &&
+          liveSlopeNeg20Sprint.maxSlide < 0.015 && liveSlopeNeg20Sprint.maxSkate < 0.35 && liveSlopeNeg20Sprint.maxGap <= 0.04;
 
         // Hand-to-target IK accuracy gate (<= 0.025m) driven by REAL stepParkour vine, wall-run & speed_vault outputs
         const ikRig = pilotMod.createPilot3DModel();
@@ -5839,14 +5902,16 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           const pBootL = trRig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(new threeMod.Vector3()).sub(trRig.group.position).applyQuaternion(invPivotQ);
           const pBootR = trRig.group.getObjectByName('pilot3d_boot_r')!.getWorldPosition(new threeMod.Vector3()).sub(trRig.group.position).applyQuaternion(invPivotQ);
           if (!(pBootL.x < -0.05 && pBootR.x > 0.05)) liveTransitionsPassed = false;
-          // 2) sprint -> slide
+          // 2) sprint -> slide (decelerating 8.8 -> 2.5 m/s across 210 ticks covering full breath inhale + exhale)
           trRig.group.rotation.y = 0;
           trRig.setLocomotionContext({ surfaceGravity: 9.81, grounded: true, forwardSpeedMps: 8.8 });
           for (let i = 0; i < 60; i++) {
             trRig.update('sprinting', { ...baseParams, walkPhase: i * 0.07 }, trDt, 1.6 + i * trDt);
             checkBoneAndFinite(true);
           }
-          for (let i = 0; i < 80; i++) {
+          for (let i = 0; i < 210; i++) {
+            const slideSpeedMps = 8.8 + (2.5 - 8.8) * Math.min(1, i / 180);
+            trRig.setLocomotionContext({ surfaceGravity: 9.81, grounded: true, forwardSpeedMps: slideSpeedMps });
             trRig.update('sliding', { ...baseParams, crouch: 0.8 }, trDt, 2.2 + i * trDt);
             checkBoneAndFinite(true);
           }

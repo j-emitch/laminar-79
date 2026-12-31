@@ -829,6 +829,7 @@ export class FluidSimEngine {
     this.rng = new SeededRNG(seed);
     this.hoverboard.active = false;
     this.windsurf.active = false;
+    this.snapSpeederPrevPose();
     this._hoverboardCtx = {
       biome: this.terrain.config.biome,
       terrain: this.terrain,
@@ -1008,6 +1009,7 @@ export class FluidSimEngine {
     this.hoverboard.active = false;
     this.windsurf = createWindsurfState();
     this.windsurf.active = false;
+    this.snapSpeederPrevPose();
     this._hoverboardCtx.biome = this.terrain.config.biome;
     this._hoverboardCtx.climate = this.climate.config;
     this._hoverboardCtx.docks = this.landingDocks;
@@ -1910,16 +1912,43 @@ export class FluidSimEngine {
       this.hoverboard.active = true;
       this.windsurf.active = false;
       this.onFootState.active = false;
+      this.snapSpeederPrevPose('hoverboard');
     } else if (mode === 'windsurf') {
       this.windsurf.active = true;
       this.hoverboard.active = false;
       this.onFootState.active = false;
+      this.snapSpeederPrevPose('windsurf');
     } else if (mode === 'on_foot') {
       this.onFootState.active = true;
       this.hoverboard.active = false;
       this.windsurf.active = false;
     } else {
       this.onFootState.active = false;
+    }
+  }
+
+  private snapSpeederPrevPose(kind?: SpeederKind): void {
+    if (!kind || kind === 'hoverboard') {
+      const hb = this.hoverboard;
+      if (!hb.prevPos || hb.prevPos === hb.pos) {
+        hb.prevPos = { x: hb.pos.x, y: hb.pos.y, z: hb.pos.z };
+      } else {
+        hb.prevPos.x = hb.pos.x;
+        hb.prevPos.y = hb.pos.y;
+        hb.prevPos.z = hb.pos.z;
+      }
+      hb.prevYaw = hb.yaw;
+    }
+    if (!kind || kind === 'windsurf') {
+      const ws = this.windsurf;
+      if (!ws.prevPos || ws.prevPos === ws.pos) {
+        ws.prevPos = { x: ws.pos.x, y: ws.pos.y, z: ws.pos.z };
+      } else {
+        ws.prevPos.x = ws.pos.x;
+        ws.prevPos.y = ws.pos.y;
+        ws.prevPos.z = ws.pos.z;
+      }
+      ws.prevYaw = ws.headingRad;
     }
   }
 
@@ -2587,6 +2616,7 @@ export class FluidSimEngine {
       this.vehicleMode = 'hoverboard';
       this.prevExteriorMode = 'hoverboard';
       this._lastSpeederTrickLabel = '';
+      this.snapSpeederPrevPose('hoverboard');
     } else {
       const waterClearance = surf.isOverWater ? 0.14 : 0.18;
       const onWater = surf.waterHeight > -900 && surf.isOverWater && surf.kind !== 'dock';
@@ -2611,6 +2641,7 @@ export class FluidSimEngine {
       this.vehicleMode = 'windsurf';
       this.prevExteriorMode = 'windsurf';
       this._lastSpeederTrickLabel = '';
+      this.snapSpeederPrevPose('windsurf');
     }
 
     if (hotSwap && hotSwap.preserveFlow) {
@@ -2750,6 +2781,7 @@ export class FluidSimEngine {
     let prevHoverCharge = 0;
 
     if (this.vehicleMode === 'hoverboard') {
+      this.snapSpeederPrevPose('hoverboard');
       this._speederPrevPos.x = this.hoverboard.pos.x;
       this._speederPrevPos.y = this.hoverboard.pos.y;
       this._speederPrevPos.z = this.hoverboard.pos.z;
@@ -2766,6 +2798,7 @@ export class FluidSimEngine {
       activeCombo = this.hoverboard.trickCombo;
       trickTriggered = this.hoverboard.trickTriggeredThisTick;
     } else {
+      this.snapSpeederPrevPose('windsurf');
       this._speederPrevPos.x = this.windsurf.pos.x;
       this._speederPrevPos.y = this.windsurf.pos.y;
       this._speederPrevPos.z = this.windsurf.pos.z;
@@ -3536,6 +3569,7 @@ export class FluidSimEngine {
       this.windsurf.vel.y = srcVy * retention;
       this.windsurf.vel.z = srcVz * retention;
     }
+    this.snapSpeederPrevPose(kind);
 
     this.applyTransferFlowChain(prevMode, kind, srcSpeed);
     const seq = player ? this.skillSequences.get(player.id) : undefined;
@@ -4652,6 +4686,7 @@ export class FluidSimEngine {
         craft.controls.pitch = shapeControlAxis(craft.controls._rawPitch);
         craft.controls.roll = shapeControlAxis(craft.controls._rawRoll);
         craft.controls.yaw = shapeControlAxis(craft.controls._rawYaw);
+        craft.controls.pitchCommand = 0;
         craft.controls.boostRequested = false;
         craft.controls.firePressed = false;
         craft.controls.fireHeld = false;
@@ -5014,38 +5049,52 @@ export class FluidSimEngine {
             preSpeed,
             wrench.speedOfSound
           );
+          const isHotSteepReentry =
+            (this._highAltMachOut.regime === 'STEEP_REENTRY' ||
+              (this._highAltMachOut.regime === 'CHRONOS_DIVE' &&
+                evaluateEntryCorridor(craft.vel.y, preSpeed, prevHeat) === 'STEEP')) &&
+            prevHeat >= 0.42 &&
+            !prop.boostActive;
           isActiveChronosDive =
+            !playerBlackedOut &&
+            !isHotSteepReentry &&
             craft.tier === 'chronos_dart' &&
             (this._highAltMachOut.regime === 'CHRONOS_DIVE' ||
               this._highAltMachOut.regime === 'STEEP_REENTRY') &&
+            (prop.boostActive || craft.controls.throttle >= 0.55) &&
             (prop.boostActive ||
               craft.controls.pitch < -0.25 ||
               (craft.controls.pitchCommand ?? 0) < -0.25 ||
               (prevHeat < 0.35 && craft.controls.throttle >= 0.75));
           if (
+            !playerBlackedOut &&
             this._highAltMachOut.active &&
             this._highAltMachOut.extraAccelMs2 > 0 &&
             preSpeed < this._highAltMachOut.targetSpeedMs
           ) {
-            const qx = craft.quat.x;
-            const qy = craft.quat.y;
-            const qz = craft.quat.z;
-            const qw = craft.quat.w;
-            const fx = -2 * (qx * qz + qw * qy);
-            const fy = 2 * (qw * qx - qy * qz);
-            const fz = -(1 - 2 * (qx * qx + qy * qy));
-            const maxStepDv = this._highAltMachOut.targetSpeedMs - preSpeed;
-            const effectiveExtraAccel = isActiveChronosDive
-              ? 98 * this._highAltMachOut.assistFactor
-              : this._highAltMachOut.regime === 'CHRONOS_DIVE'
-                ? 46 * this._highAltMachOut.assistFactor
-                : this._highAltMachOut.extraAccelMs2;
-            const dv = Math.min(effectiveExtraAccel * dt, maxStepDv);
-            const beforeMach = kinetic(craft.vel);
-            craft.vel.x += fx * dv;
-            craft.vel.y += fy * dv;
-            craft.vel.z += fz * dv;
-            energyBudget.thrust += kinetic(craft.vel) - beforeMach;
+            const effectiveExtraAccel = isHotSteepReentry
+              ? 0
+              : isActiveChronosDive
+                ? 98 * this._highAltMachOut.assistFactor
+                : this._highAltMachOut.regime === 'CHRONOS_DIVE'
+                  ? 46 * this._highAltMachOut.assistFactor
+                  : this._highAltMachOut.extraAccelMs2;
+            if (effectiveExtraAccel > 0) {
+              const qx = craft.quat.x;
+              const qy = craft.quat.y;
+              const qz = craft.quat.z;
+              const qw = craft.quat.w;
+              const fx = -2 * (qx * qz + qw * qy);
+              const fy = 2 * (qw * qx - qy * qz);
+              const fz = -(1 - 2 * (qx * qx + qy * qy));
+              const maxStepDv = this._highAltMachOut.targetSpeedMs - preSpeed;
+              const dv = Math.min(effectiveExtraAccel * dt, maxStepDv);
+              const beforeMach = kinetic(craft.vel);
+              craft.vel.x += fx * dv;
+              craft.vel.y += fy * dv;
+              craft.vel.z += fz * dv;
+              energyBudget.thrust += kinetic(craft.vel) - beforeMach;
+            }
           }
           const waveDragScale = clamp(this._highAltMachOut.waveDragScale, 0.25, 1.0);
           if (waveDragScale < 0.999 && wrench.dragTotal > 0 && preSpeed > 2) {

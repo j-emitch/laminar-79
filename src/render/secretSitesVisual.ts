@@ -227,6 +227,7 @@ export interface SecretSitesVisualHandle {
     radiusM?: number
   ): void;
   setShadowTapCount(taps: number): void;
+  setSunDir(dir: { x: number; y: number; z: number }): void;
   getDrawableCount(): number;
   isDisposed(): boolean;
   dispose(): void;
@@ -2535,6 +2536,15 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
       if (typeof taps === 'number' && Number.isFinite(taps)) {
         nearShadowUniforms.uShadowTapCount.value = clamp(Math.round(taps), 1, 9);
       }
+    },
+    setSunDir(dir: { x: number; y: number; z: number }): void {
+      if (disposed || !dir) return;
+      const { x, y, z } = dir;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+      const lenSq = x * x + y * y + z * z;
+      if (lenSq <= 1e-6) return;
+      const invLen = 1 / Math.sqrt(lenSq);
+      sharedAtmoUniforms.uSunDir.value.set(x * invLen, y * invLen, z * invLen);
     },
     getDrawableCount(): number {
       return drawableCount;

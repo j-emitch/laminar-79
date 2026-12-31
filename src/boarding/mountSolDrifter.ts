@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { getCockpitPbrMaps, type CockpitPbrLibrary } from '../cockpit/pbrTextures';
 import { batchStaticSubtree } from '../perf/geometryOptimizer';
-import { createCraftWeatheringUniforms } from '../render/crafts/craftWeathering';
+import {
+  applyCraftWeathering,
+  createCraftWeatheringUniforms,
+} from '../render/crafts/craftWeathering';
 import { createSolExterior } from '../render/crafts/solExterior';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
@@ -413,10 +416,11 @@ export function createSolDrifterMount(): CraftMountSequence {
       bumpMap: pbr ? pbr.brushedAluminum.bumpMap : null,
       bumpScale: 0.004,
       metalness: 0.72,
-      roughness: 0.45,
+      roughness: pbr ? 1.0 : 0.45,
       envMapIntensity: 0.56,
     })
   );
+  applyCraftWeathering(alloyMat, weatheringUniforms);
 
   const darkTrimMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -424,10 +428,11 @@ export function createSolDrifterMount(): CraftMountSequence {
       map: pbr ? pbr.brushedAluminum.map : null,
       roughnessMap: pbr ? pbr.brushedAluminum.roughnessMap : null,
       metalness: 0.58,
-      roughness: 0.5,
+      roughness: pbr ? 1.0 : 0.5,
       envMapIntensity: 0.46,
     })
   );
+  applyCraftWeathering(darkTrimMat, weatheringUniforms);
 
   const seamMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -437,6 +442,7 @@ export function createSolDrifterMount(): CraftMountSequence {
       envMapIntensity: 0.36,
     })
   );
+  applyCraftWeathering(seamMat, weatheringUniforms);
 
   const rubberMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -448,6 +454,7 @@ export function createSolDrifterMount(): CraftMountSequence {
       envMapIntensity: 0.24,
     })
   );
+  applyCraftWeathering(rubberMat, weatheringUniforms);
 
   const amberLightMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -498,6 +505,7 @@ export function createSolDrifterMount(): CraftMountSequence {
       envMapIntensity: 0.34,
     })
   );
+  applyCraftWeathering(floatPadMat, weatheringUniforms);
 
   // --- Root Hierarchy ---
   const group = new THREE.Group();
