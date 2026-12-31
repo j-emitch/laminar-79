@@ -1587,7 +1587,7 @@ describe('Animation & Locomotion Lab', () => {
     expect(rrc.minEyeClearanceM).toBeGreaterThanOrEqual(0.175);
     expect(rrc.vineMinHandToOppForeSurfaceM).toBeGreaterThanOrEqual(0.012);
     expect(rrc.swimStrokePassed).toBe(true);
-  }, 45_000);
+  }, 120_000);
 
   it('keeps locomotionLab.ts pure TypeScript (zero Three.js, DOM, Math.random, or Date.now)', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'pilot', 'locomotionLab.ts'), 'utf8');

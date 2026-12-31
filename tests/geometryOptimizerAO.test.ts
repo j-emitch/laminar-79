@@ -424,4 +424,41 @@ describe('geometryOptimizer AO & Runner Vision attribute preservation', () => {
     mergedGeo.dispose();
     mat.dispose();
   });
+
+  it('prunes replaced source geometries from both Array and Set disposableGeometries while keeping merged output and untouched entries', () => {
+    const mat = new THREE.MeshBasicMaterial();
+    const untouchedGeo = makeTriangle(0, { indexed: false });
+    const g1a = makeTriangle(1, { indexed: false });
+    const g1b = makeTriangle(2, { indexed: false });
+    const arrDisposable: THREE.BufferGeometry[] = [g1a, g1b, untouchedGeo];
+
+    const rootArr = new THREE.Group();
+    rootArr.add(new THREE.Mesh(g1a, mat), new THREE.Mesh(g1b, mat));
+    const resArr = batchStaticSubtree(rootArr, { disposableGeometries: arrDisposable });
+    expect(resArr.mergedCount).toBe(2);
+    expect(resArr.createdMeshes).toHaveLength(1);
+    expect(arrDisposable).not.toContain(g1a);
+    expect(arrDisposable).not.toContain(g1b);
+    expect(arrDisposable).toContain(untouchedGeo);
+    expect(arrDisposable).toContain(resArr.createdMeshes[0].geometry);
+
+    const g2a = makeTriangle(3, { indexed: false });
+    const g2b = makeTriangle(4, { indexed: false });
+    const setDisposable = new Set<THREE.BufferGeometry>([g2a, g2b, untouchedGeo]);
+
+    const rootSet = new THREE.Group();
+    rootSet.add(new THREE.Mesh(g2a, mat), new THREE.Mesh(g2b, mat));
+    const resSet = batchStaticSubtree(rootSet, { disposableGeometries: setDisposable });
+    expect(resSet.mergedCount).toBe(2);
+    expect(resSet.createdMeshes).toHaveLength(1);
+    expect(setDisposable.has(g2a)).toBe(false);
+    expect(setDisposable.has(g2b)).toBe(false);
+    expect(setDisposable.has(untouchedGeo)).toBe(true);
+    expect(setDisposable.has(resSet.createdMeshes[0].geometry)).toBe(true);
+
+    resArr.createdMeshes[0].geometry.dispose();
+    resSet.createdMeshes[0].geometry.dispose();
+    untouchedGeo.dispose();
+    mat.dispose();
+  });
 });

@@ -5307,7 +5307,7 @@ class LaminarApp {
   }
 
   private pollUnifiedSkillSequenceAudio(): void {
-    if (this.paused) return;
+    if (this.paused || this.atlasOpen) return;
     const player = this.sim.getPlayer();
     if (!player) return;
     const seq = this.sim.getSkillSequenceState(player.id);
@@ -6062,7 +6062,7 @@ class LaminarApp {
         ? ofs.waterHeight - pilotHeadY
         : 0;
     if (pilotHeadDepthM > 1.5) {
-      if (!this.paused) {
+      if (!this.paused && !this.atlasOpen) {
         this.onFootBreathHoldSec = Math.min(60, this.onFootBreathHoldSec + dt);
         if (this.onFootBreathHoldSec >= 60) {
           (ofs as { stamina: number }).stamina = Math.max(0, ofs.stamina - dt * 0.25);
@@ -6140,7 +6140,7 @@ class LaminarApp {
 
     this.audio.setWorldAmbienceActive?.(true);
     this.audio.setAircraftAudioActive(false, true);
-    this.audio.setSlideScrape?.(isSliding && !this.paused, ofs.surfaceKind, totalSpeed);
+    this.audio.setSlideScrape?.(isSliding && !this.paused && !this.atlasOpen, ofs.surfaceKind, totalSpeed);
     this.updateExteriorAcoustics(
       this.onFootInterpPos,
       headOut.totalHeadYawRad,
@@ -6163,7 +6163,7 @@ class LaminarApp {
     jAudio.scannerYawAlreadyApplied = true;
     jAudio.scanner = this.sim.getScannerOutput();
     jAudio.underwaterDepthM = onFootDepthM;
-    jAudio.muted = this.audio.isMuted() || this.paused;
+    jAudio.muted = this.audio.isMuted() || this.paused || this.atlasOpen;
     this.audio.updateJourneymanAudio?.(jAudio, dt);
   }
 
@@ -6177,14 +6177,14 @@ class LaminarApp {
       this.prevVhfBlackoutActive && !vhfBlackoutActive && !isChorus;
     this.prevVhfBlackoutActive = vhfBlackoutActive;
 
-    if (spaceTel.boomCount > this.prevMachBoomCount && isAircraftActive && !this.paused) {
+    if (spaceTel.boomCount > this.prevMachBoomCount && isAircraftActive && !this.paused && !this.atlasOpen) {
       this.audio.triggerMachBoom?.(clamp(spaceTel.boomStrength || 1, 0.4, 1.0));
       triggerHapticPulse('mach_boom');
     }
     this.prevMachBoomCount = spaceTel.boomCount;
 
     const rawBreakout = isAircraftActive ? (spaceTel.cloudPunch?.breakoutImpulse ?? 0) : 0;
-    if (rawBreakout > 0.01 && !this.paused) {
+    if (rawBreakout > 0.01 && !this.paused && !this.atlasOpen) {
       this.cloudBreakoutShock = Math.min(1, Math.max(this.cloudBreakoutShock, rawBreakout));
     } else if (this.cloudBreakoutShock > 0.001) {
       this.cloudBreakoutShock *= Math.exp(-5.5 * Math.max(0, frameDt));
@@ -6285,7 +6285,7 @@ class LaminarApp {
       jAudio.scannerYawAlreadyApplied = false;
       jAudio.scanner = aircraftScanner;
       jAudio.underwaterDepthM = aircraftDepthM;
-      jAudio.muted = this.audio.isMuted() || this.paused;
+      jAudio.muted = this.audio.isMuted() || this.paused || this.atlasOpen;
       this.audio.updateJourneymanAudio?.(jAudio, frameDt);
     }
   }
@@ -6307,7 +6307,7 @@ class LaminarApp {
       : isSpeederFirstPerson;
 
     const neutralPitchWeight = 1 - clamp(Math.abs(this.speederLookPitch) / 0.35, 0, 1);
-    const neutralPitchBias = vMode === 'hoverboard' ? -0.14 : -0.12;
+    const neutralPitchBias = vMode === 'hoverboard' ? -0.26 : -0.12;
     const speederTotalPitch = isSpeederFirstPerson
       ? clamp(this.speederLookPitch + neutralPitchBias * neutralPitchWeight, -0.66, 0.78)
       : 0;
@@ -6588,7 +6588,7 @@ class LaminarApp {
       jAudio.scannerYawAlreadyApplied = false;
       jAudio.scanner = speederScanner;
       jAudio.underwaterDepthM = 0;
-      jAudio.muted = this.audio.isMuted() || this.paused;
+      jAudio.muted = this.audio.isMuted() || this.paused || this.atlasOpen;
       this.audio.updateJourneymanAudio?.(jAudio, dt);
       const hudOut = this.speederHudScratch;
       hudOut.mode = 'boarding';
@@ -6654,7 +6654,7 @@ class LaminarApp {
       jAudio.scannerYawAlreadyApplied = false;
       jAudio.scanner = speederScanner;
       jAudio.underwaterDepthM = hbDepthM;
-      jAudio.muted = this.audio.isMuted() || this.paused;
+      jAudio.muted = this.audio.isMuted() || this.paused || this.atlasOpen;
       this.audio.updateJourneymanAudio?.(jAudio, dt);
       const hudOut = this.speederHudScratch;
       hudOut.mode = 'hoverboard';
@@ -6719,7 +6719,7 @@ class LaminarApp {
     jAudio.scannerYawAlreadyApplied = false;
     jAudio.scanner = speederScanner;
     jAudio.underwaterDepthM = wsDepthM;
-    jAudio.muted = this.audio.isMuted() || this.paused;
+    jAudio.muted = this.audio.isMuted() || this.paused || this.atlasOpen;
     this.audio.updateJourneymanAudio?.(jAudio, dt);
     const hudOut = this.speederHudScratch;
     hudOut.mode = 'windsurf';
@@ -7421,10 +7421,11 @@ class LaminarApp {
     extRenderer.setGlanceYaw?.(this.glanceYawRad);
 
     // Smooth Optional Mouse-Drag Bubble-Canopy Free-Look (±75° yaw, -34°..+45° pitch; spring-return or C lock)
+    const simPaused = this.paused || this.atlasOpen;
     const lookTargetYaw =
-      (this.paused || !isAircraftLoop) && !this.headLookLocked ? 0 : this.headLookTargetYaw;
+      (simPaused || !isAircraftLoop) && !this.headLookLocked ? 0 : this.headLookTargetYaw;
     const lookTargetPitch =
-      (this.paused || !isAircraftLoop) && !this.headLookLocked ? 0 : this.headLookTargetPitch;
+      (simPaused || !isAircraftLoop) && !this.headLookLocked ? 0 : this.headLookTargetPitch;
     const lookTau = this.activeLookPointerId !== null ? 0.045 : 0.11;
     const lookAlpha = 1 - Math.exp(-frameDt / lookTau);
     this.headLookYaw += (lookTargetYaw - this.headLookYaw) * lookAlpha;
@@ -7440,7 +7441,7 @@ class LaminarApp {
     const shockPitch = shock > 0 ? Math.sin(this.sim.simTime * 42) * 0.018 * shock : 0;
     extRenderer.setHeadLook?.(this.headLookYaw + shockYaw, this.headLookPitch + shockPitch);
 
-    if (!this.paused) {
+    if (!simPaused) {
       const backlog = this.accumulator + elapsed;
       this.accumulator = this.flightKeys.retainBacklog(backlog, nowMs, this.jetsAvailable());
       if (this.accumulator < backlog) {
@@ -7671,7 +7672,7 @@ class LaminarApp {
     }
 
     const activeAircraftSession =
-      !this.paused &&
+      !simPaused &&
       !showingLandingShowcase &&
       this.sim.getVehicleMode() === 'aircraft' &&
       !this.orchestrator.state.active;
@@ -7744,7 +7745,7 @@ class LaminarApp {
       this.audio.setRcsJetLevel?.(0, 0);
     }
 
-    const alpha = this.paused ? 1 : Math.min(1, this.accumulator / FIXED_DT);
+    const alpha = simPaused ? 1 : Math.min(1, this.accumulator / FIXED_DT);
     // Zero-allocation live tactical world feed to the 3-mode cockpit CRT MFD + live cockpit hover telemetry
     this.syncCrtTacticalContext(frameDt);
 
@@ -7756,7 +7757,7 @@ class LaminarApp {
       this.hud.setSpeederModeActive(true);
       this.syncCornerMicroStrip(true, false);
     } else {
-      this.syncSpeederFrame(this.paused ? 0 : frameDt, alpha);
+      this.syncSpeederFrame(simPaused ? 0 : frameDt, alpha);
     }
 
     const opaqueModalOpen = this.atlasOpen || this.dialog.open;
@@ -7785,14 +7786,14 @@ class LaminarApp {
         this.lastSignals,
         this.dossier,
         this.jev.telemetry,
-        this.paused ? 0 : frameDt,
+        simPaused ? 0 : frameDt,
         this.invertPitch
       );
       this.updateHoverCallout();
     } else {
       if (!showingLandingShowcase) {
         this.hud.advanceRadioOverlay?.(
-          this.paused ? 0 : frameDt,
+          simPaused ? 0 : frameDt,
           this.prevVhfBlackoutActive,
           Boolean(this.sim.encounter.hudDisabledPureFlow)
         );
@@ -7804,7 +7805,7 @@ class LaminarApp {
     }
 
     const radioRxActive = activeAircraftHud && this.hud.isRadioRxActive();
-    if (radioRxActive !== this.prevRadioRxActive && !this.paused) {
+    if (radioRxActive !== this.prevRadioRxActive && !simPaused) {
       this.audio.triggerHeadsetRadioSquelch(!radioRxActive);
     }
     this.prevRadioRxActive = radioRxActive;

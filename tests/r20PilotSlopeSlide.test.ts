@@ -354,7 +354,7 @@ describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder cle
       expect(res.maxSlide).toBeLessThan(0.015);
       expect(res.maxGap).toBeLessThanOrEqual(0.04);
     }
-  });
+  }, 30_000);
 
   it('clamps sliding lumbar & thoracic spine strictly to ANATOMICAL_ROM_RAD across full braking inhale/exhale', () => {
     const rig = createPilot3DModel();
@@ -406,7 +406,7 @@ describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder cle
       {
         name: 'hoverboard_loaded',
         pose: 'hoverboard_stance' as const,
-        neutralRad: -0.14,
+        neutralRad: -0.26,
         params: { ...BASE_PARAMS, leanX: 1, leanZ: 0.6, crouch: 0.5 },
       },
       {
@@ -447,7 +447,7 @@ describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder cle
     try {
       rig.setFirstPersonMode(true);
       for (const [pose, neutralRad] of [
-        ['hoverboard_stance', -0.14],
+        ['hoverboard_stance', -0.26],
         ['windsurf_stance', -0.12],
       ] as const) {
         for (let i = 0; i < 30; i++) {

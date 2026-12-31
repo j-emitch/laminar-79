@@ -114,10 +114,11 @@ const LENTICULAR_FRAG = /* glsl */ `
     float edgeSilver = pow(1.0 - clamp(abs(dot(nV, vDir)), 0.0, 1.0), 2.2) * clamp(dot(viewRayWorld, sDir) * 0.5 + 0.5, 0.0, 1.0);
 
     vec3 shadowCol = mix(uHazeColor * 0.80, vec3(0.56, 0.67, 0.82), 0.46);
-    vec3 crestCol = mix(vec3(0.95, 0.97, 1.0), uSunColor * 1.08, 0.46);
+    vec3 crestCol = mix(vec3(0.92, 0.93, 0.94), uSunColor * 0.94, 0.46);
     vec3 col = mix(shadowCol, crestCol, topLit) + uSunColor * (forwardScatter + edgeSilver * 0.18);
     // Dissolve feathered outer wisps seamlessly into sky haze to eliminate dark disk rims
     col = mix(uHazeColor, col, clamp(0.45 + 0.55 * radialFade, 0.0, 1.0));
+    col = min(col, vec3(0.94));
 
     float feather = radialFade * radialFade * vertFade * viewSoft;
     float alpha = clamp(feather * (0.58 + 0.42 * wisp) * band * uOpacity * 0.82, 0.0, 0.62);
@@ -246,8 +247,9 @@ const CUMULUS_CAP_FRAG = /* glsl */ `
     float sunWrap = clamp(dot(nW, normalize(uSunDirWorld)) * 0.5 + 0.54 + (wisp - 0.5) * 0.16, 0.20, 1.0);
 
     vec3 baseShadow = mix(uHazeColor * 0.84, vec3(0.66, 0.73, 0.82), 0.44);
-    vec3 litCol = mix(baseShadow, mix(vec3(0.95, 0.97, 0.99), uSunColor * 1.04, 0.40), sunWrap);
+    vec3 litCol = mix(baseShadow, mix(vec3(0.92, 0.93, 0.94), uSunColor * 0.94, 0.40), sunWrap);
     litCol = mix(uHazeColor, litCol, 0.42 + 0.58 * edgeSoft);
+    litCol = min(litCol, vec3(0.94));
     float alpha = clamp(edgeSoft * bottomFade * wispMask * 0.44, 0.0, 0.52);
     if (alpha < 0.008) discard;
     gl_FragColor = vec4(litCol, alpha);

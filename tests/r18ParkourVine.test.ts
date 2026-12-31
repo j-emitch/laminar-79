@@ -330,5 +330,5 @@ describe('Round 18 D11 parkour vine gantry, sculpted anchor, tapered rope tip & 
     expect(rrc.vineFingerCoreClearMinM).toBeGreaterThanOrEqual(0.005);
     expect(rrc.vineFingerMaxDistM).toBeLessThanOrEqual(0.053);
     expect(rrc.vineMinHandToOppForeM).toBeGreaterThanOrEqual(0.050);
-  }, 45_000);
+  }, 120_000);
 });

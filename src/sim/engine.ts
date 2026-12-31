@@ -5185,9 +5185,20 @@ export class FluidSimEngine {
             this._reentryForcesOut,
             estAeroNormalG
           );
+          const diveAltCut =
+            1 -
+            smoothstep(
+              0.84 * atmoProfile.karmanAltitudeM,
+              0.92 * atmoProfile.karmanAltitudeM,
+              craft.pos.y
+            );
+          const boostHeatDamp = prop.boostActive
+            ? 1 - 0.35 * smoothstep(0.65, 0.95, prevHeat)
+            : 1;
           const dragSurgeAccel =
-            chronosDiveBlend > 0 && craft.pos.y < 0.90 * atmoProfile.karmanAltitudeM
-              ? this._reentryForcesOut.dragSurgeAccel * (1 - 0.78 * chronosDiveBlend)
+            chronosDiveBlend > 0 && diveAltCut > 0
+              ? this._reentryForcesOut.dragSurgeAccel *
+                (1 - 0.78 * chronosDiveBlend * diveAltCut * boostHeatDamp)
               : this._reentryForcesOut.dragSurgeAccel;
           const dragDv =
             dragSurgeAccel > 0 && curSpeed > 1

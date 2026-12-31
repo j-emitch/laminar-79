@@ -80,7 +80,7 @@ describe('Round 12 Wave 12B regressions', () => {
   it('[P0][D5+D12] removes speeder 1P backward aft camera offset and softens neutral pitch bias', () => {
     expect(mainSource).not.toMatch(/neutralAftBiasM/);
     expect(mainSource).not.toMatch(/const aftM =/);
-    expect(mainSource).toMatch(/const neutralPitchBias = vMode === 'hoverboard' \? -0\.14 : -0\.12;/);
+    expect(mainSource).toMatch(/const neutralPitchBias = vMode === 'hoverboard' \? -0\.26 : -0\.12;/);
   });
 
   it('[P1][D9] aligns aircraft hot-board player.quat/prevQuat with player.vel for stationary 180°, strafe, and vertical jumps', () => {

@@ -821,13 +821,11 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   }
 
   // Merge all static hull sub-meshes by exact material & shadow flags, preserving baked vertex crevice AO.
+  // batchStaticSubtree disposes replaced source geometries (strakeGeoShared, ventRimGeoShared, pinGeoShared).
   batchStaticSubtree(staticHullGroup, {
     preserveVertexColors: true,
     disposableGeometries: mergedGeos,
   });
-  strakeGeoShared.dispose();
-  ventRimGeoShared.dispose();
-  pinGeoShared.dispose();
 
   // --- 2. Faceted Smoked-Plum Dorsal Dome Glass (1 drawable, non-shadow-casting) ---
   const domeGeo = new THREE.SphereGeometry(1.36, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.52);

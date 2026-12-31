@@ -254,11 +254,11 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
       };
     };
 
-    // Hoverboard neutral 1P -> -0.14 bias forwarded identically to both calls
+    // Hoverboard neutral 1P -> -0.26 bias forwarded identically to both calls
     const hbNeutral = makeState('hoverboard', 'first_person', 0);
     fn.call(hbNeutral.state, 1 / 60, 1);
     expect(hbNeutral.getResults().order).toEqual(['update', 'getFirstPersonEyeWorldPos']);
-    expect(hbNeutral.getResults().pitchAtUpdate).toBeCloseTo(-0.14, 6);
+    expect(hbNeutral.getResults().pitchAtUpdate).toBeCloseTo(-0.26, 6);
     expect(hbNeutral.getResults().eyePitchArg).toBe(hbNeutral.getResults().pitchAtUpdate);
 
     // Windsurf neutral 1P -> -0.12 bias forwarded identically to both calls
@@ -273,7 +273,7 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
     expect(hbRollPos.getResults().rollArg).toBeCloseTo(0.4 * 0.45, 6);
     expect(hbRollPos.getResults().eulerZ).toBeCloseTo(0.4 * 0.45, 6);
     const expectedHbQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(-0.14, 0, 0.4 * 0.45, 'YXZ')
+      new THREE.Euler(-0.26, 0, 0.4 * 0.45, 'YXZ')
     );
     expect(hbRollPos.getResults().quat.dot(expectedHbQuat)).toBeCloseTo(1, 6);
 

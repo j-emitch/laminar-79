@@ -3720,7 +3720,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
                 scanFrustumMeshPass(sinP, cosP);
               }
               if (pose === 'hoverboard_stance' || pose === 'windsurf_stance') {
-                const neutralRad = pose === 'hoverboard_stance' ? -0.14 : -0.12;
+                const neutralRad = pose === 'hoverboard_stance' ? -0.26 : -0.12;
                 model.setLocomotionContext({ eyePitchRad: neutralRad });
                 model.update(pose, { ...baseParams, crouch: 0, walkPhase: wp, airborne: false }, dt, (simTime += dt));
                 model.group.updateMatrixWorld(true);
@@ -3734,7 +3734,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
         const loadedSpeederConfigs = [
           {
             pose: 'hoverboard_stance' as const,
-            neutralRad: -0.14,
+            neutralRad: -0.26,
             params: { ...baseParams, leanX: 1, leanZ: 0.6, crouch: 0.85, armReach: 0.4, walkPhase: 0, airborne: false },
           },
           {

@@ -661,4 +661,59 @@ describe('r20SpaceReentryGloc', () => {
     expect(maxGridVyJump, '2D grid vy jump (step 2 m/s)').toBeLessThanOrEqual(25);
     expect(maxGridHeatJump, '2D grid heat jump (step 0.02)').toBeLessThanOrEqual(25);
   });
+
+  it('keeps boosted Chronos dive drag-cut smooth across 0.94..0.82 karman with no step cliff', () => {
+    const fracs: number[] = [];
+    for (let f = 94; f >= 82; f -= 1) fracs.push(f / 100);
+    const dvDts: number[] = [];
+    const boostKeys: RawKeyState = {
+      ...createEmptyRawKeys(),
+      throttleUp: true,
+      boost: true,
+      pitchDown: true,
+    };
+
+    for (const frac of fracs) {
+      const sim = createExpeditionSim('calibration', 'chronos_dart', frac, -151, -58);
+      const p = sim.getPlayer()!;
+      p.controls.throttle = 1;
+      p.controls.throttleLever = 1;
+      if (p._propulsion) {
+        p._propulsion.boostActive = true;
+        p._propulsion.boostCharge = 1;
+        p._propulsion.boostLevel = 1;
+      }
+      sim.applyReentryTestState({
+        karmanFraction: frac,
+        heatFactor: 0.88,
+        machNumber: 5.5,
+        vhfBlackout: true,
+      });
+      // Re-assert vy=-58 and active boost immediately before the single-tick probe
+      p.vel.y = -58;
+      if (p._propulsion) {
+        p._propulsion.boostActive = true;
+        p._propulsion.boostCharge = 1;
+        p._propulsion.boostLevel = 1;
+      }
+      const v0 = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+      sim.step({ player: boostKeys }, FIXED_DT);
+      const v1 = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+      dvDts.push((v1 - v0) / FIXED_DT);
+    }
+
+    let maxStepJump = 0;
+    let maxStepAt = '';
+    for (let i = 1; i < dvDts.length; i++) {
+      const jump = Math.abs(dvDts[i] - dvDts[i - 1]);
+      if (jump > maxStepJump) {
+        maxStepJump = jump;
+        maxStepAt = `${fracs[i - 1].toFixed(2)}->${fracs[i].toFixed(2)}`;
+      }
+    }
+    console.log(
+      `[GR22_DIVE_RAMP] maxStepJump=${maxStepJump.toFixed(2)}@${maxStepAt} dvDts=${dvDts.map((v) => v.toFixed(1)).join(',')}`
+    );
+    expect(maxStepJump, `boosted dive 0.01K step jump at ${maxStepAt}`).toBeLessThanOrEqual(12);
+  });
 });

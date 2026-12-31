@@ -568,19 +568,19 @@ describe('Round 21 pilot gait exits, low-g slopes & real speederScene 1P clearan
       {
         name: 'hb_carve_boost_charge',
         pose: 'hoverboard_stance' as const,
-        neutralRad: -0.14,
+        neutralRad: -0.26,
         params: { ...BASE_PARAMS, crouch: 0.85, leanX: 1, leanZ: 0.6, armReach: 0.4 },
       },
       {
         name: 'hb_max_pitch_fwd',
         pose: 'hoverboard_stance' as const,
-        neutralRad: -0.14,
+        neutralRad: -0.26,
         params: { ...BASE_PARAMS, crouch: 0.85, leanX: 1, leanZ: 1, armReach: 0.4 },
       },
       {
         name: 'hb_max_airborne',
         pose: 'hoverboard_stance' as const,
-        neutralRad: -0.14,
+        neutralRad: -0.26,
         params: { ...BASE_PARAMS, crouch: 0.85, leanX: 1, leanZ: 1, armReach: 0.4, airborne: true },
       },
       {

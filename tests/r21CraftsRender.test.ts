@@ -327,4 +327,20 @@ describe('Round 21 crafts, snow/cloud clamp, scenic abort, secret climate & Mach
     checkLineMax(7007, 'col = min(col, vec3(0.94))');
     checkLineMax(7338, 'cirrusCol = min');
   });
+
+  it('(f) LENTICULAR_FRAG and CUMULUS_CAP_FRAG in skyPhenomena.ts clamp output RGB <= 0.94', () => {
+    const src = readFileSync(resolve('src/render/skyPhenomena.ts'), 'utf8');
+    const lenticularMatch = src.match(/const LENTICULAR_FRAG = \/\* glsl \*\/ `([\s\S]*?)`;/);
+    const cumulusMatch = src.match(/const CUMULUS_CAP_FRAG = \/\* glsl \*\/ `([\s\S]*?)`;/);
+    expect(lenticularMatch).not.toBeNull();
+    expect(cumulusMatch).not.toBeNull();
+    const lenticularFrag = lenticularMatch![1];
+    const cumulusFrag = cumulusMatch![1];
+    expect(lenticularFrag).toContain('col = min(col, vec3(0.94));');
+    expect(lenticularFrag).not.toContain('vec3(0.95');
+    expect(lenticularFrag).not.toContain('uSunColor * 1.08');
+    expect(cumulusFrag).toContain('litCol = min(litCol, vec3(0.94));');
+    expect(cumulusFrag).not.toContain('vec3(0.95');
+    expect(cumulusFrag).not.toContain('uSunColor * 1.04');
+  });
 });

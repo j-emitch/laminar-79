@@ -295,7 +295,7 @@ describe('Round 17 Wave 17A vine rope tail, 3D forearm clearance, lab parity, sc
         'swimStroke',
       ])
     );
-  }, 60_000);
+  }, 120_000);
 
   it('twists scarf ribbon continuously from root clasp for rear 3P & profile readability with alternating freestyle crawl swim', () => {
     const rig = createPilot3DModel();

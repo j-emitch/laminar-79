@@ -510,4 +510,50 @@ describe('Round 19 UI/HUD/Atlas P2 fixes', () => {
     expect(hudSrc).toContain('const alertHalfW = heroActive ? m.halfW : m.halfW * 0.6;');
     expect(hudSrc).toContain('(heroActive ? m.topExtent : Math.max(0, m.topExtent - 14))');
   });
+
+  it('[GR22 follow-up] pauses simulation and O2 drain while Field Atlas is open without mutating this.paused', () => {
+    const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/main.ts'), 'utf8');
+    expect(mainSrc).toContain('const simPaused = this.paused || this.atlasOpen;');
+    expect(mainSrc).toContain('if (!simPaused) {');
+    expect(mainSrc).toContain('if (!this.paused && !this.atlasOpen) {\n        this.onFootBreathHoldSec =');
+    expect(mainSrc).toContain('this.syncSpeederFrame(simPaused ? 0 : frameDt, alpha);');
+
+    const setAtlasOpen = extractSetAtlasOpenFn();
+    const body = new FakeElement('body');
+    const html = new FakeElement('html');
+    const atlasRoot = new FakeElement('div');
+    const toggleAtlasBtn = new FakeElement('button');
+    vi.stubGlobal('HTMLElement', FakeElement);
+    vi.stubGlobal('document', {
+      activeElement: body as FakeElement,
+      body,
+      documentElement: html,
+      getElementById: (id: string) => (id === 'field-atlas' ? atlasRoot : null),
+    });
+
+    for (const initialPaused of [false, true] as const) {
+      const ctx = {
+        paused: initialPaused,
+        fieldAtlas: { show: vi.fn(), hide: vi.fn() },
+        atlasOpen: false,
+        atlasReturnFocus: null as FakeElement | null,
+        modalFrameRendered: true,
+        toggleAtlasBtn,
+        releasePointerLockIfActive: vi.fn(),
+        setKneeboardOpen: vi.fn(),
+        clearHoverState: vi.fn(),
+        pressedCodes: new Set<string>(['KeyW']),
+        syncAtlasState: vi.fn(),
+      };
+      setAtlasOpen.call(ctx, true);
+      expect(ctx.atlasOpen).toBe(true);
+      expect(ctx.paused).toBe(initialPaused);
+      expect(ctx.modalFrameRendered).toBe(false);
+      expect(ctx.pressedCodes.size).toBe(0);
+      setAtlasOpen.call(ctx, false);
+      expect(ctx.atlasOpen).toBe(false);
+      expect(ctx.paused).toBe(initialPaused);
+      expect(ctx.modalFrameRendered).toBe(false);
+    }
+  });
 });
