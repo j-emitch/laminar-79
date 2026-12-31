@@ -112,6 +112,8 @@ export interface SpeederSceneUpdateParams {
   pureFlow?: boolean;
   /** Optional first-person mode flag hiding rider head/neck/hose/chains during speeder & boarding 1P. */
   firstPerson?: boolean;
+  /** Optional first-person eye pitch (rad) forwarded to pilot3d.setLocomotionContext for chest recess. */
+  eyePitchRad?: number;
   /** Optional flag disabling transition camera smoothing (auto-enabled when transitioning with firstPerson=true). */
   instantFirstPersonCam?: boolean;
   /** Optional active vine pendulum state syncing the grabbed vineRopeMesh to physics theta. */
@@ -290,6 +292,7 @@ export function createSpeederScene(): SpeederScene {
   const boomAftWorld = new THREE.Vector3();
   const boomForePilot = new THREE.Vector3();
   const boomAftPilot = new THREE.Vector3();
+  const pilotLocCtxScratch = { eyePitchRad: 0 };
   const pilotPoseParams: Pilot3DPoseParams = {
     leanX: 0,
     leanZ: 0,
@@ -1429,6 +1432,8 @@ export function createSpeederScene(): SpeederScene {
     }
 
     if (currentPilotMount !== 'none') {
+      pilotLocCtxScratch.eyePitchRad = isFirstPerson ? finiteOr(params.eyePitchRad, 0) : 0;
+      pilot3d.setLocomotionContext(pilotLocCtxScratch);
       pilot3d.update(pilotPose, pilotPoseParams, pilotDt, safeTime);
     }
 

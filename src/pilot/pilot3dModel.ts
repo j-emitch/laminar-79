@@ -2251,6 +2251,10 @@ export function createPilot3DModel(
   let vineEyeBlend = 0;
   const prevPelvisYDefault = NOMINAL_PELVIS_Y;
   let prevPelvisY: number = prevPelvisYDefault;
+  let prevReachYOffset = 0;
+  let prevPelvisZOffset = 0;
+  let prevSlopePelvisPitch = 0;
+  let prevSlopePelvisRoll = 0;
   // Zero-GC swing-twist wrist & FK-preserving leg/ankle slew limiter state
   const MAX_WRIST_SLEW_RAD_S = 18.0;
   const MAX_LEG_SLEW_RAD_S = 22.25;
@@ -2426,7 +2430,7 @@ export function createPilot3DModel(
       sFootGroundL.z = zLocal;
       // Map cycleU across [0..dutyFactor] to normalized stance progress [0..1]
       const stanceU = clamp(foot.cycleU / Math.max(0.1, gaitParams.dutyFactor), 0, 1);
-      computeForefootToeRoll(toeRollOut, stanceU, sFootGroundL, heelStrikeDeg, 28, ANKLE_HEIGHT);
+      computeForefootToeRoll(toeRollOut, stanceU, sFootGroundL, heelStrikeDeg, 45, ANKLE_HEIGHT);
       const w = foot.stanceWeight;
       const toeRampT = clamp((w - 0.35) / 0.35, 0, 1);
       const heelEntryT = clamp(stanceU / 0.24, 0, 1);
@@ -3424,18 +3428,23 @@ export function createPilot3DModel(
       const toeActive = isLeft ? toeRollActiveL : toeRollActiveR;
       const toeW = isLeft ? toeRollWeightL : toeRollWeightR;
       const toeRoll = isLeft ? toeRollL : toeRollR;
+      const slopePitch = isLeft ? slopeAnkleLPitch : slopeAnkleRPitch;
       let targetPitch = 0;
       if (toeActive) {
         targetPitch = clamp(
           toeRoll.footPitchRad * toeW,
-          -ANATOMICAL_ROM_RAD.anklePlantarflexMax,
-          ANATOMICAL_ROM_RAD.ankleDorsiflexMax
+          -ANATOMICAL_ROM_RAD.anklePlantarflexMax - slopePitch,
+          ANATOMICAL_ROM_RAD.ankleDorsiflexMax - slopePitch
         );
       }
       const hasPrevPitch = isLeft ? prevAnkleValidL : prevAnkleValidR;
       const prevPitch = isLeft ? prevAnklePitchL : prevAnklePitchR;
+      if (hasPrevPitch && toeActive && prevPitch < 0 && targetPitch > prevPitch) {
+        // Keep planted forefoot monotonically rolling off through toe-off instead of snapping the heel back down
+        targetPitch = prevPitch;
+      }
       if (hasPrevPitch && dt > 0) {
-        const maxStep = 14.0 * dt;
+        const maxStep = 15.5 * dt;
         targetPitch = clamp(targetPitch, prevPitch - maxStep, prevPitch + maxStep);
       }
       dstFootRot.x = targetPitch;
@@ -3523,11 +3532,11 @@ export function createPilot3DModel(
           ? 1.0
           : footCycleU < 0.15
             ? 1.0
-            : smoothstep01((footCycleU - 0.65) / 0.15);
+            : smoothstep01((footCycleU - 0.55) / 0.20);
         const hasLastAnkle = isLeft ? lastPinnedAnkleValidL : lastPinnedAnkleValidR;
         const lastAnkle = isLeft ? lastPinnedAnkleL : lastPinnedAnkleR;
         if (allowSwingRelease) {
-          const touchW = hasContact && lockVal > 0.01 ? smoothstep01(lockVal / 0.5) * approachW : 0;
+          const touchW = hasContact && lockVal > 0.01 ? smoothstep01(lockVal / 0.22) * approachW : 0;
           const relRaw = pin.contactLock > 0.01 && hasLastAnkle ? smoothstep01(pin.contactLock) * (1 - approachW) : 0;
           let relW = 0;
           if (relRaw > 0.001) {
@@ -3573,6 +3582,8 @@ export function createPilot3DModel(
   }
 
   function applyContactPinningAndSlope(pose: Pilot3DPoseKind, dt: number): void {
+    const prevSlopeAnkleLPitch = slopeAnkleLPitch;
+    const prevSlopeAnkleRPitch = slopeAnkleRPitch;
     slopeHasDrop = false;
     slopePelvisY = NOMINAL_PELVIS_Y;
     slopePelvisPitch = 0;
@@ -3586,6 +3597,9 @@ export function createPilot3DModel(
     tmpGroupInvQuat.copy(group.quaternion).invert();
     tmpLocalFwd.set(0, 0, -1).applyQuaternion(group.quaternion);
     const bodyYaw = Math.atan2(-tmpLocalFwd.x, -tmpLocalFwd.z);
+    // Preserve previous frame's slope ankle pitch during stepSingleFootPin (refreshed below from current normals)
+    slopeAnkleLPitch = prevSlopeAnkleLPitch;
+    slopeAnkleRPitch = prevSlopeAnkleRPitch;
 
     const checkMidline =
       pose !== 'windsurf_stance' && pose !== 'hoverboard_stance' && pose !== 'sliding';
@@ -3670,6 +3684,9 @@ export function createPilot3DModel(
       slopeAnkleLRoll = slopeResult.ankleAnglesL.rollRad;
       slopeAnkleRPitch = slopeResult.ankleAnglesR.pitchRad;
       slopeAnkleRRoll = slopeResult.ankleAnglesR.rollRad;
+    } else {
+      slopeAnkleLPitch = 0;
+      slopeAnkleRPitch = 0;
     }
   }
 
@@ -4419,20 +4436,38 @@ export function createPilot3DModel(
       currentPose.pelvisRot.y
     );
 
+    const targetSlopePitch = slopeHasDrop ? slopePelvisPitch : 0;
+    const targetSlopeRoll = slopeHasDrop ? slopePelvisRoll : 0;
+    let effSlopePitch = targetSlopePitch;
+    let effSlopeRoll = targetSlopeRoll;
+    if (dt > 0) {
+      const maxSlopeTiltStep = 0.8 * dt;
+      effSlopePitch = clamp(
+        targetSlopePitch,
+        prevSlopePelvisPitch - maxSlopeTiltStep,
+        prevSlopePelvisPitch + maxSlopeTiltStep
+      );
+      effSlopeRoll = clamp(
+        targetSlopeRoll,
+        prevSlopePelvisRoll - maxSlopeTiltStep,
+        prevSlopePelvisRoll + maxSlopeTiltStep
+      );
+    }
+    prevSlopePelvisPitch = effSlopePitch;
+    prevSlopePelvisRoll = effSlopeRoll;
+
     pelvisPivot.rotation.order = 'YXZ';
     pelvisPivot.rotation.set(
-      currentPose.pelvisRot.x + slopePelvisPitch,
+      currentPose.pelvisRot.x + effSlopePitch,
       currentPose.pelvisRot.y,
-      currentPose.pelvisRot.z + slopePelvisRoll
+      currentPose.pelvisRot.z + effSlopeRoll
     );
     tmpEuler.set(pelvisPivot.rotation.x, pelvisPivot.rotation.y, pelvisPivot.rotation.z, 'YXZ');
     tmpQuatPelvis.setFromEuler(tmpEuler);
 
-    // Reach-triangle pelvis lowering so stance/pinned feet reach the floor cleanly without IK clamping
-    let solvedPelvisY = slopeHasDrop
-      ? Math.min(currentPose.pelvisPos.y, slopePelvisY)
-      : currentPose.pelvisPos.y;
-    let solvedPelvisZ = currentPose.pelvisPos.z;
+    // Reach-triangle pelvis lowering & downhill Z shift stored as post-blend offsets so cyclic-gait
+    // exits (e.g. -20°/0° sprint -> standing_idle/sliding/airborne_fall) never snap pelvis position.
+    const isCyclic = isCyclicGaitPose(pose);
     const applyReachLower =
       pose !== 'seated' &&
       pose !== 'windsurf_stance' &&
@@ -4443,48 +4478,88 @@ export function createPilot3DModel(
       pose !== 'sliding' &&
       pose !== 'skill_roll' &&
       pose !== 'vaulting';
-    if (applyReachLower) {
-      // Reserve soft flexion margin during cyclic gaits (~2% idle) to avoid straight-leg singularity
-      // while keeping stance feet planted and sprint shin angular velocity <= 22 rad/s.
-      const effReach = (THIGH_LEN + SHIN_LEN) * (pose === 'sprinting' && locState.slopeDeg <= 5 ? 0.942 : isCyclicGaitPose(pose) ? 0.955 : 0.982);
-      const effReachSq = effReach * effReach;
+    const basePelvisY = slopeHasDrop
+      ? Math.min(currentPose.pelvisPos.y, slopePelvisY)
+      : currentPose.pelvisPos.y;
+    const effReach = (THIGH_LEN + SHIN_LEN) * (pose === 'sprinting' && locState.slopeDeg <= 5 ? 0.942 : isCyclic ? 0.955 : 0.982);
+    const effReachSq = effReach * effReach;
+
+    let rawCyclicPelvisY = basePelvisY;
+    let targetPelvisZOffset = 0;
+    if (applyReachLower && isCyclic) {
       // Keep cyclic gait CoM smoothly seated inside the active stride reach envelope (no heel-strike drop snap or low-g straight-leg spike)
-      if (isCyclicGaitPose(pose)) {
-        const gScale = locState.surfaceGravity < 9.81 ? clamp(Math.sqrt(9.81 / Math.max(4, locState.surfaceGravity)), 1, 1.35) : 1;
-        const lowGFactor = locState.surfaceGravity < 8.5 ? clamp((8.5 - locState.surfaceGravity) / 2.9, 0, 1) : 0;
-        const sprintRamp = smoothstep01((locState.forwardSpeedMps - 5.6) / 1.6);
-        const lowGCrouch =
-          pose === 'sprinting'
-            ? lowGFactor * lerp(0.085, 0.148, sprintRamp)
-            : pose === 'jogging'
-              ? lowGFactor * 0.085
-              : 0;
-        const slopeSprintDrop =
-          pose === 'sprinting' && locState.slopeDeg > 5
-            ? clamp((locState.slopeDeg - 5) / 20, 0, 1) * 0.135 * sprintRamp
+      const gScale = locState.surfaceGravity < 9.81 ? clamp(Math.sqrt(9.81 / Math.max(4, locState.surfaceGravity)), 1, 1.35) : 1;
+      const lowGFactor = locState.surfaceGravity < 8.5 ? clamp((8.5 - locState.surfaceGravity) / 2.9, 0, 1) : 0;
+      const sprintRamp = smoothstep01((locState.forwardSpeedMps - 5.6) / 1.6);
+      const avgNz = 0.5 * (sLocalNormalL.z + sLocalNormalR.z);
+      const avgNy = Math.max(0.35, 0.5 * (sLocalNormalL.y + sLocalNormalR.y));
+      const downhillGrade =
+        locState.hasFootNormalL && locState.hasFootNormalR
+          ? clamp(-avgNz / avgNy, 0, 0.7)
+          : 0;
+      const uphillGrade =
+        locState.hasFootNormalL && locState.hasFootNormalR
+          ? clamp(avgNz / avgNy, 0, 0.7)
+          : 0;
+      const slopeNorm = clamp(
+        Math.max(Math.abs(locState.slopeDeg) / 20, Math.max(downhillGrade, uphillGrade) / 0.36397),
+        0,
+        1
+      );
+      const isDownhill = downhillGrade > 0.01;
+      // Couple low-g crouch with slope grade: on uphill preserve low-g reach margin, on downhill avoid double-stacking into squat whip (omega = v / r)
+      const slopeAtten = isDownhill ? 1 - slopeNorm * 0.85 : 1.0;
+      const lowGCrouch =
+        pose === 'sprinting'
+          ? lowGFactor * lerp(0.085, 0.148, sprintRamp) * slopeAtten
+          : pose === 'jogging'
+            ? lowGFactor * 0.085 * slopeAtten
             : 0;
-        const avgNz = 0.5 * (sLocalNormalL.z + sLocalNormalR.z);
-        const avgNy = Math.max(0.35, 0.5 * (sLocalNormalL.y + sLocalNormalR.y));
-        const downhillGrade =
-          locState.hasFootNormalL && locState.hasFootNormalR
-            ? clamp(-avgNz / avgNy, 0, 0.7)
-            : 0;
-        const leadReachSpan = clamp(0.36 * gScale, 0.34, 0.52);
-        const envHalfSpan = clamp(0.32 * gScale, 0.28, 0.5);
-        const envMaxY =
-          ANKLE_HEIGHT +
-          Math.sqrt(Math.max(0.04, effReachSq - envHalfSpan * envHalfSpan)) -
-          lowGCrouch -
-          slopeSprintDrop -
-          downhillGrade * leadReachSpan;
-        if (envMaxY < solvedPelvisY) solvedPelvisY = envMaxY;
-        if (downhillGrade > 0) {
-          // Shift pelvis forward over mid-stance along the downhill slope normal (prevents lagging behind planted foot)
-          const invNorm = 1 / Math.hypot(avgNy, avgNz);
-          const downhillSin = clamp(-avgNz * invNorm, 0, 0.55);
-          solvedPelvisZ -= downhillSin * Math.max(0, solvedPelvisY) * 1.12;
-        }
+      const slopeSprintDrop =
+        pose === 'sprinting' && locState.slopeDeg > 5
+          ? clamp((locState.slopeDeg - 5) / 20, 0, 1) * 0.135 * sprintRamp
+          : 0;
+      const slopeGScale = isDownhill ? gScale : lerp(gScale, Math.min(gScale, 1.0), slopeNorm);
+      const leadReachSpan = clamp(0.36 * slopeGScale, 0.34, 0.52);
+      const envHalfSpan = clamp(0.32 * slopeGScale, 0.28, 0.5);
+      const slopeDrop = slopeSprintDrop + downhillGrade * leadReachSpan;
+      const envMaxY =
+        ANKLE_HEIGHT +
+        Math.sqrt(Math.max(0.04, effReachSq - envHalfSpan * envHalfSpan)) -
+        Math.max(lowGCrouch, slopeDrop);
+      if (envMaxY < rawCyclicPelvisY) rawCyclicPelvisY = envMaxY;
+      if (downhillGrade > 0) {
+        // Shift pelvis forward over mid-stance along the downhill slope normal (balanced minimax between touchdown shin and toe-off knee/thigh)
+        const invNorm = 1 / Math.hypot(avgNy, avgNz);
+        const downhillSin = clamp(-avgNz * invNorm, 0, 0.55);
+        const lowGLeadGain = 1.12 + lowGFactor * sprintRamp * 0.39;
+        targetPelvisZOffset =
+          -downhillSin * Math.max(0, rawCyclicPelvisY) * lowGLeadGain -
+          currentPose.pelvisPos.z * lowGFactor * slopeNorm * sprintRamp;
+      } else if (uphillGrade > 0) {
+        // Shift pelvis subtly aft on uphill low-g gaits (incl. sprint ramp-up) so wide toe-off strides stay bent well clear of straight-leg knee whip
+        const invNorm = 1 / Math.hypot(avgNy, avgNz);
+        const uphillSin = clamp(avgNz * invNorm, 0, 0.55);
+        const uphillGain = (0.22 + lowGFactor * 0.40) * sprintRamp;
+        targetPelvisZOffset = uphillSin * Math.max(0, rawCyclicPelvisY) * uphillGain;
       }
+    }
+
+    let pelvisZOffset = targetPelvisZOffset;
+    if (dt > 0) {
+      const maxPelZStep = 1.8 * dt;
+      pelvisZOffset = clamp(
+        targetPelvisZOffset,
+        prevPelvisZOffset - maxPelZStep,
+        prevPelvisZOffset + maxPelZStep
+      );
+    }
+    let solvedPelvisZ = currentPose.pelvisPos.z + pelvisZOffset;
+
+    let minReachY = rawCyclicPelvisY;
+    let minFloorPelvisY = Math.min(currentPose.leftFootPos.y, currentPose.rightFootPos.y) + 0.255;
+    let targetReachYOffset = 0;
+    if (applyReachLower) {
       tmpHipOffL.set(-HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis);
       tmpHipOffR.set(HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis);
       const reachWL = locState.active
@@ -4493,7 +4568,7 @@ export function createPilot3DModel(
           : locState.hasFootContactL && locState.footLockL > 0.01
             ? smoothstep01((locState.footLockL - 0.01) / 0.44)
             : 0
-        : isCyclicGaitPose(pose) || pose === 'standing_idle'
+        : isCyclic || pose === 'standing_idle'
           ? 1
           : 0;
       const reachWR = locState.active
@@ -4502,10 +4577,10 @@ export function createPilot3DModel(
           : locState.hasFootContactR && locState.footLockR > 0.01
             ? smoothstep01((locState.footLockR - 0.01) / 0.44)
             : 0
-        : isCyclicGaitPose(pose) || pose === 'standing_idle'
+        : isCyclic || pose === 'standing_idle'
           ? 1
           : 0;
-      let minReachY = solvedPelvisY;
+      minReachY = rawCyclicPelvisY;
       if (reachWL > 0) {
         const dxL = currentPose.leftFootPos.x - (currentPose.pelvisPos.x + tmpHipOffL.x);
         const dzL = currentPose.leftFootPos.z - (solvedPelvisZ + tmpHipOffL.z);
@@ -4514,7 +4589,7 @@ export function createPilot3DModel(
           currentPose.leftFootPos.y -
           tmpHipOffL.y +
           (hSqL < effReachSq ? Math.sqrt(effReachSq - hSqL) : 0);
-        const effMaxYL = reachWL >= 1 ? maxYL : lerp(solvedPelvisY, maxYL, reachWL);
+        const effMaxYL = reachWL >= 1 ? maxYL : lerp(rawCyclicPelvisY, maxYL, reachWL);
         if (effMaxYL < minReachY) minReachY = effMaxYL;
       }
       if (reachWR > 0) {
@@ -4525,22 +4600,96 @@ export function createPilot3DModel(
           currentPose.rightFootPos.y -
           tmpHipOffR.y +
           (hSqR < effReachSq ? Math.sqrt(effReachSq - hSqR) : 0);
-        const effMaxYR = reachWR >= 1 ? maxYR : lerp(solvedPelvisY, maxYR, reachWR);
+        const effMaxYR = reachWR >= 1 ? maxYR : lerp(rawCyclicPelvisY, maxYR, reachWR);
         if (effMaxYR < minReachY) minReachY = effMaxYR;
       }
-      solvedPelvisY = minReachY;
+      let rawPelvisY = minReachY;
       // Smooth pelvis vertical ascent/descent during cyclic gaits (incl. slopes) while strictly respecting max reach
-      if (isCyclicGaitPose(pose) && dt > 0) {
+      if (isCyclic && dt > 0) {
         const maxPelStep = 0.65 * dt;
-        const blendedY = clamp(solvedPelvisY, prevPelvisY - maxPelStep, prevPelvisY + maxPelStep);
+        const blendedY = clamp(rawPelvisY, prevPelvisY - maxPelStep, prevPelvisY + maxPelStep);
         // Never rise above strict physical leg reach (prevents floating stance feet)
-        solvedPelvisY = Math.min(blendedY, minReachY);
+        rawPelvisY = Math.min(blendedY, minReachY);
       }
       // Keep pelvis strictly above minimum 145-deg flexed leg length (~0.247 m) so stance boots never sink
-      const minFloorPelvisY = Math.min(currentPose.leftFootPos.y, currentPose.rightFootPos.y) + 0.255;
+      if (rawPelvisY < minFloorPelvisY) rawPelvisY = minFloorPelvisY;
+      targetReachYOffset = rawPelvisY - currentPose.pelvisPos.y;
+    }
+
+    let reachYOffset = targetReachYOffset;
+    if (dt > 0) {
+      const maxReachYStep = (isCyclic ? 0.65 : 1.8) * dt;
+      reachYOffset = clamp(
+        targetReachYOffset,
+        prevReachYOffset - maxReachYStep,
+        prevReachYOffset + maxReachYStep
+      );
+      const max2DStep = 2.0 * dt;
+      const dY = reachYOffset - prevReachYOffset;
+      const dZ = pelvisZOffset - prevPelvisZOffset;
+      const stepNorm = Math.hypot(dY, dZ);
+      if (stepNorm > max2DStep && stepNorm > 1e-8) {
+        const scale = max2DStep / stepNorm;
+        reachYOffset = prevReachYOffset + dY * scale;
+        pelvisZOffset = prevPelvisZOffset + dZ * scale;
+      }
+    }
+    solvedPelvisZ = currentPose.pelvisPos.z + pelvisZOffset;
+    let solvedPelvisY = currentPose.pelvisPos.y + reachYOffset;
+    if (applyReachLower) {
+      // Re-verify reach against final (possibly 2D-clamped) solvedPelvisZ so stance boots never float or sink
+      const reachWL = locState.active
+        ? pinFootL.isPinned
+          ? 1
+          : locState.hasFootContactL && locState.footLockL > 0.01
+            ? smoothstep01((locState.footLockL - 0.01) / 0.44)
+            : 0
+        : isCyclic || pose === 'standing_idle'
+          ? 1
+          : 0;
+      const reachWR = locState.active
+        ? pinFootR.isPinned
+          ? 1
+          : locState.hasFootContactR && locState.footLockR > 0.01
+            ? smoothstep01((locState.footLockR - 0.01) / 0.44)
+            : 0
+        : isCyclic || pose === 'standing_idle'
+          ? 1
+          : 0;
+      let finalMinReachY = rawCyclicPelvisY;
+      if (reachWL > 0) {
+        const dxL = currentPose.leftFootPos.x - (currentPose.pelvisPos.x + tmpHipOffL.x);
+        const dzL = currentPose.leftFootPos.z - (solvedPelvisZ + tmpHipOffL.z);
+        const hSqL = dxL * dxL + dzL * dzL;
+        const maxYL =
+          currentPose.leftFootPos.y -
+          tmpHipOffL.y +
+          (hSqL < effReachSq ? Math.sqrt(effReachSq - hSqL) : 0);
+        const effMaxYL = reachWL >= 1 ? maxYL : lerp(rawCyclicPelvisY, maxYL, reachWL);
+        if (effMaxYL < finalMinReachY) finalMinReachY = effMaxYL;
+      }
+      if (reachWR > 0) {
+        const dxR = currentPose.rightFootPos.x - (currentPose.pelvisPos.x + tmpHipOffR.x);
+        const dzR = currentPose.rightFootPos.z - (solvedPelvisZ + tmpHipOffR.z);
+        const hSqR = dxR * dxR + dzR * dzR;
+        const maxYR =
+          currentPose.rightFootPos.y -
+          tmpHipOffR.y +
+          (hSqR < effReachSq ? Math.sqrt(effReachSq - hSqR) : 0);
+        const effMaxYR = reachWR >= 1 ? maxYR : lerp(rawCyclicPelvisY, maxYR, reachWR);
+        if (effMaxYR < finalMinReachY) finalMinReachY = effMaxYR;
+      }
+      if (solvedPelvisY > finalMinReachY) solvedPelvisY = finalMinReachY;
       if (solvedPelvisY < minFloorPelvisY) solvedPelvisY = minFloorPelvisY;
+      reachYOffset = solvedPelvisY - currentPose.pelvisPos.y;
+    } else if ((pose === 'sliding' || pose === 'skill_roll') && solvedPelvisY < 0.22) {
+      // Keep lingering negative reachYOffset from pushing sliding/rolling pelvis below deck surface
+      solvedPelvisY = 0.22;
+      reachYOffset = solvedPelvisY - currentPose.pelvisPos.y;
     }
     prevPelvisY = solvedPelvisY;
+    prevReachYOffset = reachYOffset;
+    prevPelvisZOffset = pelvisZOffset;
 
     pelvisPivot.position.set(
       currentPose.pelvisPos.x,
@@ -4620,8 +4769,8 @@ export function createPilot3DModel(
     // Project unpinned swing feet onto local slope plane using C1 touchdown ramp so ramp height is never double-added onto contactWorld or lastPinnedAnkle
     if (isGroundGait && locState.active && !pinFootL.isPinned && locState.hasFootNormalL && sLocalNormalL.y > 0.35) {
       const approachL =
-        gaitFrame.leftFoot.cycleU < 0.15 ? 1.0 : smoothstep01((gaitFrame.leftFoot.cycleU - 0.65) / 0.15);
-      const touchWL = locState.footLockL > 0.01 ? approachL * smoothstep01(locState.footLockL / 0.5) : 0;
+        gaitFrame.leftFoot.cycleU < 0.15 ? 1.0 : smoothstep01((gaitFrame.leftFoot.cycleU - 0.55) / 0.20);
+      const touchWL = locState.footLockL > 0.01 ? approachL * smoothstep01(locState.footLockL / 0.22) : 0;
       const slopeW = (1 - touchWL) * (1 - relWeightL);
       const slopeDyL = -(sLocalNormalL.x * tmpVecA.x + sLocalNormalL.z * tmpVecA.z) / sLocalNormalL.y;
       tmpVecA.y += clamp(slopeDyL * slopeW, -0.2, 0.2);
@@ -4640,8 +4789,8 @@ export function createPilot3DModel(
     }
     if (isGroundGait && locState.active && !pinFootR.isPinned && locState.hasFootNormalR && sLocalNormalR.y > 0.35) {
       const approachR =
-        gaitFrame.rightFoot.cycleU < 0.15 ? 1.0 : smoothstep01((gaitFrame.rightFoot.cycleU - 0.65) / 0.15);
-      const touchWR = locState.footLockR > 0.01 ? approachR * smoothstep01(locState.footLockR / 0.5) : 0;
+        gaitFrame.rightFoot.cycleU < 0.15 ? 1.0 : smoothstep01((gaitFrame.rightFoot.cycleU - 0.55) / 0.20);
+      const touchWR = locState.footLockR > 0.01 ? approachR * smoothstep01(locState.footLockR / 0.22) : 0;
       const slopeW = (1 - touchWR) * (1 - relWeightR);
       const slopeDyR = -(sLocalNormalR.x * tmpVecB.x + sLocalNormalR.z * tmpVecB.z) / sLocalNormalR.y;
       tmpVecB.y += clamp(slopeDyR * slopeW, -0.2, 0.2);
@@ -5629,6 +5778,10 @@ export function createPilot3DModel(
     prevToeExtValidL = false;
     prevToeExtValidR = false;
     prevPelvisY = NOMINAL_PELVIS_Y;
+    prevReachYOffset = 0;
+    prevPelvisZOffset = 0;
+    prevSlopePelvisPitch = 0;
+    prevSlopePelvisRoll = 0;
     prevHandValidL = false;
     prevHandValidR = false;
     prevLegSlewValidL = false;
@@ -5806,13 +5959,24 @@ export function createPilot3DModel(
       headPivot.getWorldQuaternion(tmpEyeSpineQuat);
     }
     const slideExtraFwd = prevPoseKind === 'sliding' ? FP_EYE_SLIDE_EXTRA_FWD_M : 0;
+    const isWindsurfPose = prevPoseKind === 'windsurf_stance';
+    const speederStartRad = isWindsurfPose ? 0.0 : 0.08;
+    const speederEndRad = 0.244;
     const speederDownT =
-      isSpeederPose && safePitch < -FP_CHEST_RECESS_START_RAD
-        ? clamp((-safePitch - FP_CHEST_RECESS_START_RAD) / 0.06, 0, 1)
+      isSpeederPose && safePitch < speederStartRad
+        ? clamp((speederStartRad - safePitch) / (speederEndRad + speederStartRad), 0, 1)
         : 0;
     const speederDownSmooth = speederDownT * speederDownT * (3 - 2 * speederDownT);
-    const speederEyeLift = isSpeederPose ? 0.032 + speederDownSmooth * 0.064 : 0;
-    const speederEyeAft = isSpeederPose ? speederDownSmooth * 0.032 : 0;
+    const speederEyeLift = isWindsurfPose
+      ? 0.104 + speederDownSmooth * 0.056
+      : isSpeederPose
+        ? 0.044 + speederDownSmooth * 0.072
+        : 0;
+    const speederEyeAft = isWindsurfPose
+      ? 0.096 + speederDownSmooth * 0.032
+      : isSpeederPose
+        ? 0.024 + speederDownSmooth * 0.044
+        : 0;
     const baseEyeY = FP_EYE_OFFSET_Y + speederEyeLift - down * FP_EYE_DOWN_DROP_M;
     const baseEyeZ =
       FP_EYE_OFFSET_Z +
@@ -5958,6 +6122,10 @@ export function createPilot3DModel(
         );
         recess = rT * rT * (3 - 2 * rT);
       }
+      const hbLookdownRecess =
+        pose === 'hoverboard_stance' && locState.eyePitchRad < 0
+          ? smoothstep01(-locState.eyePitchRad / 0.244) * 0.38
+          : 0;
       const poseRecessFloor =
         pose === 'sliding' || pose === 'skill_roll'
           ? 0.65
@@ -5965,7 +6133,7 @@ export function createPilot3DModel(
             ? 0.35
             : pose === 'vine_swing'
               ? 0.35
-              : 0;
+              : hbLookdownRecess;
       if (poseRecessFloor > recess) recess = poseRecessFloor;
     }
     current1PRecess = recess;

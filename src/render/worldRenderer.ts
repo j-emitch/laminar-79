@@ -2062,7 +2062,11 @@ export class WorldRenderer {
     this.sunDir.normalize();
     this.skyDome.applyClimate(climate);
     this.worldInteractionsVisual?.setSunDir?.(this.sunDir);
-    this.secretSitesVisual?.setSunDir?.(this.sunDir);
+    if (this.secretSitesVisual?.applyClimate) {
+      this.secretSitesVisual.applyClimate(climate);
+    } else {
+      this.secretSitesVisual?.setSunDir?.(this.sunDir);
+    }
     this.livingEcosystems?.applyClimate?.(climate);
     this.speederScene?.applyClimate?.(climate);
 

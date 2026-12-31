@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import { createChronosExterior } from '../render/crafts/chronosExterior';
-import { createCraftWeatheringUniforms } from '../render/crafts/craftWeathering';
+import {
+  applyCraftWeathering,
+  createCraftWeatheringUniforms,
+} from '../render/crafts/craftWeathering';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
 
@@ -435,6 +438,7 @@ export function createChronosDartMount(): ChronosDartMountHandle {
       envMapIntensity: 0.56,
     })
   );
+  applyCraftWeathering(hullMidMat, weatheringUniforms);
   const titaniumMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x5c706b,
@@ -443,6 +447,7 @@ export function createChronosDartMount(): ChronosDartMountHandle {
       envMapIntensity: 0.58,
     })
   );
+  applyCraftWeathering(titaniumMat, weatheringUniforms);
   const emeraldMetalMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x26b482,
@@ -451,6 +456,7 @@ export function createChronosDartMount(): ChronosDartMountHandle {
       envMapIntensity: 0.54,
     })
   );
+  applyCraftWeathering(emeraldMetalMat, weatheringUniforms);
   const skidPadMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x141b19,
@@ -458,6 +464,7 @@ export function createChronosDartMount(): ChronosDartMountHandle {
       roughness: 0.78,
     })
   );
+  applyCraftWeathering(skidPadMat, weatheringUniforms);
   const emeraldStripMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x2de09f,

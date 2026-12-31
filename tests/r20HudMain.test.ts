@@ -570,11 +570,11 @@ describe('Round 20 HUD & Main D9/D3 fixes', () => {
     expect(barkSpy).toHaveBeenCalledTimes(2);
     expect(foleySpy).toHaveBeenCalledTimes(2);
 
-    // Surfacing (depth <= 1.5m) resets breath hold and warning cooldown
+    // Surfacing (pilot head depth <= 1.5m) resets breath hold and warning cooldown
     runMainTail(runTail, state, {
       nearest: noInteract,
-      ofs,
-      camY: 8.6, // depth = 1.4m <= 1.5m
+      ofs: { ...ofs, pos: { ...ofs.pos, y: 7.05 } }, // pilotHeadY = 8.6, depth = 1.4m <= 1.5m
+      camY: 8.6,
       dt: 0.1,
       simTime: 14.0,
       paused: false,

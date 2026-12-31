@@ -200,6 +200,7 @@ import { hullSupport } from './hullSupport';
 import {
   bodyAxes,
   clamp,
+  lerp,
   qClone,
   qFromAxisAngle,
   qIntegrateBodyOmega,
@@ -654,6 +655,7 @@ export class FluidSimEngine {
   private readonly _eyePosScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _aimDirScratch: Vec3 = { x: 0, y: 0, z: -1 };
   private readonly _highAltMachOut: HighAltMachAssistResult = createHighAltMachAssistResult();
+  private _activeWaveDragScale = 1.0;
   private readonly _maxQEnvOut: MaxQEnvelopeResult = createMaxQEnvelopeResult();
   private readonly _reentryForcesOut: ReentryForcesResult = createReentryForcesResult();
   private readonly _spaceTelemetry: SpaceDynamicsTelemetry = {
@@ -1063,6 +1065,7 @@ export class FluidSimEngine {
     this._highAltMachOut.targetSpeedMs = 0;
     this._highAltMachOut.active = false;
     this._highAltMachOut.regime = 'NONE';
+    this._activeWaveDragScale = 1.0;
     this._maxQEnvOut.normalizedLoad = 0;
     this._maxQEnvOut.structuralRumble = 0;
     this._maxQEnvOut.condensationCollar = 0;
@@ -3983,8 +3986,22 @@ export class FluidSimEngine {
       ofs.wallRunSide = 0;
       ofs.ledgeGrabActive = false;
       ofs.vineAnchorId = '';
-      ofs.contactLockL = 0;
-      ofs.contactLockR = 0;
+      if (!inWater && po.contactLockL > 0) {
+        ofs.handTargetL.x = po.handTargetLX;
+        ofs.handTargetL.y = po.handTargetLY;
+        ofs.handTargetL.z = po.handTargetLZ;
+        ofs.contactLockL = po.contactLockL;
+      } else {
+        ofs.contactLockL = 0;
+      }
+      if (!inWater && po.contactLockR > 0) {
+        ofs.handTargetR.x = po.handTargetRX;
+        ofs.handTargetR.y = po.handTargetRY;
+        ofs.handTargetR.z = po.handTargetRZ;
+        ofs.contactLockR = po.contactLockR;
+      } else {
+        ofs.contactLockR = 0;
+      }
       ps.x = ofs.pos.x;
       ps.y = ofs.pos.y;
       ps.z = ofs.pos.z;
@@ -5037,7 +5054,7 @@ export class FluidSimEngine {
       if (craft.isPlayer && this.vehicleMode === 'aircraft' && expedition && !flight.chorus) {
         const preSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
         const prevHeat = flight.reentryHeat ?? 0;
-        let isActiveChronosDive = false;
+        let chronosDiveBlend = 0;
         if (craft.pos.y > 0.38 * atmoProfile.karmanAltitudeM) {
           computeHighAltMachAssist(
             craft.pos.y,
@@ -5049,36 +5066,44 @@ export class FluidSimEngine {
             preSpeed,
             wrench.speedOfSound
           );
-          const isHotSteepReentry =
-            (this._highAltMachOut.regime === 'STEEP_REENTRY' ||
-              (this._highAltMachOut.regime === 'CHRONOS_DIVE' &&
-                evaluateEntryCorridor(craft.vel.y, preSpeed, prevHeat) === 'STEEP')) &&
-            prevHeat >= 0.42 &&
-            !prop.boostActive;
-          isActiveChronosDive =
-            !playerBlackedOut &&
-            !isHotSteepReentry &&
+          const powerFactor = prop.boostActive
+            ? 1
+            : smoothstep(0.05, 0.55, craft.controls.throttle);
+          const isSteepCorridor =
+            this._highAltMachOut.regime === 'STEEP_REENTRY' ||
+            (this._highAltMachOut.regime === 'CHRONOS_DIVE' &&
+              evaluateEntryCorridor(craft.vel.y, preSpeed, prevHeat) === 'STEEP');
+          const reentryHeatTaper = prop.boostActive
+            ? 1
+            : isSteepCorridor
+              ? 1 - smoothstep(0.15, 0.35, prevHeat)
+              : 1;
+          const assistGate = powerFactor * reentryHeatTaper;
+          const coolDiveBlend =
+            smoothstep(0.55, 0.75, craft.controls.throttle) *
+            (1 - smoothstep(0.15, 0.35, prevHeat));
+          const pitchDiveActive =
+            craft.controls.pitch < -0.25 || (craft.controls.pitchCommand ?? 0) < -0.25 ? 1 : 0;
+          const diveIntent = prop.boostActive ? 1 : Math.max(pitchDiveActive, coolDiveBlend);
+          const isChronosDiveRegime =
             craft.tier === 'chronos_dart' &&
             (this._highAltMachOut.regime === 'CHRONOS_DIVE' ||
-              this._highAltMachOut.regime === 'STEEP_REENTRY') &&
-            (prop.boostActive || craft.controls.throttle >= 0.55) &&
-            (prop.boostActive ||
-              craft.controls.pitch < -0.25 ||
-              (craft.controls.pitchCommand ?? 0) < -0.25 ||
-              (prevHeat < 0.35 && craft.controls.throttle >= 0.75));
+              this._highAltMachOut.regime === 'STEEP_REENTRY');
+          chronosDiveBlend =
+            !playerBlackedOut && isChronosDiveRegime ? assistGate * diveIntent : 0;
           if (
             !playerBlackedOut &&
             this._highAltMachOut.active &&
             this._highAltMachOut.extraAccelMs2 > 0 &&
             preSpeed < this._highAltMachOut.targetSpeedMs
           ) {
-            const effectiveExtraAccel = isHotSteepReentry
-              ? 0
-              : isActiveChronosDive
-                ? 98 * this._highAltMachOut.assistFactor
-                : this._highAltMachOut.regime === 'CHRONOS_DIVE'
-                  ? 46 * this._highAltMachOut.assistFactor
-                  : this._highAltMachOut.extraAccelMs2;
+            const rawExtraAccel =
+              this._highAltMachOut.regime === 'CHRONOS_DIVE' ||
+              this._highAltMachOut.regime === 'STEEP_REENTRY'
+                ? (46 + 52 * (isChronosDiveRegime ? diveIntent : 0)) *
+                  this._highAltMachOut.assistFactor
+                : this._highAltMachOut.extraAccelMs2;
+            const effectiveExtraAccel = rawExtraAccel * assistGate;
             if (effectiveExtraAccel > 0) {
               const qx = craft.quat.x;
               const qy = craft.quat.y;
@@ -5096,14 +5121,18 @@ export class FluidSimEngine {
               energyBudget.thrust += kinetic(craft.vel) - beforeMach;
             }
           }
-          const waveDragScale = clamp(this._highAltMachOut.waveDragScale, 0.25, 1.0);
-          if (waveDragScale < 0.999 && wrench.dragTotal > 0 && preSpeed > 2) {
+          const rawWaveDragScale = clamp(this._highAltMachOut.waveDragScale, 0.25, 1.0);
+          const effWaveDragScale = playerBlackedOut
+            ? 1.0
+            : lerp(1.0, rawWaveDragScale, assistGate);
+          this._activeWaveDragScale = effWaveDragScale;
+          if (effWaveDragScale < 0.999 && wrench.dragTotal > 0 && preSpeed > 2) {
             const relVx = craft.vel.x - centerFlow.velocity.x;
             const relVy = craft.vel.y - centerFlow.velocity.y;
             const relVz = craft.vel.z - centerFlow.velocity.z;
             const relSpeed = Math.hypot(relVx, relVy, relVz);
             if (relSpeed > 2) {
-              const reliefMag = wrench.dragTotal * (1 - waveDragScale);
+              const reliefMag = wrench.dragTotal * (1 - effWaveDragScale);
               const reliefDv = Math.min((reliefMag / craft.mass) * dt, relSpeed * 0.25);
               const invRel = 1 / relSpeed;
               const beforeWave = kinetic(craft.vel);
@@ -5120,6 +5149,7 @@ export class FluidSimEngine {
           this._highAltMachOut.targetSpeedMs = 0;
           this._highAltMachOut.active = false;
           this._highAltMachOut.regime = 'NONE';
+          this._activeWaveDragScale = 1.0;
         }
 
         const curSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
@@ -5157,8 +5187,8 @@ export class FluidSimEngine {
             estAeroNormalG
           );
           const dragSurgeAccel =
-            isActiveChronosDive && craft.pos.y < 0.90 * atmoProfile.karmanAltitudeM
-              ? this._reentryForcesOut.dragSurgeAccel * 0.22
+            chronosDiveBlend > 0 && craft.pos.y < 0.90 * atmoProfile.karmanAltitudeM
+              ? this._reentryForcesOut.dragSurgeAccel * (1 - 0.78 * chronosDiveBlend)
               : this._reentryForcesOut.dragSurgeAccel;
           const dragDv =
             dragSurgeAccel > 0 && curSpeed > 1
@@ -5197,6 +5227,7 @@ export class FluidSimEngine {
         this._highAltMachOut.targetSpeedMs = 0;
         this._highAltMachOut.active = false;
         this._highAltMachOut.regime = 'NONE';
+        this._activeWaveDragScale = 1.0;
         this._reentryForcesOut.dragSurgeAccel = 0;
         this._reentryForcesOut.skipLiftAccel = 0;
         this._reentryForcesOut.heatDelta = 0;
@@ -5627,7 +5658,7 @@ export class FluidSimEngine {
 
       const activeWaveDragScale =
         craft.isPlayer && this.vehicleMode === 'aircraft' && expedition && !flight.chorus
-          ? clamp(this._highAltMachOut.waveDragScale, 0.25, 1.0)
+          ? this._activeWaveDragScale
           : 1.0;
       const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor) * activeWaveDragScale;
       const icedStallMargin = clamp(wrench.stallMargin, 0, 1);

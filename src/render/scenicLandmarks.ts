@@ -8009,6 +8009,23 @@ export function* buildScenicLandmarksSteps(
     preserveVertexColors: true,
     disposableGeometries: disposables,
   });
+  const liveAfterStaticBatch = new Set<THREE.BufferGeometry>();
+  group.traverse((obj) => {
+    const geo = (obj as { geometry?: THREE.BufferGeometry }).geometry;
+    if (geo) liveAfterStaticBatch.add(geo);
+  });
+  let staticPruneWrite = 0;
+  for (let i = 0; i < disposables.length; i++) {
+    const item = disposables[i];
+    const isReplacedPreBatchGeo =
+      item instanceof THREE.BufferGeometry &&
+      preBatchGeos.has(item) &&
+      !liveAfterStaticBatch.has(item);
+    if (!isReplacedPreBatchGeo) {
+      disposables[staticPruneWrite++] = item;
+    }
+  }
+  disposables.length = staticPruneWrite;
   yield 'merge:static_subtree';
 
   // 3B. Collapse static FrontSide architectural PBR meshes across materials into <= 3 attribute-packed draw calls

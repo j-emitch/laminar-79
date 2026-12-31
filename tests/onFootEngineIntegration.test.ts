@@ -2218,4 +2218,142 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     }
     expect(sawLanding).toBe(true);
   });
+
+  it('propagates pre-reach contactLockL/R and handTargetL/R before verb latch when !inWater and zeroes them in water or when absent', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', false);
+    const internal = sim as unknown as {
+      _parkourOut: {
+        activePieceId: string;
+        contactLockL: number;
+        contactLockR: number;
+        handTargetLX: number;
+        handTargetLY: number;
+        handTargetLZ: number;
+        handTargetRX: number;
+        handTargetRY: number;
+        handTargetRZ: number;
+      };
+      parkourState: { mode: string };
+    };
+
+    // 1. Dry terrain approach to a vault_rail before verb latch (activePieceId === '', mode === 'ground')
+    let rail: ReturnType<typeof sim.getSecretApproachPieces>[number] | undefined;
+    let railSim = sim;
+    let startX = 0;
+    let startY = 0;
+    let startZ = 0;
+    for (const w of FLIGHT_WORLDS) {
+      const wSim = createSimForWorld(w, false);
+      const wInt = wSim as unknown as typeof internal;
+      const candidates = [
+        ...wSim.getSecretApproachPieces(),
+        ...(wSim.getParkourCourse()?.pieces ?? []),
+      ].filter((p) => p.kind === 'vault_rail');
+      for (const cand of candidates) {
+        const cx = cand.x + Math.sin(cand.yaw) * 1.45;
+        const cz = cand.z + Math.cos(cand.yaw) * 1.45;
+        const cy = wSim.terrain.heightAt(cx, cz);
+        wSim.deployOnFoot({
+          pos: { x: cx, y: cy, z: cz },
+          yaw: cand.yaw,
+          vel: { x: -Math.sin(cand.yaw) * 6.0, y: 0, z: -Math.cos(cand.yaw) * 6.0 },
+          preserveParkedCraftPos: true,
+          initialInput: { forward: true, sprint: true, jump: false },
+        });
+        wSim.step({ player: rawKeys }, FIXED_DT);
+        const wPo = wInt._parkourOut;
+        if (wPo.activePieceId === '' && wInt.parkourState.mode === 'ground' && wPo.contactLockL > 0) {
+          rail = cand;
+          railSim = wSim;
+          startX = cx;
+          startY = cy;
+          startZ = cz;
+          const ofsPre = wSim.getOnFootState();
+          expect(wPo.contactLockR).toBe(0);
+          expect(ofsPre.contactLockL).toBeCloseTo(wPo.contactLockL, 6);
+          expect(ofsPre.contactLockR).toBe(0);
+          expect(ofsPre.handTargetL.x).toBeCloseTo(wPo.handTargetLX, 6);
+          expect(ofsPre.handTargetL.y).toBeCloseTo(wPo.handTargetLY, 6);
+          expect(ofsPre.handTargetL.z).toBeCloseTo(wPo.handTargetLZ, 6);
+          break;
+        }
+      }
+      if (rail) break;
+    }
+    expect(rail).toBeDefined();
+
+    // 2. Airborne vine pre-reach propagates both L and R targets/locks before latch
+    let sawVinePreReach = false;
+    for (const w of FLIGHT_WORLDS) {
+      const wSim = createSimForWorld(w, false);
+      const vine = wSim.getParkourCourse()?.pieces.find((p) => p.kind === 'vine_anchor');
+      if (!vine) continue;
+      const wInt = wSim as unknown as typeof internal;
+      const ay = vine.obb.cy - vine.obb.hy + 0.04;
+      const L = Math.max(2.0, vine.ropeLength);
+      const probeY = ay - 2.4;
+      for (const zOff of [L + 2.2, L + 1.8, L + 2.6]) {
+        wSim.deployOnFoot({
+          pos: { x: vine.x, y: probeY, z: vine.z + zOff },
+          yaw: 0,
+          vel: { x: 0, y: 2.0, z: -2.0 },
+          preserveParkedCraftPos: true,
+          initialInput: { forward: true, jump: true },
+        });
+        wSim.step({ player: rawKeys }, FIXED_DT);
+        const wPo = wInt._parkourOut;
+        const wOfs = wSim.getOnFootState();
+        if (wPo.activePieceId === '' && wPo.contactLockL > 0 && wPo.contactLockR > 0) {
+          expect(wOfs.contactLockL).toBeCloseTo(wPo.contactLockL, 6);
+          expect(wOfs.contactLockR).toBeCloseTo(wPo.contactLockR, 6);
+          expect(wOfs.handTargetL.x).toBeCloseTo(wPo.handTargetLX, 6);
+          expect(wOfs.handTargetL.y).toBeCloseTo(wPo.handTargetLY, 6);
+          expect(wOfs.handTargetL.z).toBeCloseTo(wPo.handTargetLZ, 6);
+          expect(wOfs.handTargetR.x).toBeCloseTo(wPo.handTargetRX, 6);
+          expect(wOfs.handTargetR.y).toBeCloseTo(wPo.handTargetRY, 6);
+          expect(wOfs.handTargetR.z).toBeCloseTo(wPo.handTargetRZ, 6);
+          sawVinePreReach = true;
+          break;
+        }
+      }
+      if (sawVinePreReach) break;
+    }
+    expect(sawVinePreReach).toBe(true);
+
+    // 3. In water (wading/swimming) zeroes contactLockL/R even near a parkour rail
+    const waterInt = railSim as unknown as typeof internal;
+    const ofsWater = railSim.getOnFootState() as { wading: boolean; swimming: boolean; pos: { x: number; y: number; z: number } };
+    railSim.deployOnFoot({
+      pos: { x: startX, y: startY, z: startZ },
+      yaw: rail!.yaw,
+      vel: { x: -Math.sin(rail!.yaw) * 6.0, y: 0, z: -Math.cos(rail!.yaw) * 6.0 },
+      preserveParkedCraftPos: true,
+      initialInput: { forward: true, sprint: true, jump: false },
+    });
+    const origWaterHeightAt = railSim.terrain.waterHeightAt.bind(railSim.terrain);
+    railSim.terrain.waterHeightAt = () => startY + 0.5;
+    try {
+      railSim.step({ player: rawKeys }, FIXED_DT);
+      expect(ofsWater.wading || ofsWater.swimming).toBe(true);
+      expect(railSim.getOnFootState().contactLockL).toBe(0);
+      expect(railSim.getOnFootState().contactLockR).toBe(0);
+    } finally {
+      railSim.terrain.waterHeightAt = origWaterHeightAt;
+    }
+
+    // 4. Open ground with po.contactLockL/R === 0 zeroes ofs.contactLockL/R
+    railSim.deployOnFoot({
+      pos: { x: 500, y: railSim.terrain.heightAt(500, 500), z: 500 },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+      preserveParkedCraftPos: true,
+      initialInput: { forward: false, sprint: false, jump: false },
+    });
+    railSim.step({ player: rawKeys }, FIXED_DT);
+    expect(waterInt._parkourOut.contactLockL).toBe(0);
+    expect(waterInt._parkourOut.contactLockR).toBe(0);
+    expect(railSim.getOnFootState().contactLockL).toBe(0);
+    expect(railSim.getOnFootState().contactLockR).toBe(0);
+  });
 });

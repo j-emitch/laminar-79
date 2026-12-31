@@ -368,4 +368,144 @@ describe('r20SpaceReentryGloc', () => {
     expect(hbSwap.prevPos).toEqual(hbSwap.pos);
     expect(hbSwap.prevYaw).toBe(hbSwap.yaw);
   });
+
+  it('eliminates idle-throttle phantom forward thrust, tapers prevHeat smoothly across 0.10..0.50 without cliff, and keeps waveDragScale === 1.0 during G-LOC, idle flight, and hot steep reentry', () => {
+    // 1. Idle throttle (thr=0, !boostActive) in cool dive & reentry -> zero phantom forward thrust, d|v|/dt < 0, waveDragScale === 1.0
+    const idleCases = [
+      { label: 'cool_chronos_dive', altFrac: 0.72, vz: -190, vy: -35, heat: 0.05 },
+      { label: 'cool_steep_reentry', altFrac: 0.75, vz: -151, vy: -58, heat: 0.10 },
+      { label: 'mid_steep_reentry', altFrac: 0.75, vz: -151, vy: -58, heat: 0.25 },
+      { label: 'hot_steep_reentry', altFrac: 0.75, vz: -151, vy: -58, heat: 0.45 },
+    ];
+    for (const c of idleCases) {
+      const sim = createExpeditionSim('calibration', 'chronos_dart', c.altFrac, c.vz, c.vy);
+      const p = sim.getPlayer()!;
+      const halfPitch = Math.atan2(c.vy, Math.abs(c.vz)) * 0.5;
+      p.quat = { x: Math.sin(halfPitch), y: 0, z: 0, w: Math.cos(halfPitch) };
+      p.prevQuat = { ...p.quat };
+      p.controls.throttle = 0;
+      p.controls.throttleLever = 0;
+      flightOf(p).reentryHeat = c.heat;
+      p.aero.reentryHeatFactor = c.heat;
+      const internal = sim as unknown as {
+        _activeWaveDragScale: number;
+        _highAltMachOut: { regime: string; extraAccelMs2: number };
+      };
+      const v0 = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+      const idleKeys: RawKeyState = {
+        ...createEmptyRawKeys(),
+        throttleMode: 'persistent',
+      };
+      sim.step({ player: idleKeys }, FIXED_DT);
+      const v1 = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+      const dvDt = (v1 - v0) / FIXED_DT;
+      const thrustWork = p.aero.energyBudget?.thrust ?? 0;
+      console.log(
+        `[R21_IDLE:${c.label}] regime=${internal._highAltMachOut.regime} dvDt=${dvDt.toFixed(2)} thrustWork=${thrustWork.toFixed(1)} waveDragScale=${internal._activeWaveDragScale.toFixed(3)} rawExtra=${internal._highAltMachOut.extraAccelMs2.toFixed(2)}`
+      );
+      expect(internal._activeWaveDragScale, `${c.label} idle waveDragScale`).toBe(1.0);
+      expect(thrustWork, `${c.label} idle thrustWork === 0`).toBe(0);
+      if (c.label === 'cool_steep_reentry') {
+        // Before computeReentryForces drag engages (heat >= 0.15), gravity along -21° dive is +3.52 m/s²
+        // minus ~2.75 m/s² aero drag (~+0.77 m/s²), with zero phantom Mach-assist thrust.
+        expect(dvDt, `${c.label} idle dvDt gravity-only bound`).toBeLessThan(4.0);
+      } else {
+        expect(dvDt, `${c.label} idle dvDt < 0`).toBeLessThan(0);
+      }
+    }
+
+    // 2. prevHeat sweep 0.10..0.50 (step 0.02) at thr=1.0, !boostActive (both pitchDown=true and false)
+    for (const pitchDown of [true, false]) {
+      const dvDtSamples: Array<{ heat: number; dvDt: number; wds: number }> = [];
+      for (let stepIdx = 0; stepIdx <= 20; stepIdx++) {
+        const heat = Number((0.10 + stepIdx * 0.02).toFixed(2));
+        const sim = createExpeditionSim('calibration', 'chronos_dart', 0.75, -151, -58);
+        const p = sim.getPlayer()!;
+        const halfPitch = Math.atan2(-58, 151) * 0.5;
+        p.quat = { x: Math.sin(halfPitch), y: 0, z: 0, w: Math.cos(halfPitch) };
+        p.prevQuat = { ...p.quat };
+        p.controls.throttle = 1.0;
+        p.controls.throttleLever = 1.0;
+        flightOf(p).reentryHeat = heat;
+        p.aero.reentryHeatFactor = heat;
+        const internal = sim as unknown as { _activeWaveDragScale: number };
+        const keys: RawKeyState = {
+          ...createEmptyRawKeys(),
+          throttleMode: 'persistent',
+          throttleUp: true,
+          pitchDown,
+        };
+        const v0 = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+        sim.step({ player: keys }, FIXED_DT);
+        const v1 = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+        dvDtSamples.push({
+          heat,
+          dvDt: (v1 - v0) / FIXED_DT,
+          wds: internal._activeWaveDragScale,
+        });
+      }
+      let maxJump = 0;
+      let maxJumpHeat = '';
+      for (let i = 1; i < dvDtSamples.length; i++) {
+        const jump = Math.abs(dvDtSamples[i].dvDt - dvDtSamples[i - 1].dvDt);
+        if (jump > maxJump) {
+          maxJump = jump;
+          maxJumpHeat = `${dvDtSamples[i - 1].heat.toFixed(2)}->${dvDtSamples[i].heat.toFixed(2)}`;
+        }
+      }
+      const hotSample = dvDtSamples.find((s) => s.heat === 0.36)!;
+      console.log(
+        `[R21_HEAT_SWEEP:pitchDown=${pitchDown}] maxJump=${maxJump.toFixed(2)}m/s²@${maxJumpHeat} h0.10=${dvDtSamples[0].dvDt.toFixed(2)} h0.24=${dvDtSamples[7].dvDt.toFixed(2)} h0.36=${hotSample.dvDt.toFixed(2)}(wds=${hotSample.wds.toFixed(3)}) h0.50=${dvDtSamples[20].dvDt.toFixed(2)}`
+      );
+      expect(maxJump, `pitchDown=${pitchDown} max dvDt jump per 0.02 heat`).toBeLessThanOrEqual(25);
+      expect(hotSample.wds, `pitchDown=${pitchDown} hot steep waveDragScale`).toBe(1.0);
+    }
+
+    // 3. G-LOC forces _activeWaveDragScale === 1.0 even during cool boosted dive
+    const glocSim = createExpeditionSim('grand_harmonic', 'chronos_dart', 0.72, -190, -45);
+    const gp = glocSim.getPlayer()!;
+    const gHalfPitch = Math.atan2(-45, 190) * 0.5;
+    gp.quat = { x: Math.sin(gHalfPitch), y: 0, z: 0, w: Math.cos(gHalfPitch) };
+    gp.prevQuat = { ...gp.quat };
+    gp.controls.throttle = 1.0;
+    gp.controls.throttleLever = 1.0;
+    flightOf(gp).reentryHeat = 0.10;
+    gp.aero.reentryHeatFactor = 0.10;
+    if (gp._propulsion) {
+      gp._propulsion.boostCharge = 1.0;
+      gp._propulsion.boostOverheated = false;
+    }
+    const phys = gp._physiology!;
+    phys.cerebralPerfusion = 0;
+    phys.glocActive = true;
+    phys.glocTimerSec = 3.0;
+    phys.limpPitchCmd = 0;
+    phys.limpRollCmd = 0;
+    phys.limpYawCmd = 0;
+    const glocInternal = glocSim as unknown as {
+      _activeWaveDragScale: number;
+      _highAltMachOut: { waveDragScale: number };
+    };
+    glocSim.step({ player: { ...createEmptyRawKeys(), throttleUp: true, boost: true, pitchDown: true } }, FIXED_DT);
+    expect(gp.aero.glocActive).toBe(true);
+    expect(glocInternal._activeWaveDragScale).toBe(1.0);
+    expect(glocInternal._highAltMachOut.waveDragScale).toBeLessThan(1.0);
+
+    // 4. Non-blacked-out cool boosted dive still gets < 1.0 waveDragScale relief
+    const boostSim = createExpeditionSim('grand_harmonic', 'chronos_dart', 0.72, -190, -45);
+    const bp = boostSim.getPlayer()!;
+    bp.quat = { x: Math.sin(gHalfPitch), y: 0, z: 0, w: Math.cos(gHalfPitch) };
+    bp.prevQuat = { ...bp.quat };
+    bp.controls.throttle = 1.0;
+    bp.controls.throttleLever = 1.0;
+    flightOf(bp).reentryHeat = 0.10;
+    bp.aero.reentryHeatFactor = 0.10;
+    if (bp._propulsion) {
+      bp._propulsion.boostCharge = 1.0;
+      bp._propulsion.boostOverheated = false;
+    }
+    const boostInternal = boostSim as unknown as { _activeWaveDragScale: number };
+    boostSim.step({ player: { ...createEmptyRawKeys(), throttleUp: true, boost: true, pitchDown: true } }, FIXED_DT);
+    expect(boostInternal._activeWaveDragScale).toBeLessThan(1.0);
+  });
 });

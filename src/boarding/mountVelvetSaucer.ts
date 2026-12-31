@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { mergeStaticGeometries } from '../perf/geometryOptimizer';
-import { createCraftWeatheringUniforms } from '../render/crafts/craftWeathering';
+import {
+  applyCraftWeathering,
+  createCraftWeatheringUniforms,
+} from '../render/crafts/craftWeathering';
 import { createVelvetExterior } from '../render/crafts/velvetExterior';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
@@ -666,6 +669,7 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
       envMapIntensity: 0.50,
     })
   );
+  applyCraftWeathering(trimChromeMat, weatheringUniforms);
 
   const irisPetalMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -677,6 +681,7 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
       envMapIntensity: 0.46,
     })
   );
+  applyCraftWeathering(irisPetalMat, weatheringUniforms);
 
   const cabinWallMat = trackMat(
     new THREE.MeshStandardMaterial({

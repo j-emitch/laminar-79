@@ -28,6 +28,7 @@ import {
   type SecretSiteId,
   type WorldTellKind,
 } from '../sim/discoveryAtlas';
+import type { ClimateConfig } from '../sim/climate';
 import type { FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import { RegionTerrain } from '../sim/regionTerrain';
@@ -228,6 +229,7 @@ export interface SecretSitesVisualHandle {
   ): void;
   setShadowTapCount(taps: number): void;
   setSunDir(dir: { x: number; y: number; z: number }): void;
+  applyClimate(climate: ClimateConfig): void;
   getDrawableCount(): number;
   isDisposed(): boolean;
   dispose(): void;
@@ -2545,6 +2547,22 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
       if (lenSq <= 1e-6) return;
       const invLen = 1 / Math.sqrt(lenSq);
       sharedAtmoUniforms.uSunDir.value.set(x * invLen, y * invLen, z * invLen);
+    },
+    applyClimate(climate: ClimateConfig): void {
+      if (disposed || !climate) return;
+      if (climate.sunColorHex) sharedAtmoUniforms.uSunColor.value.set(climate.sunColorHex);
+      if (climate.hazeColorHex) sharedAtmoUniforms.uHazeColor.value.set(climate.hazeColorHex);
+      if (climate.skyHorizonHex) sharedAtmoUniforms.uSkyHorizon.value.set(climate.skyHorizonHex);
+      const safeHumidity = Number.isFinite(climate.baseHumidity) ? clamp(climate.baseHumidity, 0, 1) : 0;
+      const safeDust = Number.isFinite(climate.dustIntensity) ? clamp(climate.dustIntensity, 0, 1) : 0;
+      sharedAtmoUniforms.uDustFactor.value = safeDust;
+      sharedAtmoUniforms.uHazeDensity.value =
+        typeof climate.hazeDensity === 'number' &&
+        Number.isFinite(climate.hazeDensity) &&
+        climate.hazeDensity > 0
+          ? climate.hazeDensity
+          : 0.00018 + safeHumidity * 0.0001 + safeDust * 0.00014;
+      handle.setSunDir(climate.sunDir);
     },
     getDrawableCount(): number {
       return drawableCount;

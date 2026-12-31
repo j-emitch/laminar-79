@@ -1944,7 +1944,7 @@ export function buildHyperRealTerrain(
           }
 
           vec3 snowTroughBlue = mix(vec3(0.68, 0.82, 0.96), vec3(0.46, 0.67, 0.92), polarSnowShift * 0.85);
-          vec3 snowCrestWhite = vec3(0.95, 0.98, 1.00);
+          vec3 snowCrestWhite = vec3(0.89, 0.92, 0.94);
           vec3 snowCol = mix(snowTroughBlue, snowCrestWhite, clamp(0.46 + baseN.y * 0.22 + windSastrugi * 0.32 - sastrugiTrough * polarSnowShift * 0.22, 0.0, 1.0));
           alpAlbedo = mix(alpAlbedo, snowCol, alpSnowMask);
 
@@ -1966,8 +1966,8 @@ export function buildHyperRealTerrain(
 
             vec3 iceDeepSapphire = vec3(0.11, 0.27, 0.48);
             vec3 iceTranslucentAqua = vec3(0.32, 0.72, 0.86);
-            vec3 iceFrostFacet = vec3(0.76, 0.91, 0.99);
-            vec3 iceSnowCap = vec3(0.92, 0.96, 1.00);
+            vec3 iceFrostFacet = vec3(0.72, 0.86, 0.94);
+            vec3 iceSnowCap = vec3(0.86, 0.90, 0.94);
 
             vec3 iceWallCol = mix(iceDeepSapphire, iceFrostFacet, smoothstep(0.18, 0.76, cleavA * 0.56 + iceBands * 0.44));
             // Restrained translucent glacial veins etched inside steep ice walls (zero neon cyan block tint)
@@ -1979,10 +1979,10 @@ export function buildHyperRealTerrain(
             float iceTopAlign = max(baseN.y, faceN.y * 0.95);
             float iceTopCap = smoothstep(0.58, 0.82, iceTopAlign);
             icebergBevelRim = smoothstep(0.54, 0.72, iceTopAlign) * (1.0 - smoothstep(0.74, 0.90, iceTopAlign));
-            vec3 bergDeckCol = mix(mix(vec3(0.76, 0.89, 0.98), iceSnowCap, 0.55 + 0.45 * windSastrugi), iceTranslucentAqua * 0.92, icebergCrevice * 0.22);
+            vec3 bergDeckCol = mix(mix(vec3(0.73, 0.85, 0.94), iceSnowCap, 0.55 + 0.45 * windSastrugi), iceTranslucentAqua * 0.92, icebergCrevice * 0.22);
             vec3 bergCol = mix(iceWallCol, bergDeckCol, iceTopCap);
             // Crisp crystalline bevel catching arctic twilight along the tabular shoulder rim
-            bergCol = mix(bergCol, vec3(0.84, 0.95, 1.00), icebergBevelRim * 0.44);
+            bergCol = mix(bergCol, vec3(0.79, 0.89, 0.94), icebergBevelRim * 0.44);
 
             // Strongest on steep tabular walls near fjord sea level & flat tops of icebergs (never green mounds)
             icebergWallMask = polarSnowShift * nearWaterBand * smoothstep(0.14, 0.44, cliffSteep);
@@ -7004,7 +7004,7 @@ export function buildVolumetricCloudDeck(
         float effDist = max(0.0, distToCam - 220.0);
         float distHaze = clamp(1.0 - exp(-effDist * uHazeDensity * 0.70), 0.0, 0.78);
         col = mix(col, uHazeColor, distHaze * 0.64);
-        col = min(col, vec3(0.95));
+        col = min(col, vec3(0.94));
 
         float topSoftCap = mix(1.0, 0.72 + 0.28 * smoothstep(0.20, 0.82, topBreakup), topDownView);
         float alpha = clamp(softSilhouette * vOpacity * nearDissolve * farFade * (0.58 + 0.32 * uCloudDensity) * topSoftCap, 0.0, 0.86);
@@ -7335,7 +7335,7 @@ export function buildVolumetricCloudDeck(
         float cosTheta = dot(viewDir, uSunDir);
         float goldenGlow = 0.55 + 0.45 * smoothstep(-0.3, 0.95, cosTheta) + min(hgPhase(cosTheta, 0.80), 4.5) * 0.14;
         vec3 cirrusCol = mix(uSkyHorizon, uSunColor, 0.66) * (0.86 + 0.16 * goldenGlow);
-        cirrusCol = min(mix(cirrusCol, uHazeColor, 0.18), vec3(0.95));
+        cirrusCol = min(mix(cirrusCol, uHazeColor, 0.18), vec3(0.94));
 
         float alpha = clamp(softFilament * vOpacity * nearFade * farFade, 0.0, 0.38);
         gl_FragColor = vec4(cirrusCol, alpha);

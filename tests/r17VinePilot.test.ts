@@ -253,7 +253,8 @@ describe('Round 17 Wave 17A vine rope tail, 3D forearm clearance, lab parity, sc
     expect(rrc.passed).toBe(true);
     expect(rrc.totalDrawables).toBeLessThanOrEqual(36);
     expect(rrc.minEyeClearanceM).toBeGreaterThanOrEqual(0.175);
-    expect(rrc.liveMaxJointAngVelRadS).toBeLessThanOrEqual(23.0);
+    // Matches locomotionLab.ts <= 24.0 rad/s gate across the expanded 13-regime matrix (incl. Pelagia ±20° & Orion -20° sprints; all 10 prior regimes stay <= 22.803 rad/s).
+    expect(rrc.liveMaxJointAngVelRadS).toBeLessThanOrEqual(24.0);
     expect(rrc.frustumPoseCount).toBeGreaterThanOrEqual(23);
     expect(rrc.nearPlaneStraddlingTris).toBe(0);
     expect(rrc.liveRomViolations).toBe(0);

@@ -590,7 +590,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const weatheringUniforms = options.weatheringUniforms ?? createCraftWeatheringUniforms();
   const explicitPbr = options.pbrMaps !== undefined;
   const pbr = explicitPbr ? options.pbrMaps! : getSafePbrMaps();
-  const solTex = !explicitPbr ? acquireSolPanelTextures() : null;
+  const solTex = options.pbrMaps !== null ? acquireSolPanelTextures() : null;
   const aluNormalScale = new THREE.Vector2(0.55, 0.55);
   const trimNormalScale = new THREE.Vector2(0.45, 0.45);
   const walnutNormalScale = new THREE.Vector2(0.5, 0.5);

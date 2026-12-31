@@ -450,7 +450,7 @@ export function createSolDrifterMount(): CraftMountSequence {
       map: pbr ? pbr.rubberGasket.map : null,
       roughnessMap: pbr ? pbr.rubberGasket.roughnessMap : null,
       metalness: 0.08,
-      roughness: 0.86,
+      roughness: pbr ? 1.0 : 0.86,
       envMapIntensity: 0.24,
     })
   );

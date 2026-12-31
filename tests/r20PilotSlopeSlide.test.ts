@@ -442,7 +442,7 @@ describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder cle
       }
     }
 
-    // Verify neutral speeder 1P eye offset stays untouched (raw_14e_speeder_1p parity)
+    // Verify neutral speeder 1P eye offset follows the smooth R21 lookdown clearance curve
     const rig = createPilot3DModel();
     try {
       rig.setFirstPersonMode(true);
@@ -458,8 +458,14 @@ describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder cle
         const headPos = rig.group.getObjectByName('pilot3d_head')!.getWorldPosition(new THREE.Vector3());
         const eyePos = rig.getFirstPersonEyeWorldPos(new THREE.Vector3(), neutralRad);
         const down = Math.sin(-neutralRad);
-        expect(eyePos.y - headPos.y).toBeCloseTo(FP_EYE_OFFSET_Y + 0.032 - down * FP_EYE_DOWN_DROP_M, 5);
-        expect(eyePos.z - headPos.z).toBeCloseTo(FP_EYE_OFFSET_Z - down * FP_EYE_DOWN_FORWARD_SHIFT_M, 5);
+        const isWs = pose === 'windsurf_stance';
+        const start = isWs ? 0.0 : 0.08;
+        const t = clamp((start - neutralRad) / (0.244 + start), 0, 1);
+        const s = t * t * (3 - 2 * t);
+        const lift = isWs ? 0.104 + s * 0.056 : 0.044 + s * 0.072;
+        const aft = isWs ? 0.096 + s * 0.032 : 0.024 + s * 0.044;
+        expect(eyePos.y - headPos.y).toBeCloseTo(FP_EYE_OFFSET_Y + lift - down * FP_EYE_DOWN_DROP_M, 5);
+        expect(eyePos.z - headPos.z).toBeCloseTo(FP_EYE_OFFSET_Z + aft - down * FP_EYE_DOWN_FORWARD_SHIFT_M, 5);
       }
     } finally {
       rig.dispose();

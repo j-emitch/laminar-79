@@ -342,7 +342,7 @@ describe('R17 HUD clip/clearance, Mach vapor collar, kinetic streaks & near-shad
       expect(coneMat).not.toBeNull();
       expect(coneMat!.blending).toBe(THREE.NormalBlending);
       expect(coneMat!.fragmentShader).toContain(
-        'vec3 shadowCore = mix(vec3(0.86, 0.94, 0.99), uSunTint * 0.95, 0.16);'
+        'vec3 shadowCore = mix(vec3(0.80, 0.91, 0.98), uSunTint * 0.95, 0.14);'
       );
       expect(coneMat!.fragmentShader).toContain('clamp(alpha, 0.0, 0.66)');
       expect(coneMat!.fragmentShader).not.toMatch(/#if\s+defined\s*\(\s*NUM_[A-Z_]*LIGHTS\s*\)/);

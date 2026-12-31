@@ -4485,6 +4485,8 @@ class LaminarApp {
       this.onFootWallRunYawActive = false;
       this.prevPilotVelValid = false;
       this.prevQuickTurnActive = false;
+      this.onFootBreathHoldSec = 0;
+      this.lastLowO2WarnTime = -10;
     }
 
     // Capture live momentum & flow chain BEFORE parkPlayerCraftAt clears aircraft velocity.
@@ -6061,7 +6063,14 @@ class LaminarApp {
       this.onFootCamPosScratch.y < ofs.waterHeight
         ? ofs.waterHeight - this.onFootCamPosScratch.y
         : 0;
-    if (onFootDepthM > 1.5) {
+    const pilotHeadY = ofs.pos.y + 1.55;
+    const pilotHeadDepthM =
+      ofs.waterHeight > -900 &&
+      (ofs.swimming || ofs.wading || ofs.groundHeight < ofs.waterHeight) &&
+      pilotHeadY < ofs.waterHeight
+        ? ofs.waterHeight - pilotHeadY
+        : 0;
+    if (pilotHeadDepthM > 1.5) {
       if (!this.paused) {
         this.onFootBreathHoldSec = Math.min(60, this.onFootBreathHoldSec + dt);
         if (this.onFootBreathHoldSec >= 60) {
@@ -6101,7 +6110,7 @@ class LaminarApp {
     hudOut.firstPerson = this.onFootFirstPerson;
     hudOut.grounded = ofs.grounded;
     hudOut.aglM = Math.max(0, ofs.pos.y - ofs.groundHeight);
-    hudOut.submersionM = onFootDepthM;
+    hudOut.submersionM = pilotHeadDepthM;
     hudOut.breathPct = Math.max(0, 100 * (1 - this.onFootBreathHoldSec / 60));
     hudOut.interactPrompt = showInteractOrHazard ? nearest.promptLabel : '';
     hudOut.interactCategory = isHazard
@@ -6306,6 +6315,12 @@ class LaminarApp {
       ? this.orchestrator.isFirstPerson
       : isSpeederFirstPerson;
 
+    const neutralPitchWeight = 1 - clamp(Math.abs(this.speederLookPitch) / 0.35, 0, 1);
+    const neutralPitchBias = vMode === 'hoverboard' ? -0.14 : -0.12;
+    const speederTotalPitch = isSpeederFirstPerson
+      ? clamp(this.speederLookPitch + neutralPitchBias * neutralPitchWeight, -0.66, 0.78)
+      : 0;
+
     const sp = this.speederUpdateParams;
     sp.mode = vMode;
     sp.transition = this.orchestrator.state;
@@ -6328,6 +6343,7 @@ class LaminarApp {
     sp.docks = this.sim.getLandingDocks();
     sp.cameraMode = this.speederCameraMode;
     sp.firstPerson = activeFirstPerson;
+    sp.eyePitchRad = speederTotalPitch;
     sp.instantFirstPersonCam = isTransitioning && this.orchestrator.isFirstPerson;
     sp.dt = dt;
     sp.simTime = this.sim.simTime;
@@ -6436,16 +6452,10 @@ class LaminarApp {
       // At neutral look pitch, nudge pitch gently down so the board nose reads above the bottom
       // HUD bar while keeping the camera cleanly at getFirstPersonEyeWorldPos (zero aft offset
       // into the neck/spine/shoulders).
-      const neutralPitchWeight = 1 - clamp(Math.abs(this.speederLookPitch) / 0.35, 0, 1);
       const baseFovDeg = vMode === 'hoverboard' ? 92 : 90;
       const speederFovDeg = clamp(baseFovDeg + (speederSpeed / 36) * 4, baseFovDeg, baseFovDeg + 4);
-      const neutralPitchBias = vMode === 'hoverboard' ? -0.14 : -0.12;
       const totalYaw = riderYaw + this.speederLookYaw;
-      const totalPitch = clamp(
-        this.speederLookPitch + neutralPitchBias * neutralPitchWeight,
-        -0.66,
-        0.78
-      );
+      const totalPitch = speederTotalPitch;
       const eyeWorld = (this.speederScene as SpeederSceneExt).getFirstPersonEyeWorldPos?.(
         this.speederEyeScratch,
         totalPitch
@@ -7164,6 +7174,7 @@ class LaminarApp {
         app.renderer.setVisorVisible?.(app.onFootFirstPerson);
         app.syncLandingSceneryVisibility(false);
         app.hud.updateSpeederHud(null);
+        app.hud.clearRadio?.();
         app.hud.setSpeederModeActive(false);
         app.modalFrameRendered = false;
         app.syncSpeederFrame(FIXED_DT, 1);
