@@ -60,6 +60,8 @@ export interface WorldInteractable {
   fractureState: IceFractureState;
   fractureLoad: number;
   stressTimer: number;
+  /** Retain the rupture centre and the stroke impulse transferred to the loose ice. */
+  ice?: { x: number; z: number; ruptureAgeSec: number; wakeX: number; wakeZ: number };
   cooldownSec: number;
   colorHex: number;
   metaValue: number;
@@ -215,6 +217,7 @@ function makeItem(
     fractureState: 'intact',
     fractureLoad: 0,
     stressTimer: 0,
+    ice: seed.kind === 'thin_ice_patch' ? { x: seed.x, z: seed.z, ruptureAgeSec: 0, wakeX: 0, wakeZ: 0 } : undefined,
     cooldownSec: 0,
     colorHex: seed.colorHex,
     metaValue: seed.metaValue ?? 0,
@@ -391,8 +394,9 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'scan',
           label: 'Roche Gravity Monolith',
           actionVerb: 'ATTUNE',
-          x: 300,
-          z: -80,
+          // Just before the east wall, in scanner reach from the vault runout.
+          x: 305,
+          z: -76,
           anchorOffsetY: 4.5,
           interactRadius: 7.5,
           requiredDurationSec: 2.5,
@@ -1222,6 +1226,75 @@ export function stepInteractableActionDetailed(
   return out;
 }
 
+/** The undeformed top clears the maximum fjord wave crest by two centimetres. */
+export const THIN_ICE_FREEBOARD = 0.14;
+export const THIN_ICE_SEGMENTS = 48;
+export const THIN_ICE_SKIRT_DEPTH = .55;
+export const THIN_ICE_SKIRT_FLARE = .96 / .90;
+export const THIN_ICE_FLEX_FALLOFF = 1.21;
+
+/** Both the rim mesh and boot queries follow the same scalloped edge. */
+export function thinIceRadius(p: WorldInteractable, angle: number): number {
+  const phase = p.pos.z * .07 + p.pos.x * .23;
+  return p.interactRadius * (1 + .085 * Math.sin(3 * angle + phase)
+    + .055 * Math.cos(5 * angle - phase * 1.5) + .03 * Math.sin(7 * angle + phase * .65));
+}
+
+/** Distance from the centre to the actual chord between two rim vertices. */
+export function thinIceEdgeRadius(p: WorldInteractable, angle: number): number {
+  const stride = 2 * Math.PI / THIN_ICE_SEGMENTS;
+  const start = (Math.floor(angle / stride - .5) + .5) * stride;
+  const a = thinIceRadius(p, start), b = thinIceRadius(p, start + stride);
+  return a * b * Math.sin(stride) / (a * Math.sin(angle - start) + b * Math.sin(start + stride - angle));
+}
+
+export function onThinIce(p: WorldInteractable, x: number, z: number, reach: number): boolean {
+  const dx = x - p.pos.x, dz = z - p.pos.z;
+  const distance = Math.hypot(dx, dz) - reach;
+  if (distance < p.interactRadius * .82) return true;
+  if (distance > p.interactRadius * 1.17) return false;
+  return distance <= thinIceEdgeRadius(p, Math.atan2(dz, dx));
+}
+
+/** Yield under the boots during the last part of the load cycle. The
+ * acceleration ramps the feet through the waterline before separation. */
+export function thinIceDeflection(load: number): number {
+  const t = clamp((load - .68) / .32, 0, 1);
+  return .68 * t * t;
+}
+
+export function thinIceSurfaceY(p: WorldInteractable): number {
+  return p.pos.y + THIN_ICE_FREEBOARD - thinIceDeflection(p.fractureLoad);
+}
+
+/** Finer cells at the centre bend more locally than the wide outer slabs. */
+export function thinIceFlexRadius(p: WorldInteractable): number {
+  return p.ice ? Math.min(2.44, 1 + .9 * Math.hypot(p.ice.x - p.pos.x, p.ice.z - p.pos.z)) : 1;
+}
+
+/** Integrate the swimmer's drag over the first strokes in the opening.
+ * The deeper the swimmer or the farther from the break, the less of the
+ * impulse reaches the surface. Store a bounded displacement in metres. */
+function advanceBrokenIce(patch: WorldInteractable, playerPos: Vec3, dt: number, swimVelocity?: Vec3) {
+  const ice = patch.ice;
+  if (!ice) return;
+  ice.ruptureAgeSec = Math.min(8, ice.ruptureAgeSec + dt);
+  if (!swimVelocity || ice.ruptureAgeSec >= 2.5) return;
+  const dx = playerPos.x - ice.x, dz = playerPos.z - ice.z;
+  const local = Math.max(0, 1 - (dx * dx + dz * dz) / 9);
+  const surface = clamp((playerPos.y - patch.pos.y + 2.4) / 1.4, 0, 1);
+  if (!local || !surface) return;
+  const speed = Math.hypot(swimVelocity.x, swimVelocity.z);
+  if (speed < .001 || !Number.isFinite(speed)) return;
+  const flow = Math.min(speed, 3);
+  const impulse = .22 * dt * local * surface * flow * flow / speed;
+  const x = ice.wakeX + swimVelocity.x * impulse;
+  const z = ice.wakeZ + swimVelocity.z * impulse;
+  const scale = .72 / Math.max(.72, Math.hypot(x, z));
+  ice.wakeX = x * scale;
+  ice.wakeZ = z * scale;
+}
+
 /**
  * Zero-GC Borealis thin-ice fracture state updater.
  * Returns the thin-ice patch currently supporting `playerPos`, or `null`.
@@ -1231,7 +1304,9 @@ export function stepThinIcePatches(
   playerPos: Vec3,
   playerFootRadiusM: number,
   dt: number,
-  heavyLoad = false
+  heavyLoad = false,
+  bearingWeight = true,
+  swimVelocity?: Vec3
 ): WorldInteractable | null {
   const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.05);
   const patches = registry.thinIcePatches;
@@ -1241,29 +1316,34 @@ export function stepThinIcePatches(
     const patch = patches[i];
     if (!patch.active) continue;
 
-    const dx = playerPos.x - patch.pos.x;
-    const dz = playerPos.z - patch.pos.z;
-    const r = patch.interactRadius + Math.max(0, playerFootRadiusM);
-    const verticalClose = Math.abs(playerPos.y - patch.pos.y) <= 2.2;
-    const inside = verticalClose && dx * dx + dz * dz <= r * r;
+    if (patch.fractureState === 'ruptured') {
+      advanceBrokenIce(patch, playerPos, safeDt, swimVelocity);
+      if (Math.abs(playerPos.y - patch.pos.y) <= 2.2 &&
+          onThinIce(patch, playerPos.x, playerPos.z, playerFootRadiusM)) steppedOn = patch;
+      continue;
+    }
+    const inside = bearingWeight && Math.abs(playerPos.y - thinIceSurfaceY(patch)) < .65 &&
+      onThinIce(patch, playerPos.x, playerPos.z, Math.max(0, playerFootRadiusM));
 
     if (inside) {
       steppedOn = patch;
-      if (patch.fractureState !== 'ruptured') {
-        patch.stressTimer += safeDt;
-        const loadRate = heavyLoad ? 0.85 : 0.55;
-        patch.fractureLoad = clamp(patch.fractureLoad + safeDt * loadRate, 0, 1);
-        patch.progress = patch.fractureLoad;
-        if (patch.fractureLoad >= 1) {
-          patch.fractureState = 'ruptured';
-          patch.completed = true;
-        } else if (patch.fractureLoad >= 0.45) {
-          patch.fractureState = 'cracking';
-        } else {
-          patch.fractureState = 'warning';
-        }
+      if (patch.ice) {
+        patch.ice.x = playerPos.x;
+        patch.ice.z = playerPos.z;
       }
-    } else if (patch.fractureState !== 'ruptured') {
+      patch.stressTimer += safeDt;
+      const loadRate = heavyLoad ? 0.85 : 0.55;
+      patch.fractureLoad = clamp(patch.fractureLoad + safeDt * loadRate, 0, 1);
+      patch.progress = patch.fractureLoad;
+      if (patch.fractureLoad >= 1) {
+        patch.fractureState = 'ruptured';
+        patch.completed = true;
+      } else if (patch.fractureLoad >= 0.45) {
+        patch.fractureState = 'cracking';
+      } else {
+        patch.fractureState = 'warning';
+      }
+    } else {
       patch.fractureLoad = Math.max(0, patch.fractureLoad - safeDt * 0.25);
       patch.progress = patch.fractureLoad;
       patch.stressTimer = Math.max(0, patch.stressTimer - safeDt * 0.4);
@@ -1289,6 +1369,12 @@ export function resetWorldInteractables(registry: WorldInteractableRegistry): vo
     item.fractureState = 'intact';
     item.fractureLoad = 0;
     item.stressTimer = 0;
+    if (item.ice) {
+      item.ice.x = item.pos.x;
+      item.ice.z = item.pos.z;
+      item.ice.ruptureAgeSec = 0;
+      item.ice.wakeX = item.ice.wakeZ = 0;
+    }
     item.cooldownSec = 0;
   }
 }

@@ -12,6 +12,7 @@ export const MIN_AUDIO_FREQ_HZ = 20;
 export const MAX_AUDIO_FREQ_HZ = 20000;
 
 export type NoiseBufferKind = 'white' | 'pink' | 'brown' | 'crackle';
+export type TraversalContact = 'grip' | 'release' | 'spring';
 export type InteractableCueKind =
   | 'tidal_bell'
   | 'alpine_windsock'
@@ -1054,6 +1055,38 @@ export class JourneymanAudioEngine {
       pan,
       0.26
     );
+  }
+
+  /** Short physical contacts. Keep the links audible beneath a rank chime.
+   * The glove stops before the tether takes load. The plate rings after
+   * the boot is already clear. These are one-shots on the existing bus. */
+  public triggerTraversalContact(kind: TraversalContact, speedMs: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+    const t = this.now();
+    const dest = this.dryBus ?? this.masterGain ?? ctx.destination;
+    const load = clamp(finiteOr(speedMs, 0) / 13, 0, 1);
+    const force = .48 + .52 * load;
+    if (kind === 'grip') {
+      this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass',
+        1860, .87, .23 * force, .002, .084, t, .1, .15);
+      this.playNoiseBurst(ctx, dest, this.crackleBuf, 'bandpass',
+        810 + 440 * load, 1.84, .21 * force, .009, .19, t + .021, -.1, .19);
+      this.playToneEnv(ctx, dest, 'triangle',
+        173 + 36 * load, 62, .17 * force, .008, .15, t + .025, 0, .08);
+    } else if (kind === 'release') {
+      this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass',
+        2590, 1.58, .12 * force, .003, .07, t, -.14, .1);
+      this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass',
+        510 + 350 * load, .8, .21 * force, .05, .31, t, .16, .15);
+    } else {
+      this.playToneEnv(ctx, dest, 'triangle',
+        124 + 19 * load, 48, .24 * force, .002, .125, t, 0, .16);
+      this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass',
+        1150, 1.8, .26 * force, .002, .078, t, -.11, .23);
+      this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass',
+        3420, 4.3, .12 * force, .003, .28, t + .064, .07, .31);
+    }
   }
 
   /**

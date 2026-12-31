@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { ALL_SURFACE_MATERIALS, type SurfaceMaterialKind } from '../sim/vehicleMode';
+import {
+  onThinIce, THIN_ICE_FLEX_FALLOFF, THIN_ICE_FREEBOARD, thinIceDeflection,
+  thinIceFlexRadius, type WorldInteractable,
+} from '../sim/worldInteractions';
 
 /** Default ring-buffer capacity (single InstancedMesh draw call). */
 export const DEFAULT_FOOTPRINT_MAX_COUNT = 256;
@@ -767,13 +771,7 @@ export class FootprintDecalSystem {
         const maxAge = this.slotMaxAge[i];
         const age = this.slotAge[i] + step;
         if (age >= maxAge) {
-          this.slotInUse[i] = 0;
-          this.slotAge[i] = maxAge;
-          this.activeCount--;
-          this.writeInactiveMatrix(i);
-          this.paramsArray[i * 4] = 0;
-          this.matrixDirty = true;
-          this.paramsDirty = true;
+          this.expireSlot(i);
           continue;
         }
 
@@ -820,6 +818,33 @@ export class FootprintDecalSystem {
     if (this.paramsDirty) {
       this.paramsAttr.needsUpdate = true;
       this.paramsDirty = false;
+    }
+  }
+
+  private expireSlot(i: number): void {
+    this.slotInUse[i] = 0;
+    this.slotAge[i] = this.slotMaxAge[i];
+    this.activeCount--;
+    this.writeInactiveMatrix(i);
+    this.paramsArray[i * 4] = 0;
+    this.matrixDirty = this.paramsDirty = true;
+  }
+
+  /** Waves wash the prints from the low point first. Leave the dry rim
+   * intact until the plates split, and keep prints on other surfaces. */
+  public washThinIceTracks(patch: Readonly<WorldInteractable>): void {
+    if (this.disposed || this.activeCount === 0 || !patch.ice) return;
+    const broken = patch.fractureState === 'ruptured';
+    if (broken ? patch.ice.ruptureAgeSec > .05 : thinIceDeflection(patch.fractureLoad) < .018) return;
+    const front = thinIceFlexRadius(patch) + THIN_ICE_FLEX_FALLOFF;
+    const topY = patch.pos.y + THIN_ICE_FREEBOARD;
+    for (let i = 0; i < this.maxCount; i++) {
+      if (!this.slotInUse[i] || this.slotSurfaceIdx[i] !== SURFACE_TO_INDEX.ice) continue;
+      const y = this.slotPosY[i];
+      if (y > topY + .08 || y < topY - .7) continue;
+      const x = this.slotPosX[i], z = this.slotPosZ[i];
+      if (!broken && Math.hypot(x - patch.ice.x, z - patch.ice.z) > front) continue;
+      if (onThinIce(patch, x, z, .3)) this.expireSlot(i);
     }
   }
 

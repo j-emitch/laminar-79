@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { CLOUD_WIND_VX, CLOUD_WIND_VZ, type ClimateConfig } from '../sim/climate';
-import { PARKOUR_COURSES_A } from '../sim/surface/parkourCoursesA';
-import { PARKOUR_COURSES_B } from '../sim/surface/parkourCoursesB';
+import { courseClearance, getBiomeParkourAnchors, rampClearance } from './courseClearance';
+import { type GroundCover, groundProbe } from './terrainShelter';
+import { makeWorldOBB, type ResolvedParkourPiece } from '../sim/surface/parkourTypes';
+import { getPrimaryDockOrigin, type LandingDockDef } from '../sim/surface/shoreDocksData';
 import { SWELLS, SWELL_EPOCH, oceanGravity, swellScale } from '../sim/swell';
 import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
 import { AERIAL_FOG_GLSL } from './atmosphericFog';
@@ -39,6 +41,8 @@ export interface LivingEcosystemsOptions {
   terrain: TerrainField;
   climate: ClimateConfig;
   seedOffset?: number;
+  docks?: readonly LandingDockDef[];
+  parkourPieces?: readonly ResolvedParkourPiece[];
 }
 
 export interface LivingEcosystemsCounts {
@@ -71,6 +75,8 @@ export interface LivingEcosystemsSystem {
     weatherIntensity?: number
   ): void;
   setVisible(visible: boolean): void;
+  /** Re-seat plants on the rendered triangles when the land grid becomes available. */
+  setGroundGeometry(geometry: THREE.BufferGeometry, addGroundCover?: GroundCover): void;
   /** Hides close-range micro layers (flora strips + weather drift shafts) while keeping aerial/marine cues. */
   setMicroDetailVisible(visible: boolean): void;
   setPureFlow(enabled: boolean): void;
@@ -125,10 +131,10 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     marineTintHex: 0x1a3f50,
     marineOpacity: 0.0,
     floraCount: 360,
-    floraBaseHex: 0x3b5227,
-    floraTipHex: 0xb9aa52,
-    floraHeightM: 0.94,
-    floraWidthM: 0.34,
+    floraBaseHex: 0x596d3a,
+    floraTipHex: 0xb9c464,
+    floraHeightM: 0.78,
+    floraWidthM: 0.61,
     driftKind: 'snow',
     driftCount: 96,
     driftHex: 0xd9e8f5,
@@ -153,8 +159,8 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     marineTintHex: 0x16243d,
     marineOpacity: 0.44,
     floraCount: 220,
-    floraBaseHex: 0x2f542c,
-    floraTipHex: 0x6c9a4e,
+    floraBaseHex: 0x194138,
+    floraTipHex: 0x70a958,
     floraHeightM: 1.15,
     floraWidthM: 0.34,
     driftKind: 'rain',
@@ -180,11 +186,11 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     marineCount: 18,
     marineTintHex: 0x0e1c38,
     marineOpacity: 0.64,
-    floraCount: 120,
-    floraBaseHex: 0x5d6c4d,
-    floraTipHex: 0xaeb38a,
-    floraHeightM: 0.85,
-    floraWidthM: 0.25,
+    floraCount: 214,
+    floraBaseHex: 0x34533b,
+    floraTipHex: 0x94a55c,
+    floraHeightM: 0.77,
+    floraWidthM: 0.40,
     driftKind: 'mist',
     driftCount: 84,
     driftHex: 0xc9e0eb,
@@ -236,11 +242,11 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     marineCount: 6,
     marineTintHex: 0x154655,
     marineOpacity: 0.40,
-    floraCount: 190,
-    floraBaseHex: 0x3f6137,
-    floraTipHex: 0x8ea15d,
-    floraHeightM: 0.88,
-    floraWidthM: 0.26,
+    floraCount: 258,
+    floraBaseHex: 0x475b35,
+    floraTipHex: 0xabb46b,
+    floraHeightM: 0.76,
+    floraWidthM: 0.55,
     driftKind: 'mist',
     driftCount: 72,
     driftHex: 0xcbd7df,
@@ -391,22 +397,6 @@ function buildEcoAtmosphere(climate: ClimateConfig, terrain: TerrainField): EcoA
   };
 }
 
-function getBiomeParkourAnchors(biome: TerrainBiomeId): Array<{ x: number; z: number }> {
-  const anchors: Array<{ x: number; z: number }> = [];
-  const allCourses = [...PARKOUR_COURSES_A, ...PARKOUR_COURSES_B];
-  for (let i = 0; i < allCourses.length; i++) {
-    const course = allCourses[i];
-    if (course.biome !== biome) continue;
-    anchors.push({ x: course.startPos.x, z: course.startPos.z });
-    for (let j = 0; j < course.pieces.length; j++) {
-      const p = course.pieces[j];
-      anchors.push({ x: p.x, z: p.z });
-    }
-    anchors.push({ x: course.finishPos.x, z: course.finishPos.z });
-  }
-  return anchors;
-}
-
 export const ECO_FLOCK_VERT = /* glsl */ `
   attribute vec4 aOrbit;
   attribute vec4 aKin;
@@ -522,6 +512,8 @@ export const ECO_FLOCK_FRAG = /* glsl */ `
       0.78
     );
     gl_FragColor = vec4(clamp(fogged, 0.0, 0.94), 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -705,15 +697,24 @@ export const ECO_MARINE_FRAG = /* glsl */ `
       0.78
     );
     gl_FragColor = vec4(fogged, alpha * max(farFade, 0.10));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
+const BEACH_FAN_SPREAD = 1.5;
+
 export const ECO_FLORA_VERT = /* glsl */ `
   attribute vec4 aFlora;
+  attribute vec3 aSlope;
+  attribute vec3 aSprig;
   uniform float uEcoTime;
   uniform vec2 uWindXZ;
+  uniform vec3 uSunDir;
   varying float vBladeH;
   varying float vTintMix;
+  varying float vGroundSun;
+  varying vec3 vSprig;
   varying vec3 vWorldPos;
 
   void main() {
@@ -726,16 +727,61 @@ export const ECO_FLORA_VERT = /* glsl */ `
     float windLen = max(length(uWindXZ), 0.001);
     vec2 windDir = uWindXZ / windLen;
     float gust = 0.65 + 0.35 * sin(uEcoTime * 1.45 + wx * 0.09 + wy * 0.05 + wz * 0.07);
-    float flutter = sin(uEcoTime * 3.6 + wx * 0.41 + wz * 0.37) * 0.28;
+    float flutter = sin(uEcoTime * 3.6 + wx * 0.41 + wz * 0.37 + position.x * 1.48) * 0.24;
     float bendAmt = hNorm * hNorm * (0.24 * clamp(windLen / 8.0, 0.25, 1.35) * gust + flutter * 0.25) * hScale;
 
     vec4 instWorld = instanceMatrix * vec4(position * hScale, 1.0);
+    vec3 pivot = mat3(instanceMatrix) * (vec3(aSprig.x, 0.0, aSprig.y) * hScale);
+    #ifdef BEACH_ROSETTES
+      // Older, stiffer outer leaves spread low over the sand. Keep
+      // their bases flush with the slope while younger shoots stand up.
+      float maturity = fract(aSprig.z + wy * 0.62);
+      float spread = 0.18 + 0.22 * maturity;
+      instWorld.xz += (instWorld.xz - aFlora.xz - pivot.xz) * spread;
+      bendAmt *= 0.46;
+    #endif
+    instWorld.y += dot(mix(instWorld.xz - aFlora.xz, pivot.xz, uv.y), aSlope.xy);
+    // Catch the same light as the bank, including the distant ridge
+    // casting its shadow across an otherwise sun-facing escarpment.
+    vec3 bankN = normalize(vec3(-aSlope.x, 1.0, -aSlope.y));
+    vGroundSun = aSlope.z * smoothstep(-0.27, 0.42, dot(bankN, uSunDir));
+    vTintMix = fract(sin(wx * 12.9898 + wz * 78.233) * 43758.5453);
+    vSprig = vec3(uv, fract(vTintMix + aSprig.z));
+    #ifdef BEACH_ROSETTES
+      // Interpolate distance from the middle of a trapezoid, then
+      // divide by its width per fragment. A plain UV interpolation
+      // kinks every blade along the fan's triangle diagonal.
+      vSprig.x = (uv.x - 0.5) * (1.0 + ${BEACH_FAN_SPREAD} * uv.y);
+      instWorld.xz -= aSlope.xy * position.y * hScale * (0.12 + 0.30 * maturity);
+      instWorld.y -= position.y * hScale * (0.05 + 0.22 * maturity);
+    #endif
+    #ifdef RIVER_FERNS
+      // Cantilever a rosette over the bank. Its long, older leaves trail
+      // down the wall and the younger ones turn toward the channel light.
+      float gradient = length(aSlope.xy);
+      if (gradient > 0.56) {
+        vec2 outward = -aSlope.xy / gradient;
+        vec2 along = vec2(outward.y, -outward.x);
+        float drape = smoothstep(0.12, 0.88, vSprig.z);
+        float reach = (1.0 - 0.48 * uv.y) * position.y * (1.43 - 0.46 * drape);
+        float spread = dot(pivot.xz, along) + hScale * (vSprig.z - 0.5) * (0.23 + uv.y * 0.97);
+        spread += (uv.x - 0.5) * hScale * (0.20 + 0.36 * uv.y);
+        // Each rosette shares a short stem embedded at the sampled
+        // triangle. Only the leaves spread across neighbouring facets.
+        float stem = (uv.x - 0.5) * 0.085;
+        float openFan = smoothstep(0.0, 0.45, uv.y);
+        float stepY = 0.22 * (fract(1.37 * aSprig.z + vTintMix) - 0.5) * hScale;
+        instWorld.xz = aFlora.xz + along * mix(stem, spread, openFan)
+          + outward * ((reach * hScale - 0.085) * openFan);
+        instWorld.y = wy + mix(-0.095, stepY, openFan) + position.y * hScale * (1.04 - 0.32 * drape - uv.y * (0.28 + drape * 1.86));
+        bendAmt *= 0.47;
+      }
+    #endif
     instWorld.x += windDir.x * bendAmt;
     instWorld.z += windDir.y * bendAmt;
     instWorld.y -= abs(bendAmt) * 0.16;
     vec4 wp = modelMatrix * instWorld;
     vBladeH = hNorm;
-    vTintMix = fract(sin(wx * 12.9898 + wz * 78.233) * 43758.5453);
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
@@ -744,6 +790,8 @@ export const ECO_FLORA_VERT = /* glsl */ `
 export const ECO_FLORA_FRAG = /* glsl */ `
   uniform vec3 uFloraBase;
   uniform vec3 uFloraTip;
+  uniform float uBladeCount;
+  uniform float uMeadow;
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
   uniform vec3 uSkyZenith;
@@ -754,22 +802,84 @@ export const ECO_FLORA_FRAG = /* glsl */ `
   uniform float uDustFactor;
   varying float vBladeH;
   varying float vTintMix;
+  varying float vGroundSun;
+  varying vec3 vSprig;
   varying vec3 vWorldPos;
 
   ${AERIAL_FOG_GLSL}
 
   void main() {
-    float goldShift = smoothstep(0.28, 0.88, vTintMix);
-    vec3 variedTip = mix(uFloraTip * vec3(0.82, 1.06, 0.72), uFloraTip * vec3(1.12, 1.02, 0.66), goldShift);
-    vec3 variedBase = mix(uFloraBase * vec3(0.86, 1.05, 0.78), uFloraBase * vec3(1.10, 0.94, 0.72), goldShift * 0.7);
-    vec3 albedo = mix(variedBase, variedTip, smoothstep(0.05, 0.96, vBladeH));
-    // Ground contact AO near soil root
-    float rootAo = mix(0.52, 1.0, smoothstep(0.0, 0.44, vBladeH));
+    // Each bent fan resolves into individual leaves at walking distance.
+    // Let it close into a sparse tuft before the gaps become subpixel.
+    float h = vSprig.y;
+    #ifdef BEACH_ROSETTES
+      float side = vSprig.x / (1.0 + ${BEACH_FAN_SPREAD} * h);
+    #else
+      float side = vSprig.x - 0.5;
+    #endif
+    float bladeU = side * (uBladeCount - h * 1.7) + (vSprig.z - 0.5) * h * h * 2.8;
+    float fine = 1.0 - smoothstep(0.18, 1.08, fwidth(bladeU));
+    float seed = fract(floor(bladeU) * 0.618034 + vSprig.z);
+    // The fan carries the gust. Each blade curls away from its own root,
+    // tapers to a point, and occasionally carries a rounded seed head.
+    float curl = (seed - 0.5) * h * h * 0.62;
+    #ifdef BEACH_ROSETTES
+      curl = (seed - 0.5) * (0.21 + h * (1.23 - 0.98 * h));
+    #endif
+    float across = fract(bladeU) - 0.5 - curl;
+    float width = abs(across);
+    float tip = 0.52 + seed * 0.48 - abs(side) * 0.34;
+    float pinch = smoothstep(0.0, tip, h);
+    float rise = h / tip;
+    float seedHead = smoothstep(0.84 - 0.15 * uMeadow, 0.94, seed) * smoothstep(0.74, 0.86, rise)
+      * (1.0 - smoothstep(0.89, 1.0, rise));
+    float leaf = (0.21 + 0.09 * seed) * (1.0 - 0.72 * pinch) * (1.0 - smoothstep(0.74, 1.0, rise));
+    float gap = mix(0.50 - 0.19 * pinch, leaf + (0.10 + 0.058 * uMeadow) * seedHead, fine);
+    #ifdef BEACH_ROSETTES
+      float strap = (0.29 + 0.10 * seed) * (0.72 + 0.28 * smoothstep(0.0, 0.26, rise))
+        * (1.0 - smoothstep(0.37, 1.0, rise));
+      gap = mix(0.45 - 0.23 * pinch, strap, fine);
+    #endif
+    #ifdef RIVER_FERNS
+      float leaflet = abs(fract(h * 13.0 + seed - width * 1.67) - 0.5);
+      gap = mix(gap, (0.33 + 0.11 * sin(h * 4.1)) * (1.0 - pinch * 0.70)
+        * (1.0 - 0.7 * smoothstep(0.36, 0.50, leaflet)), fine);
+    #endif
+    if (h > tip || width > gap) discard;
+    float goldShift = smoothstep(0.42, 0.96, vTintMix * 0.61 + vSprig.z * 0.39);
+    vec3 variedTip = mix(uFloraTip * vec3(0.64, 0.92, 0.98), uFloraTip * vec3(1.14, 0.97, 0.78), goldShift);
+    variedTip = mix(variedTip, vec3(0.85, 0.49, 0.12), goldShift * uMeadow * 0.78);
+    vec3 variedBase = mix(uFloraBase * vec3(0.95, 1.03, 1.06), uFloraBase * vec3(1.18, 1.02, 0.88), goldShift);
+    vec3 albedo = mix(variedBase, variedTip, smoothstep(0.09, 0.95, h / tip));
+    float fold = clamp(across / max(gap, 0.01), -1.0, 1.0);
+    albedo *= (0.72 + 0.38 * vSprig.z) * (1.0 + fine * (0.18 * fold - width * 0.46 + (seed - 0.5) * 0.36));
+    #ifdef BEACH_ROSETTES
+      // A pale central rib and darker edge curl with the blade.
+      float vein = (1.0 - smoothstep(0.035, 0.18, abs(fold))) * fine;
+      albedo *= (0.87 + 0.41 * seed) * (1.0 - 0.23 * fine * fold * fold);
+      float cured = smoothstep(0.60, 0.88, 0.68 * seed + 0.32 * vSprig.z);
+      albedo *= (1.0 + 0.36 * vein) * mix(vec3(0.78, 0.93, 1.10), vec3(1.14, 1.12, 0.81), goldShift);
+      albedo = mix(albedo, vec3(0.48, 0.28, 0.096), cured * smoothstep(0.48, 0.98, rise));
+    #elif defined(RIVER_FERNS)
+      // The shaded bases catch green bounce light off the river.
+      albedo += vec3(0.032, 0.062, 0.029) * (1.0 - smoothstep(0.05, 0.60, h));
+      // Deep, blue-green older fronds hang below the brighter new growth.
+      albedo *= mix(vec3(0.96, 1.04, 0.94), vec3(0.58, 0.79, 1.13), vSprig.z);
+    #else
+      albedo += variedTip * seedHead * vec3(0.59, 0.46, 0.28);
+      albedo += vec3(0.66, 0.61, 0.34) * (seedHead * uMeadow * (0.48 + 0.52 * vTintMix));
+    #endif
+    float rootAo = mix(0.63, 1.0, smoothstep(0.0, 0.42, vBladeH));
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     float sunWrap = max((uSunDir.y * 0.65 + 0.52) / 1.17, 0.22);
     float sss = pow(max(dot(viewDir, uSunDir), 0.0), 2.6) * vBladeH * 0.34;
     vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
-    vec3 lit = albedo * rootAo * (0.86 + 0.26 * vTintMix) * (skyFill * 0.52 + uSunColor * (sunWrap * 0.88 + sss));
+    vec3 daylight = skyFill * (0.37 + vGroundSun * 0.18) + uSunColor * (sunWrap * 0.81 + sss) * vGroundSun;
+    // The shady side of a valley still receives diffuse skylight on
+    // pale leaves and the exposed seed heads of the shoreline grasses.
+    daylight += mix(uSkyHorizon, vec3(0.74, 0.76, 0.80), 0.48)
+      * (uMeadow * (1.0 - vGroundSun) * (0.23 + 0.18 * h));
+    vec3 lit = albedo * rootAo * (0.74 + 0.28 * vTintMix) * daylight;
 
     vec3 fogged = evalAerialVolumetricFog(
       min(lit, vec3(0.92)),
@@ -788,6 +898,8 @@ export const ECO_FLORA_FRAG = /* glsl */ `
       0.78
     );
     gl_FragColor = vec4(clamp(fogged, 0.0, 0.92), 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -889,6 +1001,8 @@ export const ECO_DRIFT_FRAG = /* glsl */ `
       0.78
     );
     gl_FragColor = vec4(clamp(fogged, 0.0, 0.94), clamp(alpha, 0.0, 0.28));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -917,11 +1031,13 @@ function buildBirdGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** Dense multi-blade natural clump (4 offset sub-tufts x 3 blades = 12 tapered arching blades, anchored at y = 0). */
-function buildFloraTuftGeometry(widthM: number, heightM: number): THREE.BufferGeometry {
+/** Four tufts with crossed fans. Each fan records its own root for slope alignment. */
+function buildFloraTuftGeometry(widthM: number, heightM: number, riverFern: boolean, beach: boolean): THREE.BufferGeometry {
   const safeH = Math.max(heightM, 0.01);
   const hw = (widthM * 0.5) / safeH;
   const pos: number[] = [];
+  const uv: number[] = [];
+  const sprig: number[] = [];
   // 4 organic sub-tuft offsets inside a single natural grass clump patch
   const subTufts: ReadonlyArray<readonly [number, number, number, number]> = [
     [0.0, 0.0, 1.0, 0.0],
@@ -929,31 +1045,44 @@ function buildFloraTuftGeometry(widthM: number, heightM: number): THREE.BufferGe
     [-0.38, 0.30, 0.78, 1.65],
     [0.14, -0.42, 0.72, 2.48],
   ];
-  const spread = hw * 2.9;
+  const spread = hw * 5.1;
   for (let t = 0; t < subTufts.length; t++) {
     const [oxN, ozN, hMul, yawOff] = subTufts[t];
     const ox = oxN * spread;
     const oz = ozN * spread;
-    for (let i = 0; i < 3; i++) {
-      const a = yawOff + (i * Math.PI * 2) / 3;
+    for (let i = 0; i < 2; i++) {
+      const a = yawOff + i * Math.PI * 0.5;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
-      const bow = 0.26 + 0.16 * ((t + i) % 3);
-      const leanX = ox + Math.cos(a + Math.PI * 0.5) * (hw * 1.45 + bow * 0.35);
-      const leanZ = oz + Math.sin(a + Math.PI * 0.5) * (hw * 1.45 + bow * 0.35);
-      const bladeW = hw * (0.95 + 0.15 * (i % 2));
-      const bladeH = (0.64 + 0.18 * i + 0.06 * (t % 2)) * hMul;
-      // Tapered arching blade anchored solidly into soil root mound
-      pos.push(
-        ox - ca * bladeW, 0.0, oz - sa * bladeW,
-        ox + ca * bladeW, 0.0, oz + sa * bladeW,
-        leanX, bladeH, leanZ
-      );
+      const bow = (0.16 + 0.08 * ((t + i) % 3)) * (i ? -1 : 1);
+      const leanX = ox - sa * bow;
+      const leanZ = oz + ca * bow;
+      const tip = hw * (1.46 + 0.23 * (t % 2));
+      const base = beach ? tip / (1 + BEACH_FAN_SPREAD) : hw * (0.76 + 0.15 * i);
+      const h = (0.88 + 0.16 * i + 0.06 * (t % 2)) * hMul;
+      const left = [ox - ca * base, 0, oz - sa * base];
+      const right = [ox + ca * base, 0, oz + sa * base];
+      const leftTop = [leanX - ca * tip, h, leanZ - sa * tip];
+      const rightTop = [leanX + ca * tip, beach ? h : h * 0.88, leanZ + sa * tip];
+      const segment = (l: number[], r: number[], lt: number[], rt: number[], y0: number, y1: number) => {
+        pos.push(...l, ...r, ...lt, ...r, ...rt, ...lt);
+        uv.push(0, y0, 1, y0, 0, y1, 1, y0, 1, y1, 0, y1);
+        for (let j = 0; j < 6; ++j) sprig.push(ox, oz, (t * 2 + i) * 0.618034);
+      };
+      if (riverFern) {
+        const lm = left.map((v, k) => v + 0.45 * (leftTop[k] - v));
+        const rm = right.map((v, k) => v + 0.45 * (rightTop[k] - v));
+        segment(left, right, lm, rm, 0, 0.45);
+        segment(lm, rm, leftTop, rightTop, 0.45, 1);
+      } else {
+        segment(left, right, leftTop, rightTop, 0, 1);
+      }
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.computeVertexNormals();
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('aSprig', new THREE.Float32BufferAttribute(sprig, 3));
   return geo;
 }
 
@@ -1299,19 +1428,38 @@ function buildMarineMesh(
 }
 
 function buildFloraMesh(
-  biome: TerrainBiomeId,
+  options: LivingEcosystemsOptions,
   profile: BiomeEcosystemProfile,
-  terrain: TerrainField,
-  climate: ClimateConfig,
   atmo: EcoAtmosphereUniforms,
   rng: () => number
 ): { mesh: THREE.InstancedMesh | null; count: number } {
+  const { biome, terrain, climate } = options;
   if (profile.floraCount <= 0) {
     return { mesh: null, count: 0 };
   }
 
-  const placements: Array<{ x: number; y: number; z: number; yaw: number; scale: number }> = [];
-  const tryPlaceFlora = (x: number, z: number, maxGrad: number, shorelineOnly = false): boolean => {
+  const placements: Array<{ x: number; y: number; z: number; yaw: number; scale: number; dx: number; dz: number }> = [];
+  // Keep natural launch areas and the worn tracks through them clear.
+  // Wetland sedges can still grow underneath the raised piers.
+  const trail = biome === 'orrery_lab' || biome === 'orion_ridge' ||
+    biome === 'obsidian_caldera' || biome === 'hyperion_trench';
+  const clearsTrail = trail ? courseClearance(terrain, 1.1) : rampClearance(biome);
+  // The beach rosettes grow beside the pier and runway, where the sand
+  // can be within a few centimetres of a low deck. Use its rotated edges.
+  const decks = biome === 'saturnia_spires' ? [
+    ...(options.parkourPieces ?? []).map(p => p.obb),
+    ...(options.docks ?? []).map(d =>
+      makeWorldOBB(d.pos.x, d.deckY, d.pos.z, d.widthM / 2, 0.1, d.lengthM / 2, d.yawRad)),
+  ] : null;
+  // Conservative spread per unit height: root offset, wide fan, downhill
+  // lean at the steepest accepted grade and peak wind excursion.
+  const reach = 2.26;
+  const tryPlaceFlora = (
+    x: number, z: number, maxGrad: number, shorelineOnly = false, size = 1
+  ): boolean => {
+    if (!clearsTrail(x, z, profile.floraWidthM)) return false;
+    // Dry sedges collect on the rim of a playa, outside the salt crust.
+    if ((biome === 'hyperion_trench' || biome === 'orrery_lab') && terrain.saltPlayaMaskAt(x, z) > 0.18) return false;
     const gY = finiteOr(terrain.heightAt(x, z), NaN);
     if (!Number.isFinite(gY)) return false;
 
@@ -1323,15 +1471,27 @@ function buildFloraMesh(
     // Gentle slope filter so blades don't float on cliff faces
     const hx = finiteOr(terrain.heightAt(x + 1.5, z), gY);
     const hz = finiteOr(terrain.heightAt(x, z + 1.5), gY);
-    const grad = Math.hypot((hx - gY) / 1.5, (hz - gY) / 1.5);
+    const dx = (hx - gY) / 1.5, dz = (hz - gY) / 1.5;
+    const grad = Math.hypot(dx, dz);
     if (grad > maxGrad) return false;
+    let room = Infinity;
+    if (decks) {
+      for (const p of decks) {
+        const ax = x - p.cx, az = z - p.cz;
+        const across = Math.abs(ax * p.rx + az * p.rz) - p.hx;
+        const along = Math.abs(ax * p.fx + az * p.fz) - p.hz;
+        room = Math.min(room, Math.max(across, along));
+        if (room < 0.5 * reach) return false;
+      }
+    }
 
     placements.push({
       x,
-      y: gY - 0.08,
+      y: gY - 0.06,
       z,
+      dx, dz,
       yaw: rng() * Math.PI * 2,
-      scale: (0.78 + rng() * 0.65) * profile.floraHeightM,
+      scale: Math.min((0.78 + rng() * 0.65) * profile.floraHeightM * size, room / reach),
     });
     return true;
   };
@@ -1350,9 +1510,63 @@ function buildFloraMesh(
 
   // Pass 0 (Aurelia): dense green-gold shoreline grass clumps framing cal_deck_start/docks tarn bank
   const courseAnchors = getBiomeParkourAnchors(biome);
+  const riverFern = biome === 'calypso_canyon';
+  if (riverFern && climate.waterLevel > -900) {
+    // Find actual steep, dry lips beside the flooded karst, including the
+    // narrow left-hand bend by the course. Leave open water unobstructed.
+    const fernTarget = Math.floor(profile.floraCount * 0.74);
+    for (let i = 0; i < 100 && placements.length < fernTarget; i++) {
+      const side = i % 2 ? 1 : -1;
+      const z = 362 - (i % 50) * 11.8 + (rng() - 0.5) * 9;
+      const center = terrain.riverCenterX(z);
+      const ledge = climate.waterLevel + 2.8 + 22 * rng() * rng();
+      for (let lateral = 22; lateral < 182; lateral += 7.5) {
+        const x = center + side * lateral;
+        if (terrain.heightAt(x, z) < ledge) continue;
+        const count = 2 + Math.floor(3 * rng());
+        for (let j = 0; j < count && placements.length < fernTarget; j++) {
+          const tx = x + (rng() - 0.5) * 5, tz = z + (rng() - 0.5) * 8;
+          if (courseAnchors.some(a => Math.hypot(a.x - tx, a.z - tz) < 9)) continue;
+          if (tryPlaceFlora(tx, tz, 7.5)) {
+            const fern = placements[placements.length - 1];
+            fern.scale *= 2.2 + rng() * 1.8;
+          }
+        }
+        break;
+      }
+    }
+  }
+  if (biome === 'saturnia_spires' && courseAnchors.length > 0) {
+    // Scattered colonies cover the leeward bank between the palms and
+    // the wave wash. Vary their size, leave breaks and keep the pier clear.
+    const pier = courseAnchors[0];
+    const beachTarget = Math.floor(profile.floraCount * 0.32);
+    for (let i = 0; i < 36 && placements.length < beachTarget; i++) {
+      const z = pier.z - 4.1 - (i * 0.618034 % 1) * 49 + (rng() - 0.5) * 3.6;
+      const x = pier.x + 3.65 + 0.038 * Math.abs(z - pier.z + 18) + (i % 4 === 0 ? 0.65 : 3.7) * rng() ** 2;
+      const size = 0.90 + 0.70 * rng();
+      const count = 3 + Math.floor(rng() * 4);
+      for (let j = 0; j < count && placements.length < beachTarget; j++) {
+        const tx = x + (rng() - 0.5) * 2.3, tz = z + (rng() - 0.5) * 4.6;
+        const room = tx - pier.x - 2.0;
+        if (room < 0.5 * reach || !tryPlaceFlora(tx, tz, 1.26, true, size)) continue;
+        const plant = placements[placements.length - 1];
+        plant.scale = Math.min(plant.scale, room / reach);
+      }
+    }
+    const benchTarget = Math.floor(profile.floraCount * 0.62);
+    for (let i = 0; i < benchTarget * 8 && placements.length < benchTarget; i++) {
+      const a = courseAnchors[i % courseAnchors.length];
+      const x = a.x + 10 + rng() * 39;
+      const z = a.z + (rng() - 0.5) * 34;
+      tryPlaceClump(x, z, 0.84, benchTarget);
+    }
+  }
   if (biome === 'aurelia_mesa' && courseAnchors.length > 0) {
     const dockAnchor = courseAnchors[0];
-    const dockTarget = Math.floor(profile.floraCount * 0.36);
+    // Seed low mats of sedge by the water and leave the larger meadow
+    // tussocks to form hummocks on the scree slope above the trail.
+    const dockTarget = Math.floor(profile.floraCount * 0.29);
     for (let i = 0; i < dockTarget * 12 && placements.length < dockTarget; i++) {
       const angle = i * 2.39996 + rng() * 0.5;
       const dist = 2.5 + rng() * 38;
@@ -1363,6 +1577,36 @@ function buildFloraMesh(
         dockTarget,
         i < dockTarget * 6
       );
+    }
+    const slopeTarget = Math.floor(profile.floraCount * 0.68);
+    for (let i = 0; i < 190 && placements.length < slopeTarget; i++) {
+      const z = dockAnchor.z + 10 - rng() * 129;
+      const x = dockAnchor.x + 9 + 0.12 * (dockAnchor.z - z) + rng() * 34;
+      const before = placements.length;
+      tryPlaceClump(x, z, 1.16, slopeTarget);
+      const size = 0.72 + 1.12 * rng();
+      for (let j = before; j < placements.length; j++) placements[j].scale *= size;
+    }
+  }
+
+  if (biome === 'orrery_lab' && courseAnchors.length > 1) {
+    // Open meadow with irregular banks of seed heads on either side of
+    // the ground course. Keep the middle worn and the turn exits visible.
+    const target = Math.floor(profile.floraCount * 0.67);
+    const start = courseAnchors[0], finish = courseAnchors[courseAnchors.length - 1];
+    const length = Math.max(1, Math.hypot(finish.x - start.x, finish.z - start.z));
+    const dx = (finish.x - start.x) / length, dz = (finish.z - start.z) / length;
+    for (let i = 0; i < 90 && placements.length < target; i++) {
+      const advance = -6 + rng() ** 1.45 * 98;
+      const offset = (i % 2 === 0 ? 1 : -1) * (5 + 23 * rng() ** 1.5);
+      const cx = start.x + dx * advance + dz * offset;
+      const cz = start.z + dz * advance - dx * offset;
+      const size = 0.73 + 0.98 * rng();
+      const first = placements.length;
+      for (let j = 0; j < 2; j++) {
+        tryPlaceClump(cx + (rng() - 0.5) * 4, cz + (rng() - 0.5) * 6.4, 0.82, target);
+      }
+      for (let j = first; j < placements.length; j++) placements[j].scale *= size;
     }
   }
 
@@ -1375,6 +1619,32 @@ function buildFloraMesh(
       const angle = i * 2.39996 + rng() * 0.65;
       const dist = 4 + rng() * 68;
       tryPlaceClump(anchor.x + Math.cos(angle) * dist, anchor.z + Math.sin(angle) * dist, 0.78, courseTarget);
+    }
+  }
+
+  // On the far side of the tarn, the first turn off the west pier looks
+  // across low scree. Concentrate some of the shoreline sedges here.
+  if (biome === 'aurelia_mesa') {
+    const west = getPrimaryDockOrigin(biome);
+    if (west) {
+      const target = Math.floor(profile.floraCount * 0.91);
+      for (let i = 0; i < 120 && placements.length < target; i++) {
+        const dz = 34 + 106 * rng();
+        const upslope = i % 3 === 1;
+        const x = west.x + (upslope ? 27 + dz * 0.18 + 14 * rng() : 33 + dz * 0.26 + 24 * rng());
+        const from = placements.length;
+        tryPlaceClump(x, west.z + dz, upslope ? 1.21 : 1.05, target, !upslope);
+        const scale = (upslope ? 1.14 : 0.86) + 0.88 * rng();
+        for (let j = from; j < placements.length; j++) placements[j].scale *= scale;
+      }
+      // Young, scattered shoots in the gap between the upper bands of
+      // scree and the brighter water-edge clumps.
+      const shoots = Math.floor(profile.floraCount * 0.95);
+      for (let i = 0; i < 25 && placements.length < shoots; ++i) {
+        const from = placements.length;
+        tryPlaceClump(west.x + 40 + rng() * 14, west.z + 44 + rng() * 28, 1.14, shoots);
+        for (let j = from; j < placements.length; ++j) placements[j].scale *= 0.54 + 0.83 * rng();
+      }
     }
   }
 
@@ -1412,15 +1682,20 @@ function buildFloraMesh(
     return { mesh: null, count: 0 };
   }
 
-  const geo = buildFloraTuftGeometry(profile.floraWidthM, profile.floraHeightM);
+  const beach = biome === 'saturnia_spires';
+  const geo = buildFloraTuftGeometry(profile.floraWidthM, profile.floraHeightM, riverFern, beach);
   const floraAttrArr = new Float32Array(placements.length * 4);
+  const slopeAttr = new Float32Array(placements.length * 3);
 
   const mat = new THREE.ShaderMaterial({
+    defines: riverFern ? { RIVER_FERNS: 1 } : beach ? { BEACH_ROSETTES: 1 } : {},
     uniforms: {
       uEcoTime: { value: 0 },
       uWindXZ: { value: new THREE.Vector2(CLOUD_WIND_VX, CLOUD_WIND_VZ) },
       uFloraBase: { value: new THREE.Color(profile.floraBaseHex) },
       uFloraTip: { value: new THREE.Color(profile.floraTipHex) },
+      uBladeCount: { value: biome === 'calypso_canyon' ? 4 : biome === 'saturnia_spires' ? 6 : biome === 'aurelia_mesa' ? 9 : 7 },
+      uMeadow: { value: biome === 'aurelia_mesa' ? 1 : biome === 'orrery_lab' ? 0.56 : 0 },
       ...makeEcoAtmoUniforms(atmo),
     },
     vertexShader: ECO_FLORA_VERT,
@@ -1452,11 +1727,32 @@ function buildFloraMesh(
     floraAttrArr[o + 1] = p.y;
     floraAttrArr[o + 2] = p.z;
     floraAttrArr[o + 3] = p.scale;
+    slopeAttr[i * 3] = p.dx;
+    slopeAttr[i * 3 + 1] = p.dz;
+    slopeAttr[i * 3 + 2] = 1;
   }
   geo.setAttribute('aFlora', new THREE.InstancedBufferAttribute(floraAttrArr, 4));
+  geo.setAttribute('aSlope', new THREE.InstancedBufferAttribute(slopeAttr, 3));
   mesh.instanceMatrix.needsUpdate = true;
 
   return { mesh, count: placements.length };
+}
+
+function rootFloraOnGrid(mesh: THREE.InstancedMesh, geometry: THREE.BufferGeometry): void {
+  const probe = groundProbe(geometry, true);
+  if (!probe) return;
+  const flora = mesh.geometry.getAttribute('aFlora');
+  const slope = mesh.geometry.getAttribute('aSlope');
+  for (let i = 0; i < mesh.count; ++i) {
+    const surface = probe(flora.getX(i), flora.getZ(i));
+    if (!surface) continue;
+    const root = surface.y - 0.032;
+    flora.setY(i, root);
+    slope.setXYZ(i, surface.dx, surface.dz, surface.sun);
+    mesh.instanceMatrix.array[i * 16 + 13] = root;
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  flora.needsUpdate = slope.needsUpdate = true;
 }
 
 function buildDriftShaftsMesh(
@@ -1537,7 +1833,7 @@ export function createLivingEcosystems(options: LivingEcosystemsOptions): Living
 
   const flockBuilt = buildFlockMesh(biome, profile, terrain, climate, atmo, rng);
   const marineBuilt = buildMarineMesh(profile, terrain, climate, atmo, rng);
-  const floraBuilt = buildFloraMesh(biome, profile, terrain, climate, atmo, rng);
+  const floraBuilt = buildFloraMesh(options, profile, atmo, rng);
   const driftBuilt = buildDriftShaftsMesh(profile, atmo, rng);
 
   const ownedMeshes: THREE.InstancedMesh[] = [];
@@ -1634,6 +1930,14 @@ export function createLivingEcosystems(options: LivingEcosystemsOptions): Living
     setVisible(visible: boolean): void {
       if (disposed) return;
       group.visible = Boolean(visible);
+    },
+
+    setGroundGeometry(geometry: THREE.BufferGeometry, addGroundCover?: GroundCover): void {
+      if (disposed || !floraBuilt.mesh) return;
+      // Pelagia replaces the grid at the pilot with a dense coastal patch
+      // that follows the analytical heights used at initial placement.
+      if (biome !== 'saturnia_spires') rootFloraOnGrid(floraBuilt.mesh, geometry);
+      if (biome !== 'calypso_canyon') addGroundCover?.(floraBuilt.mesh.geometry.getAttribute('aFlora'));
     },
 
     setMicroDetailVisible(visible: boolean): void {

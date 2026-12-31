@@ -26,10 +26,18 @@ import type { ClimateConfig } from '../sim/climate';
 import { TIER2_POIS, type Tier2PoiEntry } from '../sim/discoveryAtlas';
 import type { FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
-import type {
-  IceFractureState,
-  WorldInteractable,
-  WorldInteractableRegistry,
+import {
+  THIN_ICE_FLEX_FALLOFF,
+  THIN_ICE_FREEBOARD,
+  THIN_ICE_SEGMENTS,
+  THIN_ICE_SKIRT_DEPTH,
+  THIN_ICE_SKIRT_FLARE,
+  thinIceDeflection,
+  thinIceFlexRadius,
+  thinIceRadius,
+  type IceFractureState,
+  type WorldInteractable,
+  type WorldInteractableRegistry,
 } from '../sim/worldInteractions';
 import {
   CONTACT_AO_GLSL,
@@ -264,16 +272,29 @@ export const INTERACTABLE_EMISSIVE_FRAG = /* glsl */ `
     float progress = clamp(vCueState.x, 0.0, 1.0);
     float doneFlag = clamp(vCueState.y, 0.0, 1.0);
     float focusFlag = clamp(vCueState.z, 0.0, 1.0);
+    float engaged = clamp(vCueState.z - 1.0, 0.0, 1.0);
     float phaseOffset = vCueState.w;
 
-    float pulse = 0.72 + 0.28 * sin(uTime * 2.6 + phaseOffset * 6.28318);
+    float pulse = 0.72 + 0.28 * sin(uTime * 2.6 + max(phaseOffset, 0.0) * 6.28318);
     float lift = mix(0.55, 0.96, max(progress, focusFlag));
     float doneScale = mix(1.0, 0.42, doneFlag);
     float farFade = 1.0 - smoothstep(260.0, 680.0, vDistToCam);
 
-    vec3 doneTint = mix(vTint, vec3(0.45, 0.95, 0.72), doneFlag * 0.65);
+    // A focused tool only wakes the lamp. Casting the line or triggering a
+    // repeatable action lights its white core for the actual action window.
+    vec3 litTint = mix(vTint, vec3(0.88, 0.97, 1.0), engaged * 0.65 + progress * (1.0 - doneFlag) * 0.21);
+    vec3 doneTint = mix(litTint, vec3(0.45, 0.95, 0.72), doneFlag * 0.65);
     float gain = min(uMaxEmissive, pulse * lift * doneScale * uMaxEmissive);
     vec3 outCol = min(doneTint * mix(0.32, 1.0, farFade) * (0.35 + gain), vec3(uMaxEmissive));
+    if (phaseOffset < 0.0) {
+      // Recessed scales use the fourth channel for distance along the inlay.
+      // They fill and drain with the same progress as the instrument.
+      float h = -1.0 - phaseOffset;
+      float cell = abs(fract(h * 18.0) - 0.5);
+      float filled = max(engaged, smoothstep(h - 0.012, h + 0.012, progress));
+      float lens = mix(1.0 - 0.68 * smoothstep(0.32, 0.48, cell), 0.86, smoothstep(10.0, 35.0, vDistToCam));
+      outCol *= lens * mix(0.12 + 0.1 * focusFlag, 1.0, filled);
+    }
 
     vec3 fogged = evalAerialVolumetricFog(
       outCol,
@@ -446,33 +467,82 @@ export const BEACON_HALO_FRAG = /* glsl */ `
 export const THIN_ICE_VERT = /* glsl */ `
   attribute vec4 aCueState;
   attribute float aAO;
+  uniform vec4 uIceState[2];
+  uniform vec4 uIcePressure[2];
+  uniform vec2 uIceWake[2];
+  uniform float uTime;
 
   varying vec2 vLocalXZ;
   varying vec3 vTint;
   varying vec4 vIceMeta;
   varying vec3 vWorldPos;
-  varying vec3 vWorldNormal;
   varying float vVerticalAO;
+  varying vec2 vIceStress;
+  varying vec2 vIcePlate;
 
   void main() {
+    int slot = int(aCueState.x);
+    vec4 pressure = uIcePressure[slot];
+    vIceMeta = uIceState[slot];
     vLocalXZ = uv * 2.0 - 1.0;
     vTint = color;
-    vIceMeta = aCueState;
     vVerticalAO = aAO;
+    vIceStress = position.xz - pressure.xy;
 
-    float loadVal = clamp(aCueState.x, 0.0, 1.0);
-    float stateCode = aCueState.y;
-    float stressT = aCueState.z;
-
+    vec2 centre = aCueState.yz;
+    vec2 hash = fract(centre * vec2(.1031, .2794));
+    hash += dot(hash, hash.yx + 33.33);
+    float seed = fract((hash.x + hash.y) * hash.y);
     vec3 displaced = position;
-    float isWarning = smoothstep(0.5, 1.5, stateCode) * (1.0 - smoothstep(2.5, 3.0, stateCode));
-    float jitter = sin(stressT * 26.0 + position.x * 1.9 + position.z * 2.3) * 0.045 * loadVal * isWarning;
-    float sag = -0.02 * loadVal * loadVal * (1.0 - clamp(length(vLocalXZ), 0.0, 1.0));
-    displaced.y += jitter + sag;
-
+    // Finer fracture cells at the centre can bend more locally. All the
+    // vertices supporting the boots share the exact solver displacement.
+    float flex = 1.0 - smoothstep(vIceMeta.z, vIceMeta.z + ${THIN_ICE_FLEX_FALLOFF}, length(vIceStress));
+    float sag = pressure.z * flex;
+    displaced.y -= sag;
+    if (vIceMeta.y > 2.5) {
+      // A pressure wave flexes the edges. Small fragments rebound, while
+      // plates under the load continue down and clear the swimmer.
+      vec2 axis = centre - pressure.xy;
+      float r = length(axis);
+      vec2 radial = r > .001 ? axis / r : vec2(1., 0.);
+      vec2 across = vec2(radial.y, -radial.x);
+      float t = max(0., pressure.w - (.012 + .01 * seed) * r);
+      float split = 1.0 - exp(-4.2 * t);
+      float release = smoothstep(0., .23 + .21 * seed, t);
+      float nearLoad = 1. - smoothstep(.48, 1.86, r);
+      float crushed = 1. - smoothstep(1.3, 4.4, r);
+      float wedge = smoothstep(.18, .77, r) * crushed;
+      float kick = (1.38 + 2.53 * seed) * wedge;
+      float lift = t * max(0., kick - 4.91 * t);
+      float spin = (seed - .5) * (1.3 * split + 3.8 * lift);
+      float cs = cos(spin), sn = sin(spin);
+      vec2 q = mat2(cs, sn, -sn, cs) * (position.xz - centre);
+      q *= 1. - split * (.065 + .17 * seed + .29 * crushed);
+      float tilt = sin(10. * t + seed) * (.27 + 1.52 * wedge) * exp(-2.8 * t);
+      tilt += .075 * sin(53. * seed + 3.3 * uTime) + .14 * (seed - .5);
+      float pitch = clamp(tilt * split, -.94, .94);
+      float upright = sqrt(1. - pitch * pitch);
+      float along = dot(q, radial);
+      float depth = aCueState.w * split * (.144 + seed * .069);
+      // Spread displaced water into an equal-area annulus. The inner chips
+      // part more than the outside slabs, with a small aft push per stroke.
+      vec2 wake = uIceWake[slot];
+      float opening = 1.5 + .8 * length(wake);
+      float spread = sqrt(r * r + opening * opening) - r;
+      vec2 drift = radial * (.16 + seed * .52 + spread) + across * (.26 - .52 * seed);
+      drift -= .6 * wake * (1. - smoothstep(.48, 3.86, r));
+      displaced.xz = centre + q + split * drift + radial * (along * (upright - 1.) + depth * pitch);
+      float heave = .036 * sin(4.2 * uTime + seed * 26.9);
+      // Buoyancy checks the initial plunge. A free chip of this thickness
+      // rides about two centimetres above the mean water surface.
+      float plunge = .05 + .049 * seed + nearLoad * (.23 + .34 * seed);
+      float settled = heave - mix(plunge, .12, smoothstep(.38, 1.58, t));
+      displaced.y += lift + release * (sag + settled) + along * pitch - depth * upright;
+      vVerticalAO -= aCueState.w * .18;
+    }
+    vIcePlate = vec2(seed, position.y - displaced.y);
     vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
     vWorldPos = worldPos.xyz;
-    vWorldNormal = normalize(mat3(modelMatrix) * normal + vec3(0.0, 1e-6, 0.0));
     gl_Position = projectionMatrix * viewMatrix * worldPos;
   }
 `;
@@ -500,7 +570,8 @@ export const THIN_ICE_FRAG = /* glsl */ `
   varying vec3 vTint;
   varying vec4 vIceMeta;
   varying vec3 vWorldPos;
-  varying vec3 vWorldNormal;
+  varying vec2 vIceStress;
+  varying vec2 vIcePlate;
   varying float vVerticalAO;
 
   ${CONTACT_AO_GLSL}
@@ -598,40 +669,46 @@ export const THIN_ICE_FRAG = /* glsl */ `
     return sqrt(max(d2, 0.0001)) - sqrt(max(d1, 0.0001));
   }
 
+  float crystals(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f *= f * (3. - 2. * f);
+    vec4 n = fract((i.x + vec4(0., 1., 0., 1.)) * .1031 + (i.y + vec4(0., 0., 1., 1.)) * .1673);
+    n = fract((n * n + 33.33) * (n + 7.15));
+    return mix(mix(n.x, n.y, f.x), mix(n.z, n.w, f.x), f.y);
+  }
+
   void main() {
+    vec3 faceN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+    vec2 p = vWorldPos.xz;
+    float pixel = max(.001, max(length(dFdx(p)), length(dFdy(p))));
     if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
 
     float rNorm = length(vLocalXZ);
     float loadVal = clamp(vIceMeta.x, 0.0, 1.0);
     float stateCode = vIceMeta.y;
-    float stressT = vIceMeta.z;
-
-    vec3 iceN = normalize(vWorldNormal + vec3(0.0, 1e-6, 0.0));
-    if (!gl_FrontFacing) iceN = -iceN;
+    vec3 iceN = normalize(faceN + vec3(0.0, 1e-12, 0.0));
     float isSkirt = 1.0 - smoothstep(0.85, 0.96, abs(iceN.y));
     float skirtFade = smoothstep(0.46, 0.92, vVerticalAO);
-
-    // Keep top disc opaque out to the 0.90*R skirt join; fade skirt smoothly into water below.
     float discAlpha = mix(1.0, skirtFade, isSkirt);
     if (discAlpha < 0.02) discard;
 
-    float cellScale = 3.2;
-    vec2 cellUv = vWorldPos.xz * 0.24 + vLocalXZ * cellScale * 0.15;
+    // Stretched bubbles, wind-swept frost and cloudy inclusions. Keep the
+    // strata on their original plate as the upper crust breaks and tumbles.
+    vec2 strata = vLocalXZ * vIceMeta.w;
+    vec2 drift = mat2(.75, .66, -.66, .75) * strata;
+    float bands = crystals(drift * vec2(.77, 2.3));
+    float flecks = crystals(drift * vec2(8.4, 22.) + bands * 1.5);
+    float frost = .63 * bands + .37 * crystals(drift * 3.7 + flecks * .41);
+    float grain = (flecks - .5) * (1.0 - smoothstep(.018, .092, pixel));
+    float sugar = smoothstep(.76, .99, flecks) * (1.0 - smoothstep(.02, .062, pixel));
+    vec2 cellUv = strata * .41 + vec2(.081 * bands, .026 * grain);
     float edge = voronoiEdge(cellUv);
-    float fineEdge = voronoiEdge(cellUv * 2.2 + vec2(3.7, 1.9));
-
-    // Fracture state masks (0 intact, 1 warning, 2 cracking, 3 ruptured).
+    float fineEdge = voronoiEdge(cellUv * 2.47 + vec2(3.7, 1.9));
     float warnMask = smoothstep(0.5, 1.2, stateCode);
     float crackMask = smoothstep(1.5, 2.2, stateCode);
     float ruptMask = smoothstep(2.5, 3.0, stateCode);
 
-    // Ruptured ice drops out the center cavity so real fjord water shows beneath shards.
-    float cavityR = rNorm + (edge - 0.15) * 0.28;
-    if (ruptMask > 0.5 && cavityR < 0.62) {
-      discard;
-    }
-
-    // Localize Voronoi cracking radially around the load center (rNorm < 0.55) or active boot occluders.
     float bootLoc = 0.0;
     for (int oi = 0; oi < 2; oi++) {
       vec4 occ = uContactOccluders[oi];
@@ -641,30 +718,53 @@ export const THIN_ICE_FRAG = /* glsl */ `
         bootLoc = max(bootLoc, (1.0 - smoothstep(0.35, 3.4, dOcc)) * of);
       }
     }
-    float centerFocus = 1.0 - smoothstep(0.28, 0.82, rNorm);
+    float distanceM = length(vIceStress);
+    float centerFocus = 1. - smoothstep(.5, 2. + loadVal * 6.8, distanceM);
     float radialStress = max(centerFocus, bootLoc);
-    float crackLoc = clamp(
-      mix(radialStress * (0.35 + 0.65 * loadVal), 1.0, max(crackMask * 0.55, ruptMask * 0.82)),
-      0.0,
-      1.0
-    );
-
-    float baseCrackWidth = (0.014 + loadVal * 0.088 + crackMask * 0.052) * mix(0.25, 1.15, crackLoc);
-    float primaryCrack = (1.0 - smoothstep(0.0, max(0.004, baseCrackWidth), edge)) * smoothstep(0.08, 0.62, crackLoc);
-    float secondaryCrack = (1.0 - smoothstep(0.0, 0.022 + loadVal * 0.052, fineEdge)) * max(warnMask * 0.55, crackMask) * smoothstep(0.18, 0.72, crackLoc);
+    float crackLoc = clamp(radialStress * (.33 + .82 * loadVal) + ruptMask * .48, 0., 1.);
+    float baseCrackWidth = (.01 + .043 * loadVal + .025 * crackMask) * mix(.3, 1.12, crackLoc);
+    float primaryCrack = (1. - smoothstep(0., baseCrackWidth + .31 * pixel, edge)) * (.15 + .85 * crackLoc);
+    primaryCrack *= min(1., baseCrackWidth * 2.1 / pixel);
+    float secondaryCrack = (1. - smoothstep(.0, .025 + .018 * loadVal, fineEdge)) * (.12 + .59 * crackLoc);
+    secondaryCrack *= 1. - smoothstep(.024, .105, pixel);
+    // The first radial fractures start at the actual load point, including on
+    // an outside edge. Thin dark centres sit inside the compressed white rim.
+    float theta = atan(vIceStress.y + .0001, vIceStress.x);
+    float vein = abs(sin(theta * 3.5 + sin(3. * theta) * .67 + distanceM * .29 + bands * .39 + frost * .13));
+    float splinter = vein * max(.25, distanceM);
+    float radial = (1. - smoothstep(.008, .061 + pixel * 2.1, splinter)) * crackLoc * warnMask;
+    radial *= min(1., .033 / pixel) * (.82 + .18 * sin(2. * theta + 4. * bands));
+    primaryCrack = max(primaryCrack, radial);
     float crackTotal = clamp(primaryCrack + secondaryCrack, 0.0, 1.0) * (1.0 - isSkirt);
 
     vec3 fjordSkirtTint = vec3(0.06, 0.19, 0.27);
-    vec3 intactCol = mix(vTint * 0.72, vec3(0.66, 0.82, 0.90), smoothstep(0.20, 0.92, rNorm) * 0.68);
+    float roughRim = smoothstep(.69, 1., rNorm);
+    float opacityIce = clamp(.1 + .7 * frost + .23 * roughRim + grain * .14, 0., 1.);
+    vec3 intactCol = mix(vTint * vec3(.26, .48, .59), vec3(.55, .76, .88), opacityIce);
+    intactCol += sugar * vec3(.13, .15, .17);
+    intactCol *= .98 + (vIcePlate.x - .5) * (.045 + .15 * loadVal);
     intactCol = mix(intactCol, mix(fjordSkirtTint, intactCol, skirtFade), isSkirt);
 
-    float warnPulse = 0.5 + 0.5 * sin(uTime * 7.5 + stressT * 4.0);
-    vec3 crackGlow = mix(vec3(0.84, 0.93, 0.98), vec3(0.95, 0.68, 0.34), warnMask * (1.0 - crackMask) * 0.55 * warnPulse);
-    vec3 darkFissure = vec3(0.04, 0.11, 0.18);
-
-    vec3 iceCol = mix(intactCol, crackGlow, crackTotal * (0.28 + 0.26 * loadVal) * min(uMaxEmissive / 0.65, 1.0));
-    float fissureCore = (1.0 - smoothstep(0.0, max(0.003, baseCrackWidth * 0.52), edge)) * max(crackMask, ruptMask) * (1.0 - isSkirt);
-    iceCol = mix(iceCol, darkFissure, fissureCore * 0.85);
+    // A dark wet film appears around the pressure point as waves begin
+    // crossing the low edges. Suppress the chalky surface cracks underneath.
+    float wetFilm = smoothstep(.008, .135, vIcePlate.y) * (1. - isSkirt);
+    float wet = max(wetFilm, smoothstep(.64, .91, loadVal) * (1. - smoothstep(.4, 3.6, distanceM)));
+    discAlpha *= 1. - .42 * wetFilm;
+    float underside = smoothstep(.35, .95, -iceN.y);
+    intactCol = mix(intactCol, fjordSkirtTint, .47 * underside);
+    crackTotal *= (1. - .89 * underside) * (1. - .54 * wet) * (1. - .49 * ruptMask);
+    float warnPulse = .5 + .5 * sin(uTime * 7.5 + loadVal * 5.0);
+    vec3 crackGlow = mix(vec3(.74, .90, 1.), vec3(.95, .84, .72), warnMask * (1. - crackMask) * .42 * warnPulse);
+    vec3 darkFissure = vec3(.013, .058, .094);
+    vec3 iceCol = mix(intactCol, crackGlow, crackTotal * (.27 + .23 * loadVal) * min(uMaxEmissive / .65, 1.));
+    float core = max(1. - smoothstep(0., .35 * baseCrackWidth, edge), radial * (1. - smoothstep(0., .036, splinter)));
+    float fissureCore = core * (1. - isSkirt) * crackLoc * crackMask;
+    fissureCore *= (1. - smoothstep(.012, .043, pixel)) * (1. - underside) * (1. - .56 * ruptMask);
+    iceCol = mix(iceCol, darkFissure, .82 * fissureCore);
+    crackTotal *= (1. - .93 * fissureCore);
+    vec3 viewer = normalize(cameraPosition - vWorldPos);
+    iceCol *= 1. - .34 * wet;
+    iceN = normalize(iceN + (1. - isSkirt) * vec3(grain, 0., frost - .5) * .084);
 
     // Directional sun + hemisphere diffuse shading with near-cascade PCF shadow map and analytical boot contact AO.
     vec3 sunDirN = normalize(uSunDir + vec3(0.0, 1e-5, 0.0));
@@ -686,8 +786,12 @@ export const THIN_ICE_FRAG = /* glsl */ `
     vec3 sunDiff = uSunColor * (ndl * 0.95 * mix(0.28, 1.0, nearShadow) * mix(0.38, 1.0, contactAO));
     vec3 litIce = iceCol * (skyFill + sunDiff + vec3(0.06, 0.09, 0.12) * mix(0.45, 1.0, contactAO));
 
-    // Restrained crack glow and broken tilted rim around ruptured cavity, suppressed on the waterline skirt.
-    float shardRim = ruptMask * smoothstep(0.58, 0.66, cavityR) * (1.0 - smoothstep(0.70, 0.80, cavityR)) * (1.0 - isSkirt);
+    vec3 halfDir = normalize(viewer + sunDirN);
+    float gloss = pow(max(.001, dot(iceN, halfDir)), mix(49., 114., wet));
+    float fresnel = pow(1. - clamp(dot(iceN, viewer), 0., 1.), 4.);
+    litIce += nearShadow * contactAO * uSunColor * (.16 + .24 * wet) * gloss;
+    litIce = mix(litIce, uSkyHorizon, (.33 - .19 * wetFilm) * fresnel);
+    float shardRim = ruptMask * (roughRim * .16 + crackTotal * .21) * (1. - isSkirt);
     litIce += crackGlow * crackTotal * (0.20 + 0.22 * loadVal) * min(uMaxEmissive / 0.65, 1.0) * (1.0 - isSkirt);
     litIce += vec3(0.68, 0.86, 0.94) * shardRim * min(uMaxEmissive, 0.52) * (1.0 - isSkirt);
     litIce = mix(litIce, fjordSkirtTint, isSkirt * (1.0 - skirtFade) * 0.72);
@@ -709,13 +813,15 @@ export const THIN_ICE_FRAG = /* glsl */ `
       ${DEFAULT_AERIAL_FOG_MAX_OPACITY.toFixed(2)}
     );
 
-    float opacity = discAlpha * mix(0.72, 0.92, clamp(0.32 + crackTotal * 0.48 + ruptMask * 0.38, 0.0, 1.0));
+    float opacity = discAlpha * mix(.84, .98, clamp(opacityIce + crackTotal, 0., 1.));
     gl_FragColor = vec4(foggedIce, opacity);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
 // ---------------------------------------------------------------------------
-// Per-part PBR material tuples: [roughness, metalness, grainFlag/roleId, 0]
+// Per-part PBR material tuples: [roughness, metalness, grainFlag/roleId, surface detail]
 // ---------------------------------------------------------------------------
 
 type MatTuple = readonly [number, number, number, number];
@@ -728,6 +834,8 @@ const MAT_PAINTED_METAL: MatTuple = [0.46, 0.42, 0.15, 0.0];
 const MAT_BRUSHED_METAL: MatTuple = [0.30, 0.86, 0.0, 0.0];
 const MAT_BRASS_BRONZE: MatTuple = [0.32, 0.88, 0.0, 0.0];
 const MAT_SOLAR_GLASS: MatTuple = [0.16, 0.28, 0.0, 0.0];
+const MAT_ENAMEL: MatTuple = [0.44, 0.23, 0.6, 1];
+const MAT_SLATE: MatTuple = [0.91, 0.04, 1, 2];
 
 // ---------------------------------------------------------------------------
 // Geometry Building Helpers (pure build-time allocations only)
@@ -870,6 +978,30 @@ function solarRelayLocalToWorld(
   };
 }
 
+/** Six small flush strips on the actual planar faces of a hexagonal shaft.
+ * Keep the distance scale continuous through intervening collars. */
+function inlayGeometry(lo: number, r0: number, hi: number, r1: number, width: number) {
+  const pos: number[] = [];
+  const indices: number[] = [];
+  const apothem = Math.cos(Math.PI / 6);
+  for (let f = 0; f < 6; f++) {
+    const a = (f + 0.5) * Math.PI / 3;
+    const nx = Math.sin(a), nz = Math.cos(a);
+    for (const [h, r] of [[lo, r0], [hi, r1]]) {
+      const d = apothem * r + 0.007;
+      for (const u of [-width * 0.5, width * 0.5]) {
+        pos.push(nx * d + nz * u, h, nz * d - nx * u);
+      }
+    }
+    const i = f * 4;
+    indices.push(i, i + 1, i + 2, i + 2, i + 1, i + 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
 function buildPropGeometry(
   item: WorldInteractable,
   itemIndex: number,
@@ -913,6 +1045,23 @@ function buildPropGeometry(
       1.0,
       cue
     );
+  };
+
+  // Machine the outer profile as adjoining open bands. The buried skirt
+  // carries through the slope, and no hidden end caps consume triangles.
+  const band = (lo: number, r0: number, hi: number, r1: number, paint: number, mat: MatTuple) => {
+    const geo = new THREE.CylinderGeometry(r1, r0, hi - lo, 6, 1, true);
+    geo.deleteAttribute('normal'); // recalculate hard edges after expansion
+    addPart(solidParts, geo, paint, x, y + (lo + hi) * .5, z, 0, 0, 0, .77, 1, mat);
+  };
+  const scale = (lo: number, r0: number, hi: number, r1: number, width: number, start: number, end: number) => {
+    pushEmissive(inlayGeometry(lo, r0, hi, r1, width), item.colorHex, x, y, z);
+    const geo = emissiveParts[emissiveParts.length - 1];
+    const pos = geo.getAttribute('position'), state = geo.getAttribute('aCueState');
+    for (let i = 0; i < pos.count; i++) {
+      const h = (pos.getY(i) - y - lo) / (hi - lo);
+      state.setW(i, -1 - (start + h * (end - start)));
+    }
   };
 
   switch (item.kind) {
@@ -986,20 +1135,48 @@ function buildPropGeometry(
     }
 
     case 'gravity_monolith': {
-      addPart(solidParts, new THREE.CylinderGeometry(1.25, 1.75, baseDrop + 0.6, 6), 0x2f2d38, x, y - baseDrop * 0.5 + 0.3, z, 0, 0, 0, 0.62, 1.0, MAT_STONE);
-      addPart(solidParts, new THREE.CylinderGeometry(0.55, 1.15, 5.2, 6), 0x3b364d, x, y + 2.8, z, 0, 0, 0, 0.68, 1.0, MAT_STONE);
-      addPart(solidParts, new THREE.OctahedronGeometry(0.62, 0), 0x3e3a4d, x, y + 5.75, z, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
-      pushEmissive(new THREE.TorusGeometry(1.08, 0.08, 5, 16), item.colorHex, x, y + 2.4, z, Math.PI * 0.5, 0, 0);
+      // The two dressed slabs cradle the gravity coil. Both halves of the
+      // inlaid gauge read the same scanner hold, from foot to crown.
+      band(-baseDrop, 1.75, .39, 1.29, 0x787989, MAT_STONE);
+      band(.39, 1.29, .53, 1.12, 0xc1b58f, MAT_PAINTED_METAL);
+      band(.53, 1.12, .69, 1.08, 0x4e475b, MAT_SLATE);
+      band(.69, 1.08, 2.21, .93, 0x9391b0, MAT_SLATE);
+      band(2.21, .93, 2.31, 1.04, 0xc9af83, MAT_PAINTED_METAL);
+      pushEmissive(new THREE.CylinderGeometry(1.04, 1.04, .18, 6, 1, true), item.colorHex, x, y + 2.4, z);
+      band(2.49, 1.04, 2.59, .89, 0xc9af83, MAT_PAINTED_METAL);
+      band(2.59, .89, 5.22, .56, 0x8987aa, MAT_SLATE);
+      band(5.22, .56, 5.67, .34, 0xb0a7bb, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.OctahedronGeometry(.62), 0xc9bbef, x, y + 5.75, z, 0, 0, 0, .76, 1, MAT_ICE);
+      scale(.69, 1.08, 2.21, .93, .092, 0, .37);
+      scale(2.59, .89, 5.22, .56, .092, .37, 1);
       pushEmissive(new THREE.TorusGeometry(0.78, 0.065, 5, 16), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
       kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 1.48, colorHex: item.colorHex });
       break;
     }
 
     case 'tether_pylon': {
-      addPart(solidParts, new THREE.CylinderGeometry(0.72, 1.25, baseDrop + 0.8, 6), 0x424752, x, y - baseDrop * 0.5 + 0.4, z, 0, 0, 0, 0.64, 1.0, MAT_STONE);
-      addPart(solidParts, new THREE.CylinderGeometry(0.22, 0.48, anchorRelY + 0.4, 6), 0x707b94, x, y + (anchorRelY + 0.4) * 0.5, z, 0, 0, 0, 0.74, 1.0, MAT_BRUSHED_METAL);
-      addPart(solidParts, new THREE.TorusGeometry(0.58, 0.08, 6, 12), 0xb8c4dc, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0, 0.80, 1.0, MAT_BRUSHED_METAL);
-      pushEmissive(new THREE.TorusGeometry(0.62, 0.055, 5, 12), item.colorHex, x, y + anchorRelY - 0.9, z, Math.PI * 0.5, 0, 0);
+      // The moving gimbal remains concentric with the actual grapple catch.
+      // Four exposed tie rods transfer its load down to the compression shoe.
+      const a = anchorRelY;
+      band(-baseDrop, 1.25, .37, .78, 0x888fa0, MAT_STONE);
+      band(.37, .78, .46, .68, 0xc2c8d0, MAT_PAINTED_METAL);
+      band(.46, .68, .57, .68, 0x3c4658, MAT_PAINTED_METAL);
+      band(.57, .68, .72, .61, 0xff965b, MAT_PAINTED_METAL);
+      band(.72, .61, .86, .37, 0x627082, MAT_BRUSHED_METAL);
+      band(.86, .37, a - 1.03, .25, 0xe2dfd3, MAT_ENAMEL);
+      scale(.86, .37, a - 1.03, .25, .036, 0, 1);
+      band(a - 1.03, .25, a - .94, .49, 0x8392a9, MAT_PAINTED_METAL);
+      pushEmissive(new THREE.CylinderGeometry(.49, .49, .14, 6, 1, true), item.colorHex, x, y + a - .87, z);
+      band(a - .8, .49, a - .7, .49, 0xff965b, MAT_PAINTED_METAL);
+      band(a - .7, .49, a - .47, .22, 0xe2dfd3, MAT_PAINTED_METAL);
+      band(a - .47, .22, a + .38, .17, 0x8b9ab1, MAT_PAINTED_METAL);
+      for (let i = 0; i < 4; i++) {
+        const angle = (i + .5) * Math.PI / 2;
+        const dy = a - 1.61, rod = new THREE.CylinderGeometry(.036, .055, Math.hypot(.15, dy), 4, 1, true);
+        rod.rotateZ(Math.atan2(.15, dy)).rotateY(-angle);
+        addPart(solidParts, rod, 0xe19b63, x + .425 * Math.cos(angle), y + .65 + dy * .5,
+          z + .425 * Math.sin(angle), 0, 0, 0, .72, 1, MAT_PAINTED_METAL);
+      }
       pushEmissive(new THREE.SphereGeometry(0.22, 8, 6), item.colorHex, x, y + anchorRelY + 0.48, z);
       kinetics.push({ item, role: 'ring', localOffsetY: anchorRelY, scale: 1.0, colorHex: item.colorHex });
       break;
@@ -1251,83 +1428,99 @@ function buildBareTier2PoiPropGeometry(
   }
 }
 
-function buildThinIceGeometry(
-  patchItem: WorldInteractable,
-  patchIndex: number,
-  outGeos: THREE.BufferGeometry[],
-  spans: Span[],
-  cursor: { value: number }
-): void {
-  const radius = Math.max(4.0, patchItem.interactRadius * 0.95);
-  const topY = patchItem.pos.y + 0.14;
-  const phase = deterministicPhase(patchItem.id);
-  const harmonicRadiusMod = (theta: number): number =>
-    1.0 +
-    0.085 * Math.sin(3 * theta + phase * 6.283) +
-    0.055 * Math.cos(5 * theta - phase * 9.42) +
-    0.03 * Math.sin(7 * theta + phase * 4.1);
-
-  const raw = new THREE.CircleGeometry(radius, 48);
-  raw.rotateX(-Math.PI * 0.5);
-  const rawPos = raw.getAttribute('position');
-  for (let i = 0; i < rawPos.count; i++) {
-    const vx = rawPos.getX(i);
-    const vz = rawPos.getZ(i);
-    if (Math.hypot(vx, vz) <= 1e-4) continue;
-    const scale = harmonicRadiusMod(Math.atan2(vz, vx)) * 0.90;
-    rawPos.setX(i, vx * scale);
-    rawPos.setZ(i, vz * scale);
+/** Irregular plates share a continuous top until the fracture. Each piece
+ * carries its centre of mass for the rigid motion in THIN_ICE_VERT. Put the
+ * two sets of broken edges before and after the shared surface indices so
+ * the draw range can include either, both or neither without a new upload. */
+function buildThinIceGeometry(items: readonly WorldInteractable[]) {
+  const position: number[] = [], tint: number[] = [], uv: number[] = [];
+  const cues: number[] = [], ao: number[] = [], face: number[] = [];
+  const sides: number[][] = [[], []];
+  const n = THIN_ICE_SEGMENTS;
+  for (let patch = 0; patch < items.length; patch++) {
+    const p = items[patch], top = p.pos.y + THIN_ICE_FREEBOARD;
+    const lips = sides[patch];
+    const color = new THREE.Color(p.colorHex);
+    const seed = deterministicPhase(p.id);
+    // Smaller splinters in the middle of the sheet, broader slabs at the rim.
+    const bands = [0, .084, .2, .36, .53, .69, .87, 1];
+    const counts = [11, 15, 17, 20, 23, 25, 27];
+    const roughness = [0, .025, .045, .062, .065, .05, .042, 0];
+    const rings = bands.map((distance, band) => Array.from({ length: n }, (_, i) => {
+      const angle = -(i + .5) * Math.PI * 2 / n;
+      const jagged = Math.sin(i * 38.77 + band * 67.4 + seed * 6.28) * 130.57;
+      const jitter = (jagged - Math.floor(jagged) - .5) * roughness[band];
+      const r = distance + jitter;
+      const c = Math.cos(angle), s = Math.sin(angle);
+      const radius = r * thinIceRadius(p, angle);
+      return { x: radius * c, z: radius * s, c, s, r };
+    }));
+    let cx = 0, cz = 0;
+    function add(q: typeof rings[number][number], wall = false, bottom = false) {
+      const a = wall && bottom ? .45 : .92;
+      const flare = wall && bottom ? THIN_ICE_SKIRT_FLARE : 1;
+      const r = wall ? .82 : q.r;
+      const i = ao.length;
+      position.push(p.pos.x + q.x * flare, top - (wall && bottom ? THIN_ICE_SKIRT_DEPTH : 0), p.pos.z + q.z * flare);
+      uv.push(.5 + .5 * q.c * r, .5 + .5 * q.s * r);
+      tint.push(color.r * a, color.g * a, color.b * a);
+      ao.push(a);
+      cues.push(patch, cx, cz, !wall && bottom ? 1 : 0);
+      return i;
+    }
+    for (let band = counts.length - 1; band >= 0; band--) {
+      const count = counts[band], twist = band % 2 ? 1 : -1;
+      const edge = (i: number) => Math.floor(i * n / count) + band * 7 + n;
+      for (let cell = 0; cell < count; cell++) {
+        const start = edge(cell), end = edge(cell + 1);
+        const a = rings[band][start % n], b = rings[band + 1][(end + twist) % n];
+        const c = rings[band][end % n], d = rings[band + 1][(start + twist) % n];
+        cx = p.pos.x + (a.x + b.x + c.x + d.x) * .25;
+        cz = p.pos.z + (a.z + b.z + c.z + d.z) * .25;
+        let inner = 0, outer = 0, lowerIn = 0, lowerOut = 0, rim = 0, heel = 0;
+        for (let k = start; k <= end; k++) {
+          const inside = rings[band][k % n], outside = rings[band + 1][(k + twist) % n];
+          const i = add(inside), j = add(outside);
+          const bi = band || k === start || k === end ? add(inside, false, true) : 0;
+          const bj = add(outside, false, true);
+          if (k !== start) {
+            // Always take the radial diagonal. A long diagonal can cross a
+            // jagged boundary as its pitch increases, inverting a triangle.
+            if (twist > 0) {
+              face.push(outer, j, i, inner, outer, i);
+            } else {
+              face.push(inner, outer, j);
+              if (band) face.push(inner, j, i);
+            }
+            if (band) lips.push(inner, i, bi, inner, bi, lowerIn);
+            if (band !== counts.length - 1) lips.push(outer, lowerOut, bj, outer, bj, j);
+          }
+          if (k === start || k === end) lips.push(i, j, bj, i, bj, bi);
+          lowerIn = bi;
+          lowerOut = bj;
+          if (band === counts.length - 1) {
+            const topEdge = add(outside, true), toe = add(outside, true, true);
+            if (k !== start) face.push(rim, heel, toe, rim, toe, topEdge);
+            rim = topEdge;
+            heel = toe;
+          }
+          inner = i;
+          outer = j;
+        }
+      }
+    }
   }
-  rawPos.needsUpdate = true;
-  raw.translate(patchItem.pos.x, topY, patchItem.pos.z);
-
-  const stateCode = fractureStateToCode(patchItem.fractureState);
-  // Match top disc AO (0.92) to the skirt top rim AO (0.92) so tint and opacity meet seamlessly.
-  const painted = paintGeometry(
-    raw,
-    patchItem.colorHex,
-    0.92,
-    0.92,
-    [patchItem.fractureLoad, stateCode, patchItem.stressTimer, radius]
-  );
-  let totalVerts = painted.getAttribute('position').count;
-  outGeos.push(painted);
-
-  // Solid translucent ice-slab rim skirt anchoring the floating floe down through mean water level.
-  const skirtHeight = 0.55;
-  const skirtRaw = new THREE.CylinderGeometry(radius * 0.9, radius * 0.96, skirtHeight, 48, 1, true);
-  const skPos = skirtRaw.getAttribute('position');
-  const skUv = skirtRaw.getAttribute('uv');
-  for (let i = 0; i < skPos.count; i++) {
-    const vx = skPos.getX(i);
-    const vz = skPos.getZ(i);
-    const len = Math.hypot(vx, vz) || 1;
-    // Map skirt UVs to rNorm=0.82 so discAlpha stays 1.0 and rim survives cavity rupture.
-    skUv.setXY(i, 0.5 + (vx / len) * 0.41, 0.5 + (vz / len) * 0.41);
-    const scale = harmonicRadiusMod(Math.atan2(vz, vx));
-    skPos.setX(i, vx * scale);
-    skPos.setZ(i, vz * scale);
-  }
-  skPos.needsUpdate = true;
-  skUv.needsUpdate = true;
-  skirtRaw.computeVertexNormals();
-  skirtRaw.translate(patchItem.pos.x, topY - skirtHeight * 0.5, patchItem.pos.z);
-  const paintedSkirt = paintGeometry(
-    skirtRaw,
-    patchItem.colorHex,
-    0.45,
-    0.92,
-    [patchItem.fractureLoad, stateCode, patchItem.stressTimer, radius]
-  );
-  totalVerts += paintedSkirt.getAttribute('position').count;
-  outGeos.push(paintedSkirt);
-
-  spans.push({
-    itemIndex: patchIndex,
-    startVert: cursor.value,
-    vertCount: totalVerts,
-  });
-  cursor.value += totalVerts;
+  const result = new THREE.BufferGeometry();
+  result.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  result.setAttribute('color', new THREE.Float32BufferAttribute(tint, 3));
+  result.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  result.setAttribute('aCueState', new THREE.Float32BufferAttribute(cues, 4));
+  result.setAttribute('aAO', new THREE.Float32BufferAttribute(ao, 1));
+  result.setIndex(sides[0].concat(face, sides[1]));
+  result.setDrawRange(sides[0].length, face.length);
+  result.computeBoundingSphere();
+  result.boundingSphere!.radius += 4;
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1400,8 +1593,13 @@ function buildBeaconStrobeGeometry(): THREE.BufferGeometry {
  * encoding `[roughness, metalness, roleCode, 0]` in `aCueState` (preserved by
  * `mergeStaticGeometries`). Instances mask strictly to their own `aKineticRole`.
  */
-function buildKineticRolesGeometry(): THREE.BufferGeometry {
+function buildKineticRolesGeometry(kinetics: readonly KineticSpec[]): THREE.BufferGeometry {
+  // Role membership is fixed for this world. Pack used shapes first so an
+  // all-gimbal scene never submits clappers, windsocks or buoy lanterns.
+  const used = new Set(kinetics.map(k => k.role));
   const parts: THREE.BufferGeometry[] = [];
+  const unused: THREE.BufferGeometry[] = [];
+  let drawn = 0;
   const pushKineticPart = (
     geo: THREE.BufferGeometry,
     colorHex: number,
@@ -1415,12 +1613,14 @@ function buildKineticRolesGeometry(): THREE.BufferGeometry {
     metalness: number,
     role: KineticRole
   ) => {
-    addPart(parts, geo, colorHex, px, py, pz, rx, ry, rz, 0.78, 1.0, [
+    const needed = used.has(role);
+    const count = addPart(needed ? parts : unused, geo, colorHex, px, py, pz, rx, ry, rz, 0.78, 1.0, [
       roughness,
       metalness,
       KINETIC_ROLE_CODE[role],
       0,
     ]);
+    if (needed) drawn += count;
   };
 
   // Role 0: Windsock — steel mouth collar, swivel wire struts, 4 open tapered orange/cream frustums along +Z
@@ -1519,7 +1719,9 @@ function buildKineticRolesGeometry(): THREE.BufferGeometry {
     );
   }
 
+  parts.push(...unused);
   const merged = mergeStaticGeometries(parts);
+  merged.setDrawRange(0, drawn);
   for (const p of parts) p.dispose();
   return merged;
 }
@@ -1568,6 +1770,7 @@ function applyPbrFogClipPatch(
     } else if (!opts.isKinetic) {
       shader.uniforms.uContactOccluders = contactAOUniforms.uContactOccluders;
       shader.uniforms.uContactFade = contactAOUniforms.uContactFade;
+      shader.uniforms.uBootAxis = contactAOUniforms.uBootAxis;
       if (useNearShadow && opts.nearShadowUniforms) {
         shader.uniforms.uNearSunShadowMap = opts.nearShadowUniforms.uNearSunShadowMap;
         shader.uniforms.uNearSunShadowMatrix = opts.nearShadowUniforms.uNearSunShadowMatrix;
@@ -1774,6 +1977,32 @@ if (wiStoneW > 0.5) {
   diffuseColor.rgb *= mix(0.80, 1.18, strata * 0.42 + stC * 0.30 + microSun * 0.28);
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb * 1.12, uSkyHorizon * 0.72, 0.42), dustTop * 0.52);
 }
+// Each flank has its own rebates and edge wear. Filter the small fasteners
+// and saw cuts out before they fall below one pixel during a fast approach.
+if (vWiMat.w > 0.5 && abs(wiN.y) < 0.72) {
+  vec2 wiFace = vec2(vWiUv.x * 6.0, vWiUv.y);
+  vec2 wiPixel = fwidth(wiFace);
+  float wiFine = 1.0 - smoothstep(0.035, 0.14, wiPixel.x + wiPixel.y);
+  float wiSide = abs(fract(wiFace.x) - 0.5);
+  float wiEnd = 0.5 - abs(wiFace.y - 0.5);
+  float wiEdge = smoothstep(0.446, 0.497, wiSide) * wiFine;
+  float wiJoint = (1.0 - smoothstep(0.006, 0.025, wiEnd)) * wiFine;
+  if (vWiMat.w < 1.5) {
+    float wiSlot = 1.0 - smoothstep(0.08, 0.115 + wiPixel.x, wiSide);
+    float wiBoltDist = length(vec2(wiSide - 0.29, (wiEnd - 0.046) * 6.0));
+    float wiBolt = (1.0 - smoothstep(0.021, 0.045, wiBoltDist)) * wiFine;
+    float wiCuff = 1.0 - smoothstep(0.058, 0.07 + wiPixel.y, wiEnd);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.066, 0.084, 0.12), max(0.74 * wiCuff, 0.84 * wiSlot));
+    diffuseColor.rgb += vec3(0.39, 0.44, 0.48) * wiBolt;
+  } else {
+    float wiFlute = 1.0 - smoothstep(0.11, 0.136 + wiPixel.x, wiSide);
+    float wiLip = 1.0 - smoothstep(0.0, 0.022, abs(wiSide - 0.17));
+    float wiLode = wiNoise2(vec2(wiFace.x * 1.5, vWiWorldPos.y * 9.0 + wiSide * 2.1));
+    diffuseColor.rgb *= (1.0 - 0.84 * wiFlute) * (0.74 + 0.44 * wiLode);
+    diffuseColor.rgb += vec3(0.31, 0.22, 0.12) * wiLip * wiFine;
+  }
+  diffuseColor.rgb *= 1.0 + 0.33 * wiEdge - 0.71 * wiJoint;
+}
 // Recessed photovoltaic cell grid & fine silver busbars on solar relay panels.
 float wiSolarW = step(vWiMat.x, 0.18) * step(0.22, vWiMat.y) * step(vWiMat.y, 0.35);
 if (wiSolarW > 0.5 && wiN.y > 0.45) {
@@ -1812,7 +2041,16 @@ roughnessFactor = clamp(wiBaseRough, 0.08, 1.0);
 metalnessFactor = clamp(vWiMat.y, 0.0, 1.0);
 `;
 
-    const fogFragPatch = /* glsl */ `outgoingLight = wiApplyAerialFog(outgoingLight, vWiWorldPos);
+    const fogFragPatch = /* glsl */ `
+${opts.isKinetic ? '' : `
+// Broad sky return gives dark turned steel a horizon and lets stone retain
+// its albedo when an entire valley is shaded. Contact shading is in albedo.
+vec3 wiSkyRay = reflect(-normalize(cameraPosition - vWiWorldPos + vec3(0.0, 1e-6, 0.0)), wiN);
+float wiHemi = mix(0.48 + 0.31 * wiN.y, 0.2 + 0.8 * smoothstep(-0.35, 0.22, wiSkyRay.y), metalnessFactor);
+vec3 wiBounce = vec3(0.055, 0.061, 0.07) + uSkyHorizon * 0.09;
+outgoingLight += diffuseColor.rgb * wiBounce * wiHemi;
+`}
+outgoingLight = wiApplyAerialFog(outgoingLight, vWiWorldPos);
 #include <opaque_fragment>`;
 
     shader.fragmentShader = shader.fragmentShader
@@ -1918,11 +2156,8 @@ export function buildWorldInteractionsVisual(
 
   const solidParts: THREE.BufferGeometry[] = [];
   const emissiveParts: THREE.BufferGeometry[] = [];
-  const thinIceParts: THREE.BufferGeometry[] = [];
   const emissiveSpans: Span[] = [];
-  const thinIceSpans: Span[] = [];
   const emissiveCursor = { value: 0 };
-  const thinIceCursor = { value: 0 };
   const kinetics: KineticSpec[] = [];
   const grappleItems: WorldInteractable[] = [];
   const beaconItems: WorldInteractable[] = [];
@@ -1932,10 +2167,8 @@ export function buildWorldInteractionsVisual(
   for (let i = 0; i < registry.items.length; i++) {
     const item = registry.items[i];
     if (item.kind === 'thin_ice_patch') {
-      const idx = thinIceItems.length;
       thinIceItems.push(item);
       thinIceStateById.set(item.id, item.fractureState);
-      buildThinIceGeometry(item, idx, thinIceParts, thinIceSpans, thinIceCursor);
       continue;
     }
 
@@ -2115,7 +2348,7 @@ export function buildWorldInteractionsVisual(
   // 5. Instanced distinct per-role kinetic details (windsock / bell / ring / anemometer / buoy_flash)
   let kineticMesh: THREE.InstancedMesh | null = null;
   if (kinetics.length > 0) {
-    const kGeo = buildKineticRolesGeometry();
+    const kGeo = buildKineticRolesGeometry(kinetics);
     const roleData = new Float32Array(kinetics.length);
     for (let i = 0; i < kinetics.length; i++) {
       roleData[i] = KINETIC_ROLE_CODE[kinetics[i].role];
@@ -2158,19 +2391,58 @@ export function buildWorldInteractionsVisual(
 
   // 6. Dedicated Borealis thin-ice fracture shader mesh
   let thinIceMaterial: THREE.ShaderMaterial | null = null;
-  let thinIceAttr: THREE.BufferAttribute | null = null;
-  if (thinIceParts.length > 0) {
-    const mergedIce = mergeStaticGeometries(thinIceParts);
-    for (const p of thinIceParts) p.dispose();
-    thinIceAttr = mergedIce.getAttribute('aCueState') as THREE.BufferAttribute;
+  let iceGeometry: THREE.BufferGeometry | null = null;
+  let closedStart = 0, closedEnd = 0;
+  const iceStates: THREE.Vector4[] = [];
+  const pressures: THREE.Vector4[] = [];
+  const wakes: THREE.Vector2[] = [];
+  let lastIceTime: number | undefined;
+  function syncThinIce(time?: number) {
+    if (!iceGeometry) return;
+    const dt = time === undefined || lastIceTime === undefined ? 0 : time - lastIceTime;
+    lastIceTime = time;
+    for (let i = 0; i < thinIceItems.length; i++) {
+      const p = thinIceItems[i];
+      thinIceStateById.set(p.id, p.fractureState);
+      const x = p.ice?.x ?? p.pos.x, z = p.ice?.z ?? p.pos.z;
+      const code = fractureStateToCode(p.fractureState);
+      let age = p.ice?.ruptureAgeSec ?? 0;
+      // A vehicle swap suspends the foot solver. Finish settling any
+      // airborne chips on the simulation clock, including across pauses.
+      if (code === 3 && iceStates[i].y === 3 && dt >= 0) {
+        age = Math.min(8, Math.max(age, pressures[i].w + dt));
+      }
+      iceStates[i].set(p.fractureLoad, code, thinIceFlexRadius(p), p.interactRadius);
+      pressures[i].set(x, z, thinIceDeflection(p.fractureLoad), age);
+      wakes[i].set(p.ice?.wakeX ?? 0, p.ice?.wakeZ ?? 0);
+    }
+    const first = iceStates[0].y === 3 ? 0 : closedStart;
+    const end = iceStates[1].y === 3 ? iceGeometry.index!.count : closedEnd;
+    iceGeometry.setDrawRange(first, end - first);
+  }
+  if (thinIceItems.length > 0) {
+    const mergedIce = buildThinIceGeometry(thinIceItems);
+    iceGeometry = mergedIce;
+    closedStart = mergedIce.drawRange.start;
+    closedEnd = closedStart + mergedIce.drawRange.count;
+    for (let i = 0; i < 2; i++) {
+      iceStates.push(new THREE.Vector4());
+      pressures.push(new THREE.Vector4());
+      wakes.push(new THREE.Vector2());
+    }
+    syncThinIce();
     thinIceMaterial = new THREE.ShaderMaterial({
       vertexShader: THIN_ICE_VERT,
       fragmentShader: THIN_ICE_FRAG,
       vertexColors: true,
       transparent: true,
-      depthWrite: false,
+      depthWrite: true,
+      forceSinglePass: true,
       side: THREE.DoubleSide,
       uniforms: {
+        uIceState: { value: iceStates },
+        uIcePressure: { value: pressures },
+        uIceWake: { value: wakes },
         uTime: { value: 0 },
         uMaxEmissive: { value: maxEmissive },
         uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
@@ -2190,6 +2462,7 @@ export function buildWorldInteractionsVisual(
         uNearShadowRadius: nearShadowUniforms.uNearShadowRadius,
         uContactOccluders: contactAOUniforms.uContactOccluders,
         uContactFade: contactAOUniforms.uContactFade,
+        uBootAxis: contactAOUniforms.uBootAxis,
       },
     });
     const iceMesh = new THREE.Mesh(mergedIce, thinIceMaterial);
@@ -2243,9 +2516,12 @@ export function buildWorldInteractionsVisual(
       for (let s = 0; s < emissiveSpans.length; s++) {
         const span = emissiveSpans[s];
         const it = registry.items[span.itemIndex];
-        const prog = clamp(it.progress, 0, 1);
+        // Instant repeatable actions retain a simulation progress of 1
+        // after use. Their visual acknowledgement lasts only the cooldown.
+        const prog = it.requiredDurationSec > 0 || it.completed ? clamp(it.progress, 0, 1) : 0;
         const done = it.completed ? 1 : 0;
-        const focus = it.id === activeInteractableId || it.id === activeGrappleAnchorId ? 1 : 0;
+        const engaged = it.id === activeGrappleAnchorId || (!it.completed && it.cooldownSec > 0);
+        const focus = !it.active ? 0 : engaged ? 2 : it.id === activeInteractableId ? 1 : 0;
         const base = span.startVert * 4;
         if (
           Math.abs(arr[base] - prog) > 0.002 ||
@@ -2366,34 +2642,7 @@ export function buildWorldInteractionsVisual(
       kineticMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Update thin-ice Voronoi fracture shader states in place.
-    if (thinIceAttr) {
-      const arr = thinIceAttr.array as Float32Array;
-      let dirty = false;
-      for (let s = 0; s < thinIceSpans.length; s++) {
-        const span = thinIceSpans[s];
-        const patchItem = thinIceItems[span.itemIndex];
-        thinIceStateById.set(patchItem.id, patchItem.fractureState);
-        const load = clamp(patchItem.fractureLoad, 0, 1);
-        const code = fractureStateToCode(patchItem.fractureState);
-        const stress = patchItem.stressTimer;
-        const base = span.startVert * 4;
-        if (
-          Math.abs(arr[base] - load) > 0.002 ||
-          arr[base + 1] !== code ||
-          Math.abs(arr[base + 2] - stress) > 0.01
-        ) {
-          dirty = true;
-          for (let v = 0; v < span.vertCount; v++) {
-            const idx = (span.startVert + v) * 4;
-            arr[idx] = load;
-            arr[idx + 1] = code;
-            arr[idx + 2] = stress;
-          }
-        }
-      }
-      if (dirty) thinIceAttr.needsUpdate = true;
-    }
+    syncThinIce(t);
   };
 
   const setContactOccluders = (input: ContactOccludersInput): void => {

@@ -159,6 +159,23 @@ describe('Formation Flight School detents 4-9 & O vs speeder/on-foot keys', () =
     }
   });
 
+  it('retains held movement during a surface mount without buffering actions or flight commands', () => {
+    for (const target of ['on_foot', 'hoverboard', 'windsurf'] as const) {
+      const mid = createDefaultInputRouterContext({ mode: 'boarding', boardingTarget: target });
+      const ready = createDefaultInputRouterContext({ mode: target });
+      for (const code of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowRight', 'ArrowUp', 'ShiftLeft', 'ShiftRight']) {
+        const action = routeKeyDown(code, mid).action;
+        expect(action).toEqual(routeKeyDown(code, ready).action);
+        expect(action).not.toBe('none');
+      }
+      for (const code of ['Digit4', 'KeyO', 'Digit7', 'Space', 'KeyF', 'KeyC', 'KeyQ', 'ControlLeft']) {
+        expect(routeKeyDown(code, mid).action).toBe('none');
+      }
+      expect(routeKeyDown('KeyW', { ...mid, isMetaHeld: true }).action).toBe('none');
+      expect(routeKeyDown('KeyW', { ...mid, boardingTarget: 'aircraft' }).action).toBe('none');
+    }
+  });
+
   it('suppresses mode-switch keys during boarding, Ctrl/Meta chords, and key repeats', () => {
     const boarding = createDefaultInputRouterContext({ mode: 'boarding' });
     for (const code of ['Digit4', 'Digit5', 'Digit7', 'KeyO']) {

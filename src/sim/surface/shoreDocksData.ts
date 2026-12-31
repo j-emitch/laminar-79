@@ -602,6 +602,23 @@ function getBiomeDockSeeds(biome: TerrainBiomeId): readonly DockSeed[] {
   }
 }
 
+/** Approximate location for staging nearby scenery before the shoreline is sampled. */
+export function getPrimaryDockOrigin(biome: TerrainBiomeId): { x: number; z: number } | undefined {
+  const seed = getBiomeDockSeeds(biome)[0];
+  if (!seed) return;
+  return seed.mode === 'anchor'
+    ? { x: seed.x, z: seed.z }
+    : { x: seed.originX, z: seed.originZ };
+}
+
+/** Fixed pads have a known footprint before any shoreline raycasts. */
+export function getFixedDockFootprint(biome: TerrainBiomeId) {
+  const seed = getBiomeDockSeeds(biome)[0];
+  if (seed?.mode !== 'anchor') return;
+  const { x, z, widthM, lengthM, yawRad } = seed;
+  return { x, z, widthM, lengthM, yawRad };
+}
+
 function resolveWaterLevelAt(terrain: TerrainField, climate: ClimateConfig, x: number, z: number): number {
   const tw = terrain.waterHeightAt(x, z);
   if (tw > -900) return tw;

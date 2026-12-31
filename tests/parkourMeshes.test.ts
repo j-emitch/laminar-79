@@ -1193,3 +1193,30 @@ describe('parkourMeshes', () => {
     handle.dispose();
   });
 });
+
+it('compresses only the launched spring without lifting its foundation or restarting the stroke', () => {
+  const springs = makeAllKindsPieces({ copies: 2 }).filter(p => p.kind === 'springboard');
+  const handle = buildParkourMeshes(springs);
+  try {
+    const mesh = handle.getMeshForKind('springboard')!;
+    const matrices = mesh.instanceMatrix.array;
+    const rest = matrices.slice();
+    const bottom = (index: number) => matrices[index * 16 + 13] - matrices[index * 16 + 5] * .5;
+    const base = bottom(1);
+    handle.update(.016, null, springs[1].id);
+    expect(matrices.slice(0, 16)).toEqual(rest.slice(0, 16));
+    expect(bottom(1)).toBeCloseTo(base, 4);
+    expect(rest[21] - matrices[21]).toBeCloseTo(.135, 4);
+    handle.update(.05, null, springs[1].id);
+    expect(matrices[21]).toBeGreaterThan(rest[21] - .04);
+    for (let frame = 0; frame < 30; frame++) handle.update(.016, null, springs[1].id);
+    expect(matrices).toEqual(rest);
+    const version = mesh.instanceMatrix.version;
+    handle.update(.016);
+    expect(mesh.instanceMatrix.version).toBe(version);
+    handle.update(.016, null, springs[1].id);
+    expect(rest[21] - matrices[21]).toBeCloseTo(.135, 4);
+  } finally {
+    handle.dispose();
+  }
+});

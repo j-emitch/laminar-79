@@ -328,6 +328,7 @@ describe('R16 mirror-clear HUD scaling, compound mode hints, contrast, toast dis
       lastAlertTopPct: number;
       lastDirVis: boolean;
       lastDirStage: string;
+      lastDirCat: string;
       lastDirSuppressed: boolean;
       isAlertStackVisible: () => boolean;
       applyMarkerExclusionZones: (
@@ -347,6 +348,17 @@ describe('R16 mirror-clear HUD scaling, compound mode hints, contrast, toast dis
     internal.lastDirVis = true;
     internal.lastDirStage = 'hero';
     internal.lastDirSuppressed = false;
+    // The arrival card belongs to the upper-left instruments. A marker at
+    // boresight must stay on its bearing as the card appears and recedes.
+    internal.lastDirCat = 'WORLD ENTRY';
+    const entryMarker = { x: 640, y: 200, halfW: 54, topExtent: 14, botExtent: 38 };
+    internal.applyMarkerExclusionZones(entryMarker, 1280, 720, 188);
+    expect(entryMarker).toEqual(marker);
+    const behindCard = { ...entryMarker, x: 370, y: 110 };
+    internal.applyMarkerExclusionZones(behindCard, 1280, 720, 188);
+    expect(behindCard.y - behindCard.topExtent).toBeGreaterThanOrEqual(56 + 56 + 108);
+
+    internal.lastDirCat = 'HAZARD';
     const heroMarker = { x: 640, y: 200, halfW: 54, topExtent: 14, botExtent: 38 };
     internal.applyMarkerExclusionZones(heroMarker, 1280, 720, 188);
     expect(heroMarker.y).toBeCloseTo(720 * 0.54625, 2);

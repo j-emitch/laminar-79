@@ -1,3 +1,4 @@
+import { receiveSurfaceLighting, type SurfaceLighting } from '../render/surface/surfaceLighting';
 import * as THREE from 'three';
 import { CLOUD_WIND_VX, CLOUD_WIND_VZ, type ClimateConfig } from '../sim/climate';
 import { clamp } from '../sim/math';
@@ -117,11 +118,12 @@ function createStripedWindSockGeometry(
 function createBrushedAlloyDeckTexture(disposables: Array<{ dispose(): void }>): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = 1024;
+  canvas.height = 1024;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
+  ctx.scale(4, 4);
   ctx.fillStyle = '#8b96a0';
   ctx.fillRect(0, 0, 256, 256);
 
@@ -132,9 +134,39 @@ function createBrushedAlloyDeckTexture(disposables: Array<{ dispose(): void }>):
     ctx.fillRect(0, y, 256, 1);
   }
 
+  // Temper variation and inset inspection panels. Keep wear deterministic
+  // so switching worlds never repaints the same pad.
+  let seed = 79;
+  function noise(): number {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  for (let y = 0; y < 256; y += 64) {
+    for (let x = 0; x < 256; x += 64) {
+      ctx.fillStyle = 'rgba(22,40,42,' + noise() * 0.24 + ')';
+      ctx.fillRect(x, y, 64, 64);
+      ctx.fillStyle = '#aeb9b9';
+      ctx.fillRect(x + 1, y + 1, 62, 0.6);
+      ctx.fillRect(x + 1, y + 1, 0.6, 62);
+      // Recessed drainage slots, with a narrow highlight on the lip.
+      if (noise() > 0.62) {
+        for (let row = 0; row < 5; row++) {
+          ctx.fillStyle = '#b2b8af';
+          ctx.fillRect(x + 15, y + 10.5 + row * 2.3, 34, 1.4);
+          ctx.fillStyle = '#273434';
+          ctx.fillRect(x + 15, y + 10 + row * 2.3, 34, 1.2);
+        }
+      }
+    }
+  }
+  for (let i = 0; i < 4200; i++) {
+    ctx.fillStyle = i % 2 ? 'rgba(232,229,211,.18)' : 'rgba(35,22,9,.12)';
+    ctx.fillRect(noise() * 256, noise() * 256, 0.2 + 5 * noise() ** 5, 0.32);
+  }
+
   // Modular bolted deck-plate grid seams
   ctx.strokeStyle = 'rgba(42, 49, 58, 0.42)';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 0.85;
   for (let p = 0; p < 256; p += 64) {
     ctx.beginPath();
     ctx.moveTo(p, 0);
@@ -158,6 +190,7 @@ function createBrushedAlloyDeckTexture(disposables: Array<{ dispose(): void }>):
   }
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -169,11 +202,12 @@ function createBrushedAlloyDeckTexture(disposables: Array<{ dispose(): void }>):
 function createPadMarkingTexture(disposables: Array<{ dispose(): void }>): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = 1024;
+  canvas.height = 1024;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
+  ctx.scale(4, 4);
   ctx.clearRect(0, 0, 256, 256);
 
   // Outer hazard-orange ring (sub-bloom)
@@ -197,8 +231,23 @@ function createPadMarkingTexture(disposables: Array<{ dispose(): void }>): THREE
   ctx.fillRect(88, 76, 18, 104);
   ctx.fillRect(150, 76, 18, 104);
   ctx.fillRect(102, 118, 52, 20);
+  // Heading index, paired approach bars and worn gaps in the pad paint.
+  for (let i = 0; i < 48; i++) {
+    const angle = i * Math.PI / 24;
+    const r = i % 4 === 0 ? 8 : 3;
+    ctx.strokeStyle = i % 4 === 0 ? '#ede1bd' : '#b9b09b';
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    ctx.moveTo(128 + 102 * Math.cos(angle), 128 + 102 * Math.sin(angle));
+    ctx.lineTo(128 + (102 - r) * Math.cos(angle), 128 + (102 - r) * Math.sin(angle));
+    ctx.stroke();
+  }
+  for (let i = 0; i < 980; i++) {
+    ctx.clearRect((i * 47.51) % 256, (i * i * 0.773) % 256, 0.5 + (i % 14) * 0.45, 0.34);
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   disposables.push(tex);
@@ -269,7 +318,8 @@ export function updateShoreDocks(
 export function buildShoreDocksGroup(
   docks: readonly LandingDockDef[],
   climate: ClimateConfig,
-  disposables: Array<{ dispose(): void }>
+  disposables: Array<{ dispose(): void }>,
+  lighting?: SurfaceLighting,
 ): THREE.Group {
   const root = new THREE.Group();
   root.name = 'shore_docks';
@@ -306,8 +356,8 @@ export function buildShoreDocksGroup(
     const spanRows = Math.max(2, Math.floor(p.flatLen / 11) + 1);
     // Side pairs along flat deck + extra mid-deck stiffening row for wide aircraft pads.
     pilingCount += spanRows * (dock.widthM >= 24 ? 3 : 2);
-    // Two long side curbs + two recessed edge girders.
-    curbCount += 2;
+    // Two rubbing strips, two longitudinal girders and a cap per pile row.
+    curbCount += 4 + spanRows;
     const bollardRows = Math.max(2, Math.floor(p.flatLen / 12) + 1);
     bollardCount += bollardRows * 2;
     // Left & right guide strip LEDs along flat deck + ramp edge markers + centerline lead-in ticks.
@@ -318,7 +368,7 @@ export function buildShoreDocksGroup(
   // --- Shared Geometries (pushed into disposables once) ---
   const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
   const rampWedgeGeo = createUnitRampWedgeGeometry(1.65);
-  const pilingGeo = new THREE.CylinderGeometry(PILING_RADIUS, PILING_RADIUS * 1.12, 1, 10);
+  const pilingGeo = new THREE.CylinderGeometry(PILING_RADIUS, PILING_RADIUS * 1.12, 1, 8);
   const collarGeo = new THREE.CylinderGeometry(PILING_RADIUS * 1.48, PILING_RADIUS * 1.32, PILING_COLLAR_HEIGHT, 10);
   const bollardPostGeo = new THREE.CylinderGeometry(0.22, 0.28, 0.78, 8);
   const bollardCapGeo = new THREE.CylinderGeometry(0.32, 0.24, 0.14, 8);
@@ -348,12 +398,26 @@ export function buildShoreDocksGroup(
   // --- Shared Materials (strictly sub-bloom, pushed into disposables once) ---
   const deckTex = createBrushedAlloyDeckTexture(disposables);
   const deckMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa4ad,
-    ...(deckTex ? { map: deckTex } : {}),
+    color: 0xc3d0ce,
+    ...(deckTex ? { map: deckTex, bumpMap: deckTex, bumpScale: 0.012 } : {}),
     roughness: 0.46,
     metalness: 0.68,
   });
 
+  if (deckTex) {
+    // Slab dimensions live in the instance transform. Keep panel spacing
+    // physical across narrow piers, wide landing decks and angled aprons.
+    deckMat.onBeforeCompile = shader => {
+      shader.vertexShader = shader.vertexShader.replace('#include <uv_vertex>', `
+        #include <uv_vertex>
+        vec2 plateScale = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[2].xyz));
+        vMapUv = (uv - 0.5) * plateScale / 6.4;
+        vBumpMapUv = vMapUv;
+      `);
+    };
+  }
+
+  receiveSurfaceLighting(deckMat, lighting);
   const steelMat = new THREE.MeshStandardMaterial({
     color: 0x2f3740,
     roughness: 0.62,
@@ -391,6 +455,7 @@ export function buildShoreDocksGroup(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  receiveSurfaceLighting(padDecalMat, lighting);
 
   disposables.push(deckMat, steelMat, hazardMat, ledMat, windSockMat, padDecalMat);
 
@@ -545,6 +610,13 @@ export function buildShoreDocksGroup(
       scaleTmp.set(CURB_WIDTH, CURB_HEIGHT, p.flatLen);
       dummy.compose(posTmp, dockQuat, scaleTmp);
       curbMesh.setMatrixAt(curbIdx++, dummy);
+
+      // The long stringers sit just under the slab and land on the crossheads.
+      localToWorld(dock, cosY, sinY, s * (p.halfWid - .62),
+        dock.deckY - DECK_SLAB_THICKNESS - .105, flatCenterZ);
+      scaleTmp.set(.33, .24, p.flatLen - .38);
+      dummy.compose(posTmp, dockQuat, scaleTmp);
+      curbMesh.setMatrixAt(curbIdx++, dummy);
     }
 
     // 4. Support pilings extending deep into lakebed/fjord floor or dry ground.
@@ -566,6 +638,10 @@ export function buildShoreDocksGroup(
     for (let r = 0; r < spanRows; r++) {
       const t = spanRows === 1 ? 0.5 : r / (spanRows - 1);
       const lz = p.flatStartZ + 1.2 + t * Math.max(0.5, p.flatLen - 2.4);
+      localToWorld(dock, cosY, sinY, 0, collarY, lz);
+      scaleTmp.set(dock.widthM - .64, PILING_COLLAR_HEIGHT + .03, .56);
+      dummy.compose(posTmp, dockQuat, scaleTmp);
+      curbMesh.setMatrixAt(curbIdx++, dummy);
       for (let c = 0; c < xCols.length; c++) {
         localToWorld(dock, cosY, sinY, xCols[c], pilingCenterY, lz);
         scaleTmp.set(1, pilingHeight, 1);
@@ -659,7 +735,9 @@ export function buildShoreDocksGroup(
     // 7. Aircraft pad landing circle decal.
     if (dock.kind === 'aircraft_pad' && padDecalMesh) {
       const decalSize = Math.min(dock.widthM, p.flatLen) * 0.78;
-      localToWorld(dock, cosY, sinY, 0, dock.deckY + 0.025, flatCenterZ);
+      // Let polygon offset separate the paint at range. A thick layer cuts
+      // through a planted boot and breaks contact at the edge of the H.
+      localToWorld(dock, cosY, sinY, 0, dock.deckY + 0.003, flatCenterZ);
       scaleTmp.set(decalSize, 1, decalSize);
       dummy.compose(posTmp, dockQuat, scaleTmp);
       padDecalMesh.setMatrixAt(padIdx++, dummy);

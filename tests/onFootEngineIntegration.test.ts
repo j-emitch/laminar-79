@@ -1,3 +1,6 @@
+import { sampleDockSurface } from '../src/sim/surface/shoreDocksData';
+import { getGroundRampsForBiome } from '../src/sim/surface/groundRampsData';
+import { sampleRenderedInnerGridHeight, sampleSurfaceMaterial } from '../src/sim/surface/surfacePhysicsData';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +9,7 @@ import { createDefaultDossier } from '../src/ai/dossier';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight } from '../src/sim/chorus';
+import { RouteGuide } from '../src/hud/routeGuide';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { getSecretsForWorld } from '../src/sim/discoveryAtlas';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -80,6 +84,61 @@ function baseSkillInput(overrides: Partial<SkillSequenceInput> = {}): SkillSeque
 }
 
 describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
+  it('ducks beneath the Borealis floe and keeps swimming while pressing up against it', () => {
+    const sim = createSimForWorld('borealis_fjord', true);
+    const raw = createEmptyRawKeys();
+    const slab = sim.getParkourPhysicsPieces().find(p => p.id === 'bf_berg_2')!.obb;
+    sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+    sim.deployOnFoot({
+      pos: { x: -41, y: 19.1, z: -147.8 }, yaw: 0, vel: { x: 0, y: 0, z: 0 },
+      preserveParkedCraftPos: true,
+    });
+    const pilot = sim.getOnFootState();
+    let low = Infinity;
+    for (let i = 0; i < 480; i++) {
+      const before = pilot.pos.y;
+      sim.setOnFootInput({
+        forward: true, sprint: true, jump: i > 300, crouchOrSlide: i > 200 && i < 280,
+      });
+      sim.step({ player: raw }, FIXED_DT);
+      expect(Math.abs(pilot.pos.y - before)).toBeLessThan(0.04);
+      if (pilot.pos.z < -150) {
+        expect(pilot.swimming).toBe(true);
+        expect(pilot.pos.y + 1.55).toBeLessThanOrEqual(slab.cy - slab.hy + 1e-6);
+        low = Math.min(low, pilot.pos.y);
+      }
+    }
+    expect(pilot.pos.z).toBeLessThan(-161);
+    expect(low).toBeLessThan(pilot.pos.y - 0.4);
+  });
+
+  it('carries a sprint across the sandbar into a scored spring launch at different slide timings', () => {
+    for (const slideAt of [2.75, 3.2]) {
+      const sim = createSimForWorld('twin_mirrors', true);
+      const course = sim.getParkourCourse()!;
+      const raw = createEmptyRawKeys();
+      sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+      sim.deployOnFoot({
+        pos: { ...course.startPos }, yaw: course.startYaw, vel: { x: 0, y: 0, z: 0 },
+        preserveParkedCraftPos: true,
+      });
+      const pilotId = sim.getPlayer()!.id;
+      const moves = new Set<string>();
+      for (let tick = 0; tick < 6 / FIXED_DT; tick++) {
+        sim.setOnFootInput({ forward: true, sprint: true, crouchOrSlide: tick * FIXED_DT >= slideAt });
+        sim.step({ player: raw }, FIXED_DT);
+        const move = sim.getSkillSequenceState(pilotId)?.lastSequence;
+        if (move) moves.add(move);
+      }
+      const pilot = sim.getOnFootState();
+      expect([...moves]).toEqual(['HYDRO SKIP', 'SPRING LAUNCH']);
+      expect(sim.getSkillSequenceState(pilotId)?.chainRank).toBe(2);
+      expect(course.startPos.z - pilot.pos.z).toBeGreaterThan(45);
+      expect(pilot.vel.y).toBeGreaterThan(0);
+      expect(-pilot.vel.z).toBeGreaterThan(9);
+    }
+  });
+
   it('extends unified x1..x5 skillSequences with parkour and transfer labels and >= 6.0s window', () => {
     expect(UNIFIED_CHAIN_WINDOW_SEC).toBeGreaterThanOrEqual(6.0);
     expect(MIN_TRANSFER_CHAIN_WINDOW_SEC).toBeGreaterThanOrEqual(6.0);
@@ -777,7 +836,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(rp.aero.reentryHeatFactor).toBeGreaterThan(0.25);
   });
 
-  it('syncs elevated parkour deck surfaceKind=dock, aglM<0.05, walkPhase>4.0, and lastLandingSeq on touchdown', () => {
+  it('syncs dock height, stride cadence and touchdown on the elevated start deck', () => {
     const rawKeys = createEmptyRawKeys();
     const sim = createSimForWorld('calibration', false);
     const course = sim.getParkourCourse()!;
@@ -809,8 +868,13 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     });
     sim.setOnFootInput({ forward: true, sprint: true, jump: false });
     let maxWalkPhase = 0;
+    let previousPhase = sim.getOnFootState().walkPhase;
+    let advanced = 0;
     for (let i = 0; i < 120; i++) {
       sim.step({ player: rawKeys }, FIXED_DT);
+      const phase = sim.getOnFootState().walkPhase;
+      advanced += (phase - previousPhase + Math.PI * 2) % (Math.PI * 2);
+      previousPhase = phase;
       if (sim.getOnFootState().walkPhase > maxWalkPhase) {
         maxWalkPhase = sim.getOnFootState().walkPhase;
       }
@@ -820,7 +884,10 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(sprintOfs.surfaceKind).toBe('dock');
     expect(sprintOfs.waterDepth).toBe(0);
     expect(Math.abs(sprintOfs.pos.y - sprintOfs.groundHeight)).toBeLessThan(0.05);
-    expect(sprintOfs.walkPhase).toBeGreaterThan(4.0);
+    // Phase wraps every two steps. Check the whole second, so a second
+    // integrator ticking the same stride on deck cannot silently pass.
+    expect(advanced / Math.PI).toBeGreaterThan(2.5);
+    expect(advanced / Math.PI).toBeLessThan(3.6);
     expect(maxWalkPhase).toBeGreaterThan(4.0);
 
     // Jump and land back on elevated deck -> lastLandingSeq increments
@@ -2356,4 +2423,362 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(railSim.getOnFootState().contactLockL).toBe(0);
     expect(railSim.getOnFootState().contactLockR).toBe(0);
   });
+});
+
+it('a held quick turn rotates once on the starting deck', () => {
+  const sim = createSimForWorld('calibration', true);
+  const course = sim.getParkourCourse()!;
+  sim.deployOnFoot({ pos: { ...course.startPos }, yaw: 0, vel: { x: 0, y: 0, z: 0 } });
+  const keys = createEmptyRawKeys();
+  for (let i = 0; i < 8; i++) sim.step({ player: keys }, FIXED_DT);
+  sim.setOnFootInput({ quickTurn: true });
+  let last = sim.getOnFootState().yaw;
+  let total = 0;
+  for (let i = 0; i < 45; i++) {
+    sim.step({ player: keys }, FIXED_DT);
+    const yaw = sim.getOnFootState().yaw;
+    const delta = yaw - last;
+    total += Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta)));
+    last = yaw;
+  }
+  expect(total).toBeCloseTo(Math.PI, 4);
+  expect(Math.cos(last)).toBeCloseTo(-1, 4);
+});
+
+it.each(FLIGHT_WORLDS)('plants both boots on the raised pads and ramps in %s', world => {
+  const sim = createSimForWorld(world, true);
+  const keys = createEmptyRawKeys();
+  const biome = sim.terrain.config.biome;
+  const docks = sim.getLandingDocks();
+  const surface = (x: number, z: number) =>
+    sampleSurfaceMaterial(biome, sim.terrain, sim.climate.config, docks, x, z, 0);
+  const checked = new Set<string>();
+  sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+  for (const { x, z } of [...docks.map(d => d.pos), ...getGroundRampsForBiome(biome)]) {
+    const s = surface(x, z);
+    if (!s.isRamp && s.kind !== 'dock') continue;
+    sim.deployOnFoot({
+      pos: { x, z, y: s.groundHeight }, yaw: -3.11,
+      vel: { x: 0, y: 0, z: 0 }, preserveParkedCraftPos: true,
+    });
+    for (let tick = 0; tick < 5; tick++) sim.step({ player: keys }, FIXED_DT);
+    const state = sim.getOnFootState();
+    if (!state.grounded || Math.abs(state.pos.y - s.groundHeight) > 0.05) continue;
+    expect(Math.min(state.footLockL, state.footLockR)).toBeGreaterThan(0);
+    for (const foot of [state.footContactL, state.footContactR]) {
+      expect(foot.y).toBeCloseTo(surface(foot.x, foot.z).groundHeight, 5);
+    }
+    checked.add(s.isRamp ? 'ramp' : 'dock');
+  }
+  expect(checked).toEqual(new Set(['ramp', 'dock']));
+});
+
+it('keeps the Pelagia pad and its sloped ends clear of the kicker', () => {
+  const sim = createSimForWorld('twin_mirrors', true);
+  const docks = sim.getLandingDocks();
+  const pad = docks.find(d => d.id === 'pelagia_motu_pad')!;
+  const c = Math.cos(pad.yawRad), s = Math.sin(pad.yawRad);
+  for (let x = -12; x <= 12; x += 3) {
+    for (let z = -25; z <= 25; z += 2) {
+      const px = pad.pos.x + c * x + s * z;
+      const pz = pad.pos.z - s * x + c * z;
+      const surface = sampleSurfaceMaterial(
+        sim.terrain.config.biome, sim.terrain, sim.climate.config, docks, px, pz, 0
+      );
+      expect(surface.isRamp).toBe(false);
+      const deck = sampleDockSurface(docks, px, pz)!;
+      // The ends slope into the sand. Only the flat area is entirely above it.
+      if (deck.deckY === pad.deckY) expect(surface.kind).toBe('dock');
+      expect(surface.effectiveSurfaceY).toBeCloseTo(Math.max(deck.deckY, sim.terrain.heightAt(px, pz)), 5);
+    }
+  }
+});
+
+it.each([true, false])('runs up the Gaia powder shoulder without a stop or a vertical snap (slide = %s)', slide => {
+  const sim = createSimForWorld('free_flight', true);
+  const course = sim.getParkourCourse()!;
+  const keys = createEmptyRawKeys();
+  sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+  sim.deployOnFoot({
+    pos: { ...course.startPos }, vel: { x: 0, y: 0, z: 0 },
+    yaw: course.startYaw, preserveParkedCraftPos: true,
+  });
+  const rider = sim.getOnFootState();
+  let minSpeed = Infinity;
+  let maxRise = 0;
+  let crossed = false;
+  for (let i = 0; i < 460; i++) {
+    const t = i * FIXED_DT;
+    const y = rider.pos.y;
+    sim.setOnFootInput({
+      forward: true, sprint: true, jump: t >= 1.4 && t < 1.8,
+      crouchOrSlide: slide && t >= 3 && t < 3.5,
+    });
+    sim.step({ player: keys }, FIXED_DT);
+    if (t >= 3 && t < 3.5) {
+      minSpeed = Math.min(minSpeed, Math.hypot(rider.vel.x, rider.vel.z));
+      maxRise = Math.max(maxRise, rider.pos.y - y);
+      crossed ||= rider.surfaceKind === 'snow' && rider.grounded;
+    }
+  }
+  expect(crossed).toBe(true);
+  expect(minSpeed).toBeGreaterThan(5.5);
+  expect(maxRise).toBeLessThan(.105);
+  expect(rider.pos.z).toBeGreaterThan(-115);
+});
+
+it.each(['hoverboard', 'windsurf'] as const)('keeps %s above the actual triangles at the Gaia salt lip', kind => {
+  const sim = createSimForWorld('free_flight', true);
+  const x = 491.51, z = -134.4;
+  const floor = sampleRenderedInnerGridHeight(sim.terrain, x, z);
+  expect(floor - sim.terrain.heightAt(x, z)).toBeGreaterThan(1.3);
+  sim.deploySpeeder(kind, { x, y: 33.36, z }, .42);
+  const rider = kind === 'hoverboard' ? sim.getHoverboardState() : sim.getWindsurfState();
+  expect(rider.pos.y).toBeGreaterThan(floor);
+  rider.vel.x = -13;
+  rider.vel.z = -32;
+  const keys = createEmptySpeederControl();
+  let min = Infinity;
+  for (let k = 0; k < 80; k++) {
+    sim.stepSpeeder(keys, FIXED_DT);
+    const p = rider.pos;
+    min = Math.min(min, p.y - sampleRenderedInnerGridHeight(sim.terrain, p.x, p.z));
+  }
+  expect(min).toBeGreaterThan(.09);
+});
+
+it('carries horizontal and vertical velocity across fast board changes on an airborne line', () => {
+  const sim = createSimForWorld('grand_harmonic', true);
+  sim.deploySpeeder('hoverboard', { x: 340, y: 73, z: 10 }, 0);
+  const hb = sim.getHoverboardState();
+  hb.pos.y += 4;
+  hb.vel.z = -42;
+  hb.vel.y = 4;
+  const takeoffY = hb.pos.y;
+  sim.exitOnFootToSpeeder('windsurf');
+  const ws = sim.getWindsurfState();
+  expect(ws.pos.y).toBeCloseTo(takeoffY, 6);
+  expect(-ws.vel.z).toBeGreaterThan(42 * .85);
+  expect(ws.vel.y).toBeGreaterThan(4 * .85);
+  sim.exitOnFootToSpeeder('hoverboard');
+  expect(-sim.getHoverboardState().vel.z).toBeGreaterThan(42 * .85 * .85);
+});
+
+it.each([false, true])('launches off a shallow skip into the Pelagia spring (hold slide = %s)', hold => {
+  const sim = createSimForWorld('twin_mirrors', true);
+  const course = sim.getParkourCourse()!;
+  const keys = createEmptyRawKeys();
+  sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+  sim.deployOnFoot({
+    pos: { ...course.startPos }, vel: { x: 0, y: 0, z: 0 },
+    yaw: course.startYaw, preserveParkedCraftPos: true,
+  });
+  const rider = sim.getOnFootState();
+  let skimSpeed = 0;
+  let jumped = false;
+  for (let i = 0; i < 720; i++) {
+    const t = i * FIXED_DT;
+    sim.setOnFootInput({
+      forward: t < 4.5, sprint: t < 4, left: t >= 3.4 && t < 3.55,
+      jump: (t >= 1.4 && t < 1.8) || (t >= 3.4 && t < 4),
+      crouchOrSlide: t >= 3 && t < (hold ? 4 : 3.4),
+    });
+    sim.step({ player: keys }, FIXED_DT);
+    const speed = Math.hypot(rider.vel.x, rider.vel.z);
+    if (rider.hydroSkipping) skimSpeed = speed;
+    if (!jumped && skimSpeed > 0 && !rider.grounded) {
+      jumped = true;
+      expect(speed).toBeGreaterThan(skimSpeed + 0.6);
+      expect(speed).toBeLessThanOrEqual(10.2);
+      expect(rider.vel.x).toBeLessThan(-0.9);
+      expect(sim.getSkillSequenceState('player')).toMatchObject({
+        lastSequence: 'HYDRO SKIP', timingGrade: 'PERFECT', chainRank: 1,
+      });
+    }
+    if (jumped && rider.parkourVerb !== 'springboard') {
+      expect(sim.getOnFootPoseKind()).toBe('airborne_fall');
+      expect(rider.parkourVerb).not.toBe('hydro_skip');
+    }
+    if (rider.parkourVerb === 'springboard') break;
+  }
+  expect(jumped).toBe(true);
+  expect(rider.vel.y).toBeGreaterThan(10);
+  expect(sim.getSkillSequenceState('player')).toMatchObject({
+    lastSequence: 'SPRING LAUNCH', chainRank: 2,
+  });
+});
+
+it('stops a grounded Orion sprint at the rail and accepts two successive timed vaults', () => {
+  function approach(lag: number) {
+    const sim = createSimForWorld('roche_slingshot', true);
+    const course = sim.getParkourCourse()!;
+    const guide = new RouteGuide(course);
+    sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+    sim.deployOnFoot({
+      pos: { ...course.startPos }, vel: { x: 0, y: 0, z: 0 }, yaw: course.startYaw, preserveParkedCraftPos: true,
+    });
+    const body = sim.getOnFootState();
+    const keys = createEmptyRawKeys();
+    const verbs = new Set<string>();
+    let press = -100;
+    for (let tick = 0; tick < 600; tick++) {
+      guide.update(body.pos.x, body.pos.z, body.yaw, false, {
+        runnerY: body.pos.y, speedMps: Math.hypot(body.vel.x, body.vel.z),
+        grounded: body.grounded, parkourVerb: body.parkourVerb,
+      });
+      if (guide.action === 'Vault' && guide.timing === 'now' && tick - press > 60) press = tick + lag;
+      sim.setOnFootInput({ forward: true, sprint: true, jump: tick >= press && tick - press <= 30 });
+      sim.step({ player: keys }, FIXED_DT);
+      if (body.parkourVerb?.endsWith('_vault')) verbs.add(body.parkourVerb);
+    }
+    return { z: body.pos.z, speed: Math.hypot(body.vel.x, body.vel.z), verbs: [...verbs] };
+  }
+  const stopped = approach(Infinity);
+  expect(stopped.z).toBeGreaterThan(-56);
+  expect(stopped.z).toBeLessThan(-55);
+  expect(stopped.speed).toBeCloseTo(0);
+  expect(stopped.verbs).toEqual([]);
+  const delayed = approach(30); // 250 ms to see the cue and respond
+  expect(delayed.verbs).toEqual(['speed_vault', 'kong_vault']);
+  expect(delayed.z).toBeLessThan(-72);
+  expect(delayed.speed).toBeGreaterThan(7);
+});
+
+it('plants into either direction from a real running jump, with a single perfect link', () => {
+  for (const side of [-1, 0, 1]) {
+    const sim = createSimForWorld('calibration', true);
+    const course = sim.getParkourCourse()!;
+    const keys = createEmptyRawKeys();
+    sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+    sim.deployOnFoot({
+      pos: { ...course.startPos }, vel: { x: 0, y: 0, z: 0 },
+      yaw: course.startYaw, preserveParkedCraftPos: true,
+    });
+    const foot = sim.getOnFootState();
+    let press = Infinity;
+    let contact = false;
+    for (let i = 0; i < 240; i++) {
+      if (foot.vel.y < -3 && foot.pos.y - course.startPos.y < .32) press = Math.min(i, press);
+      const cut = i >= press && i - press < 17;
+      const incoming = foot.vel.y;
+      sim.setOnFootInput({
+        forward: true, sprint: true, jump: (i >= 54 && i < 76) || cut,
+        left: cut && side < 0, right: cut && side > 0,
+      });
+      sim.step({ player: keys }, FIXED_DT);
+      if (incoming >= -3 || foot.vel.y <= 0) continue;
+      contact = true;
+      expect(sim.getOnFootEvents().jumpedThisTick).toBe(true);
+      const seq = sim.getSkillSequenceState('player');
+      if (side === 0) {
+        expect(seq?.lastSequence).not.toBe('REBOUND');
+        expect(foot.vel.x).toBeCloseTo(0);
+      } else {
+        expect(seq).toMatchObject({ lastSequence: 'REBOUND', timingGrade: 'PERFECT', chainRank: 1 });
+        expect(foot.vel.x * side).toBeGreaterThan(5);
+        expect(Math.hypot(foot.vel.x, foot.vel.z)).toBeGreaterThan(9);
+      }
+      break;
+    }
+    expect(contact).toBe(true);
+  }
+});
+
+it.each(['calibration', 'velvet_shear'] as const)('links vaults through the gap or spring on %s', world => {
+  const sim = createSimForWorld(world, true);
+  const course = sim.getParkourCourse()!;
+  const guide = new RouteGuide(course);
+  const keys = createEmptyRawKeys();
+  sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+  sim.deployOnFoot({
+    pos: { ...course.startPos }, vel: { x: 0, y: 0, z: 0 },
+    yaw: course.startYaw, preserveParkedCraftPos: true,
+  });
+  const rider = sim.getOnFootState();
+  let start = -120;
+  let hold = 0;
+  const moves: string[] = [];
+  let launched = false;
+  for (let i = 0; i < (world === 'calibration' ? 930 : 620); ++i) {
+    const { x, y, z } = rider.pos;
+    const speed = Math.hypot(rider.vel.x, rider.vel.z);
+    guide.update(x, z, rider.yaw, false, {
+      grounded: rider.grounded, runnerY: y, speedMps: speed, parkourVerb: rider.parkourVerb,
+    });
+    if (guide.action === 'Vault' && guide.timing === 'now' && i - start > 60) {
+      start = i;
+      hold = guide.binding === 'Hold Space' ? 66 : 30;
+    }
+    sim.setOnFootInput({ forward: true, sprint: true, jump: i - start < hold });
+    sim.step({ player: keys }, FIXED_DT);
+    const action = rider.parkourVerb;
+    if ((action === 'speed_vault' || action === 'kong_vault') && moves.at(-1) !== action) moves.push(action);
+    if (action === 'springboard' && rider.vel.y > 10) launched = true;
+  }
+  expect(Math.hypot(rider.vel.x, rider.vel.z)).toBeGreaterThan(9);
+  if (world === 'calibration') {
+    expect(moves).toEqual(['speed_vault', 'kong_vault']);
+    expect(rider.grounded).toBe(true);
+    expect(rider.pos.y).toBeCloseTo(course.pieces.find(p => p.id === 'cal_cat_leap_ledge')!.deckY, 3);
+    expect(rider.pos.z).toBeLessThan(8);
+  } else {
+    expect(moves).toEqual(['kong_vault', 'speed_vault']);
+    expect(launched).toBe(true);
+    expect(rider.pos.y).toBeGreaterThan(28);
+  }
+});
+
+it('keeps continuous contact through both Calypso lines, then releases the hands into a running roll', () => {
+  const sim = createSimForWorld('velvet_shear', true);
+  const course = sim.getParkourCourse()!;
+  const keys = createEmptyRawKeys();
+  sim.parkPlayerCraftAt({ x: 0, y: 120, z: 0 }, 0, false);
+  sim.deployOnFoot({
+    pos: { ...course.startPos }, vel: { x: 0, y: 0, z: 0 },
+    yaw: course.startYaw, preserveParkedCraftPos: true,
+  });
+  const foot = sim.getOnFootState();
+  const links = new Set<string>();
+  const grips = new Set<string>();
+  let wasAttached = false, releases = 0, worstMotion = 0;
+  for (let tick = 0; tick < 10.7 * 120; tick++) {
+    const t = tick / 120;
+    const { x, y, z } = foot.pos;
+    const speed = Math.hypot(foot.vel.x, foot.vel.y, foot.vel.z);
+    sim.setOnFootInput({
+      forward: true, sprint: true,
+      jump: (t >= 2.6 && t < 2.85) || (t >= 3.8 && t < 4.05) ||
+        (t >= 6.1 && t < 7.2) || (t >= 7.6 && t < 8.4),
+      crouchOrSlide: t >= 9.95 && t < 10.2,
+    });
+    sim.step({ player: keys }, FIXED_DT);
+    const link = sim.getSkillSequenceState('player')?.lastSequence;
+    if (link) links.add(link);
+    if (t < 6 || t > 9) continue;
+    const ds = Math.hypot(foot.pos.x - x, foot.pos.y - y, foot.pos.z - z);
+    worstMotion = Math.max(worstMotion, ds /
+      (FIXED_DT * Math.max(speed, Math.hypot(foot.vel.x, foot.vel.y, foot.vel.z))));
+    const grip = sim.getActiveVinePendulum();
+    if (grip) {
+      grips.add(grip.pieceId);
+      expect(grip.gripLength).toBeLessThan(5);
+      expect(foot.vineAnchorId).toBe(grip.pieceId);
+      expect(foot.contactLockL).toBe(1);
+      expect(foot.contactLockR).toBe(1);
+    } else if (wasAttached) {
+      releases++;
+      expect(foot.parkourVerb).toBe('none');
+      expect(foot.vineAnchorId).toBe('');
+      expect(foot.vel.y).toBeGreaterThan(4);
+      expect(-foot.vel.z).toBeGreaterThan(9.5);
+    }
+    wasAttached = !!grip;
+  }
+  expect(worstMotion).toBeLessThan(1.03);
+  expect([...grips]).toEqual(['vs_vine_anchor_1', 'vs_vine_anchor_2']);
+  expect(releases).toBe(2);
+  expect([...links]).toEqual(['KONG VAULT', 'SPEED VAULT', 'SPRING LAUNCH', 'VINE RELEASE', 'MOMENTUM ROLL']);
+  expect(sim.getSkillSequenceState('player')?.chainRank).toBe(5);
+  expect(foot.grounded).toBe(true);
+  expect(-foot.vel.z).toBeGreaterThan(12);
 });

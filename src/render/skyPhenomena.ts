@@ -123,6 +123,8 @@ const LENTICULAR_FRAG = /* glsl */ `
     float feather = radialFade * radialFade * vertFade * viewSoft;
     float alpha = clamp(feather * (0.58 + 0.42 * wisp) * band * uOpacity * 0.82, 0.0, 0.62);
     gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -171,6 +173,8 @@ const DUST_WHORL_FRAG = /* glsl */ `
     if (alpha < 0.01) discard;
     vec3 col = mix(uDustColor * 0.85, uDustColor * uSunColor * 1.18, 0.5 + 0.5 * strand);
     gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -253,6 +257,8 @@ const CUMULUS_CAP_FRAG = /* glsl */ `
     float alpha = clamp(edgeSoft * bottomFade * wispMask * 0.44, 0.0, 0.52);
     if (alpha < 0.008) discard;
     gl_FragColor = vec4(litCol, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 

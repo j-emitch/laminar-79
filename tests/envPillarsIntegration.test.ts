@@ -208,6 +208,19 @@ describe('environmentBuilders 12-pillar integration', () => {
         expect(wMat.fragmentShader).toContain('evalAerialVolumetricFog');
         expect(wMat.fragmentShader).toContain('aoEvalContactOccluders');
         expect(wMat.fragmentShader).toContain('uPlanarReflectionMap');
+        const bank = wHandle.uniforms.uBankHeight.value as THREE.DataTexture;
+        expect(bank.format).toBe(THREE.RedFormat);
+        expect(bank.image.data.byteLength).toBeLessThanOrEqual(64 * 1024);
+        expect(bank.magFilter).toBe(THREE.LinearFilter);
+        expect(disposables).toContain(bank);
+        const position = new THREE.Vector3(0, expectedWaterY + 0.8, 0);
+        const velocity = new THREE.Vector3(0, 0, -18);
+        wHandle.update(1.5, position, velocity, 0.8, true, true);
+        expect(wHandle.uniforms.uBoardWake.value).toBe(1);
+        expect(wHandle.uniforms.uPlayerOverWater.value).toBe(1);
+        wHandle.update(1.6, position, velocity, 0.8, true);
+        expect(wHandle.uniforms.uBoardWake.value).toBe(0);
+        expect(wHandle.uniforms.uPlayerOverWater.value).toBe(1);
         expect(wHandle.uniforms.uHasPlanarReflection.value).toBe(0.0);
         expect(wHandle.uniforms.uWaterClipY.value).toBeCloseTo(computeWaterClipY(expectedWaterY), 5);
         expect(wHandle.uniforms.uCausticsTex.value).toBe(getSharedCausticsTexture());
@@ -249,12 +262,36 @@ describe('environmentBuilders 12-pillar integration', () => {
         terrain,
         enc!.climateConfig,
         enc!.calibrationRings ?? [],
-        disposables
+        disposables,
+        undefined,
+        tHandle
       );
       if (propsHandle) {
+        const shelter = tHandle.uniforms.uShelterMap.value;
+        if (shelter) {
+          expect(shelter.format).toBe(THREE.RedFormat);
+          expect(shelter.image.data.byteLength).toBeLessThanOrEqual(256 * 1024);
+          expect(disposables.filter(d => d === shelter)).toHaveLength(1);
+        }
         for (const pm of propsHandle.meshes) {
           auditObject(pm, `biomeProps:${world}`);
+          const transform = pm.geometry.getAttribute('aTransform');
+          const extra = pm.geometry.getAttribute('aExtra');
+          expect(extra.itemSize).toBe(3);
+          for (let i = 0; i < pm.count; i++) {
+            if (pm.instanceMatrix.array[i * 16 + 13] !== transform.getY(i)) {
+              throw new Error(`Instance and shadow heights diverged at ${world} prop ${i}`);
+            }
+            const sun = extra.getZ(i);
+            if (!(sun >= 0 && sun <= 1)) {
+              throw new Error(`Invalid root sunlight at ${world} prop ${i}`);
+            }
+          }
           const pMat = pm.material as THREE.ShaderMaterial;
+          if (pMat.fragmentShader.includes('weatherOutcrop(')) {
+            expect(pMat.uniforms.uStoneColor).toBe(tHandle.uniforms.uStoneColor);
+            expect(pMat.uniforms.uStoneNormal).toBe(tHandle.uniforms.uStoneNormal);
+          }
           expect(pMat.fragmentShader).toContain('evalFoliageTranslucencySSS');
           expect(pMat.fragmentShader).toContain('evalAerialVolumetricFog');
         }

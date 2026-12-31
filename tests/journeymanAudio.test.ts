@@ -309,6 +309,29 @@ describe('JourneymanAudioEngine (D9)', () => {
     expect(mock.isClosed()).toBe(false);
   });
 
+  it('staggers grip, release and spring contacts and cleans up one-shots', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+    for (const [kind, speed] of [['grip', 9], ['release', NaN], ['spring', 64]] as const) {
+      const start = mock.nodes.length;
+      engine.triggerTraversalContact(kind, speed);
+      const sources = mock.nodes.slice(start).filter(n => n.started);
+      expect(sources.length).toBe(kind === 'release' ? 2 : 3);
+      const starts = sources.map(n => n.startTimes![0]);
+      if (kind !== 'release') expect(Math.max(...starts)).toBeGreaterThan(Math.min(...starts));
+      for (const source of sources) {
+        expect(source.stopTimes![0]).toBeGreaterThan(source.startTimes![0]);
+        source.onended!();
+        expect(source.disconnected).toBe(true);
+      }
+    }
+    engine.setMuted(true);
+    const count = mock.nodes.length;
+    engine.triggerTraversalContact('grip', 10);
+    expect(mock.nodes).toHaveLength(count);
+    engine.dispose();
+  });
+
   it('3. Stereo wall-run tap panning is strictly -0.72 (left wall) and +0.72 (right wall)', () => {
     const mock = createMockAudioContext();
     const engine = new JourneymanAudioEngine(mock.ctx);

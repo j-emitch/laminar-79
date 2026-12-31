@@ -1,6 +1,14 @@
+import { COLUMN_RIM } from '../../sim/surface/columnProfile';
+import { PILLAR_FINISH, PILLAR_PROFILE } from './pillarFitting';
+import { SPRING_SURFACE, SPRING_LENS } from './springFitting';
+import { SNOW_BANK } from '../../sim/surface/parkourTypes';
+import type { OnFootState } from '../../sim/vehicleMode';
+import { loadScan } from '../surfaceScans';
+import { waterMedium, WATER_TRANSMISSION_GLSL } from '../depthTransmission';
 import * as THREE from 'three';
+import { PARKOUR_NEAR_SHADOW_AND_AO_PARS, type ParkourNearShadowUniforms } from './surfaceLighting';
+export { PARKOUR_NEAR_SHADOW_AND_AO_PARS, type ParkourNearShadowUniforms } from './surfaceLighting';
 import {
-  CONTACT_AO_GLSL,
   createContactAOUniforms,
   updateContactOccluders,
   type ContactAOUniforms,
@@ -28,7 +36,7 @@ export const PARKOUR_BLOOM_THRESHOLD = 0.94;
 /** Residual Runner's Vision cue intensity multiplier while Pure Flow (V) is active. */
 export const PARKOUR_PURE_FLOW_DIM_FACTOR = 0.16;
 /** Shared WebGL2 program cache key so all parkour archetypes compile as one program. */
-export const PARKOUR_PROGRAM_CACHE_KEY = 'parkour-diegetic-pbr-v2';
+export const PARKOUR_PROGRAM_CACHE_KEY = 'parkour-diegetic-pbr-v3';
 
 /** Canonical ordering of all 11 authored parkour archetypes. */
 export const PARKOUR_PIECE_KINDS: readonly ParkourPieceKind[] = [
@@ -71,18 +79,13 @@ export interface ParkourDiegeticCue {
   wetness: number;
 }
 
-export interface ParkourNearShadowUniforms {
-  uNearSunShadowMap: { value: THREE.Texture };
-  uNearSunShadowMatrix: { value: THREE.Matrix4 };
-  uHasNearSunShadow: { value: number };
-  uNearShadowRadius: { value: number };
-  uNearShadowCenter: { value: THREE.Vector3 };
-  uShadowTapCount: { value: number };
-}
-
 export interface ParkourCueUniforms extends ContactAOUniforms, ParkourNearShadowUniforms {
   uPureFlowDim: { value: number };
   uParkourTime: { value: number };
+  uPierWater: { value: THREE.Vector3 };
+  uPierHaze: { value: THREE.Color };
+  deckScan?: ReturnType<typeof loadScan>;
+  frostScan?: ReturnType<typeof loadScan>;
 }
 
 export interface BuildParkourMeshesOptions {
@@ -107,6 +110,7 @@ export interface ActiveVinePendulum {
   theta: number;
   dirX: number;
   dirZ: number;
+  gripLength?: number;
 }
 
 export interface ParkourMeshesHandle {
@@ -131,14 +135,17 @@ export interface ParkourMeshesHandle {
     radiusM?: number
   ): void;
   setShadowTapCount(taps: number): void;
-  update(dtSec: number, activeVine?: ActiveVinePendulum | null): void;
+  update(dtSec: number, activeVine?: ActiveVinePendulum | null, springId?: string, runner?: Readonly<OnFootState>): void;
   getMeshForKind(kind: ParkourPieceKind): THREE.InstancedMesh | undefined;
   getDrawableCount(): number;
   isDisposed(): boolean;
   dispose(): void;
 }
 
+const FITTING = { deck: 1, rail: 2, block: 3, spring: 4, snow: 5, ice: 6, strut: 7, pillar: 8 } as const;
+
 interface ArchetypeMaterialSpec {
+  fitting?: typeof FITTING[keyof typeof FITTING];
   baseColor: number;
   roughness: number;
   metalness: number;
@@ -158,19 +165,20 @@ const ELEVATED_KINDS = new Set<ParkourPieceKind>([
  */
 const ARCHETYPE_MATERIAL_SPECS: Record<ParkourPieceKind, ArchetypeMaterialSpec> = {
   wall: { baseColor: 0x858a90, roughness: 0.86, metalness: 0.04, emissiveIntensity: 0.34 },
-  vault_block: { baseColor: 0x8a9096, roughness: 0.82, metalness: 0.05, emissiveIntensity: 0.40 },
-  vault_rail: { baseColor: 0x6f7780, roughness: 0.36, metalness: 0.72, emissiveIntensity: 0.40 },
-  ledge: { baseColor: 0x7d8389, roughness: 0.84, metalness: 0.05, emissiveIntensity: 0.38 },
-  springboard: { baseColor: 0x566470, roughness: 0.38, metalness: 0.62, emissiveIntensity: 0.44 },
-  hex_pillar: { baseColor: 0x626770, roughness: 0.84, metalness: 0.10, emissiveIntensity: 0.36 },
+  vault_block: { fitting: FITTING.block, baseColor: 0x8a9096, roughness: 0.82, metalness: 0.05, emissiveIntensity: 0.40 },
+  vault_rail: { fitting: FITTING.rail, baseColor: 0x6f7780, roughness: 0.36, metalness: 0.72, emissiveIntensity: 0.40 },
+  ledge: { fitting: FITTING.deck, baseColor: 0x7d8389, roughness: 0.84, metalness: 0.05, emissiveIntensity: 0.38 },
+  springboard: { fitting: FITTING.spring, baseColor: 0x566470, roughness: 0.38, metalness: 0.62, emissiveIntensity: 0.44 },
+  hex_pillar: { fitting: FITTING.pillar, baseColor: 0x626770, roughness: 0.84, metalness: 0.10, emissiveIntensity: 0.36 },
   vine_anchor: { baseColor: 0x6b5842, roughness: 0.90, metalness: 0.02, emissiveIntensity: 0.36 },
-  snow_cushion: { baseColor: 0x8fb8cc, roughness: 0.88, metalness: 0.0, emissiveIntensity: 0.36 },
+  snow_cushion: { fitting: FITTING.snow, baseColor: 0x8fb8cc, roughness: 0.88, metalness: 0.0, emissiveIntensity: 0.36 },
   thermal_vent: { baseColor: 0x353133, roughness: 0.92, metalness: 0.08, emissiveIntensity: 0.34 },
-  ice_wall: { baseColor: 0x5ca4bf, roughness: 0.24, metalness: 0.08, emissiveIntensity: 0.32 },
+  ice_wall: { fitting: FITTING.ice, baseColor: 0x5ca4bf, roughness: 0.24, metalness: 0.08, emissiveIntensity: 0.32 },
   chimney_pair: { baseColor: 0x787d82, roughness: 0.87, metalness: 0.05, emissiveIntensity: 0.34 },
 };
 
 const SKIRT_MATERIAL_SPEC: ArchetypeMaterialSpec = {
+  fitting: FITTING.strut,
   baseColor: 0x6f777f,
   roughness: 0.88,
   metalness: 0.14,
@@ -221,7 +229,9 @@ attribute float aGroundOffsetM;
 varying float vPkCueMask;
 varying vec4 vPkCueState;
 varying float vPkGroundOffsetM;
+varying float vPkTravelM;
 varying vec3 vPkLocalPos;
+varying vec4 vPkPanel;
 varying vec3 vPkWorldPos;
 varying vec3 vPkWorldNormal;
 varying vec3 vPkInstColor;
@@ -241,6 +251,21 @@ vPkWorldPos = pkWp.xyz;
 vec3 pkC0 = pkWorldMat[0].xyz;
 vec3 pkC1 = pkWorldMat[1].xyz;
 vec3 pkC2 = pkWorldMat[2].xyz;
+vPkTravelM = max(0., aCueState.w - length(pkC1));
+// Below the lower fist the unweighted tail hangs vertically, even on
+// a short grip. Keep a small straight section through both palms.
+vec3 pkTailOffset = vec3(0.);
+// Elevated fittings have no ground contact (-1). A hanging rope can
+// store the straight length below that sentinel, separately per vine.
+if (aGroundOffsetM < -1.) {
+  float slack = max(0., -position.y * length(pkC1) + aGroundOffsetM + 1.);
+  vec3 bend = slack * (normalize(pkC1) - vec3(0.,1.,0.));
+  pkTailOffset = vec3(dot(bend,pkC0),dot(bend,pkC1),dot(bend,pkC2)) /
+    max(vec3(1.e-6),vec3(dot(pkC0,pkC0),dot(pkC1,pkC1),dot(pkC2,pkC2)));
+  vPkWorldPos += bend;
+}
+vec2 pkSpan = vec2(length(pkC0), length(pkC2));
+vPkPanel = vec4(position.xz * pkSpan, pkSpan * 0.5);
 vec3 pkUnscaledN = vec3(
   normal.x / max(dot(pkC0, pkC0), 1e-6),
   normal.y / max(dot(pkC1, pkC1), 1e-6),
@@ -262,13 +287,44 @@ vPkInstColor = vec3(1.0);
 export const PARKOUR_CUE_FRAGMENT_PARS = /* glsl */ `
 uniform float uPureFlowDim;
 uniform float uParkourTime;
+uniform int uFitting;
+uniform sampler2D uDeckColor;
+uniform sampler2D uDeckNormal;
+uniform vec3 uDeckParams;
+vec2 pkPlateUv(vec3 wp, vec3 wn) {
+  vec3 n = abs(wn);
+  return (n.y > max(n.x,n.z) ? wp.xz : (n.x > n.z ? wp.zy : wp.xy)) * uDeckParams.x;
+}
 varying float vPkCueMask;
 varying vec4 vPkCueState;
 varying float vPkGroundOffsetM;
+varying float vPkTravelM;
 varying vec3 vPkLocalPos;
+varying vec4 vPkPanel;
 varying vec3 vPkWorldPos;
 varying vec3 vPkWorldNormal;
 varying vec3 vPkInstColor;
+
+${WATER_TRANSMISSION_GLSL}
+uniform vec3 uPierWater;
+uniform vec3 uPierHaze;
+vec3 pkPierColor(vec3 light) {
+  // The mirrored camera also sits below the surface. Leave the dry
+  // course untouched and match the seabed through the submerged piles.
+  float depth = uPierWater.x - cameraPosition.y;
+  if (depth <= 0. || vPkWorldPos.y > uPierWater.x) return light;
+  return waterPath(light, distance(cameraPosition, vPkWorldPos), depth,
+    uPierHaze, uPierWater.y, uPierWater.z);
+}
+
+vec3 pkPlateRelief() {
+  vec2 uv = pkPlateUv(vPkWorldPos, vPkWorldNormal);
+  vec2 centre = (uFitting == 5 || uFitting == 6) ? vec2(.576,.578) : vec2(.501,.499);
+  vec2 slope = (texture2D(uDeckNormal, uv).rg - centre) * 2.0;
+  vec3 face = abs(vPkWorldNormal);
+  return face.y > max(face.x, face.z) ? vec3(slope.x, 0., slope.y) :
+    (face.x > face.z ? vec3(0., slope.y, slope.x) : vec3(slope, 0.));
+}
 
 float pkHash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -306,7 +362,11 @@ float pkRotFbm3(vec2 p) {
 
 const float PK_WORLD_TOP_BAND_FLAG = 2.0;
 
+${PILLAR_PROFILE}
+${SPRING_LENS}
 float pkEvalEffectiveCueMask(float rawMask, vec3 localPos, vec3 worldNormal, vec4 cueState) {
+  if (uFitting == 8) return pkPillarLight(localPos, max(cueState.w, .2));
+  if (uFitting == 4) return pkSpringLight(localPos, worldNormal, max(cueState.w, .2));
   if (rawMask > 1.5) {
     float baseMask = clamp(rawMask - PK_WORLD_TOP_BAND_FLAG, 0.0, 1.0);
     float heightM = max(cueState.w, 0.2);
@@ -406,6 +466,50 @@ vec3 pkEvalTrimColor(
   // Dampen body albedo near water lines without crushing shadowed bases to black.
   body *= mix(1.0, 0.82, wetness * 0.56);
 
+  // Snow and ice have their own luma and relief maps. The warped diagonal
+  // strata continue round the corners in world space. Only one broad noise
+  // evaluation is needed per fragment, including the near-vertical faces.
+  if (uFitting == 5 || uFitting == 6) {
+    vec2 uv = pkPlateUv(worldPos, worldNormal);
+    vec2 oblique = mat2(.30,-.21,.21,.30) * uv;
+    float fines = (texture2D(uDeckColor, uv).g - uDeckParams.y) * uDeckParams.z;
+    float drift = (texture2D(uDeckColor, oblique).g - uDeckParams.y) * uDeckParams.z;
+    float shear = pkRotFbm3(vec2(worldPos.x * .29 + worldPos.z * .23, worldPos.y * .83));
+    float compressed = clamp(fines * 2.5 + drift * 1.65 + .32 * (shear - .5), -.47, .37);
+    float crest = (0.5 - localPos.y) * heightM;
+    float base = max(0., (localPos.y + .5) * heightM - groundOffsetM);
+    float layer = crest + drift * .46 + .38 * (shear - .5);
+    float flow = clamp(uPureFlowDim, 0., 1.);
+    vec3 powder = vec3(.73,.82,.88) * (1.0 + compressed);
+    vec3 blueIce = mix(vec3(.035,.12,.17), vec3(.21,.44,.54), smoothstep(-.32,.36,compressed));
+    if (uFitting == 5) {
+      // Rounded fall-line ridges, compacted snow at the crown and a cold,
+      // damp undercut. A broken blue dye mark replaces the luminous sides.
+      vec2 radial = abs(vPkPanel.xy) / max(vec2(.01),vPkPanel.zw);
+      float radius = max(max(radial.x, radial.y), (radial.x + radial.y) * .707107);
+      float edge = (radius - .73) * min(vPkPanel.z,vPkPanel.w) + fines * .29 + drift * .53;
+      float lip = 1.0 - smoothstep(.038,.093 + fwidth(edge),abs(edge));
+      float oldSnow = smoothstep(.12,.89,layer + .19 * radius);
+      vec3 driftFace = mix(powder, mix(powder * vec3(.48,.67,.8),blueIce,.42),oldSnow);
+      driftFace *= mix(.64,1.,smoothstep(.0,.72,base + .17));
+      driftFace = mix(driftFace,vec3(.028,.27,.41),.71 * lip * flow);
+      return clamp(driftFace,0.,.91);
+    }
+    // Ice wall. Compressed white seams catch the light over the darker
+    // translucent core. Exposed snow accumulates at the top and in cracks.
+    float bedding = layer * 2.3 + worldPos.x * .11 - worldPos.z * .08;
+    float seam = abs(fract(bedding) - .5);
+    float seamSoft = fwidth(bedding);
+    float crack = (1.0 - smoothstep(.014,.041 + min(.13,seamSoft),seam))
+                * (1.0 - smoothstep(.05,.37,seamSoft));
+    float rime = 1.0 - smoothstep(.10,.41,layer);
+    float cloud = smoothstep(.15,.56,compressed + shear * .30);
+    float white = clamp(.41 * crack + .59 * cloud + .64 * rime,.0,.91);
+    vec3 glacier = mix(blueIce * (1.0 - .17 * cloud),powder,white);
+    glacier *= mix(.53,1.,smoothstep(.0,.92,base));
+    return clamp(mix(glacier,cueTint,.36 * flow * effCueMask),0.,.92);
+  }
+
   // Material family weights derived strictly from baseRough (1 shared WebGL2 program).
   vec2 detail = pkEvalConcreteDetail(worldPos, worldNormal, baseRough);
   float grain = detail.x;
@@ -442,33 +546,6 @@ vec3 pkEvalTrimColor(
     float sideMask = 1.0 - abs(worldNormal.y);
     body *= mix(1.0, mix(0.88, 1.22, volcGrain), vulcanWeight * plainMatWeight * 0.85);
     body = mix(body, body * 1.28 + vec3(0.032, 0.030, 0.036), sideMask * vulcanWeight * plainMatWeight * 0.62);
-  }
-
-  // Smooth rotated domain-warped multi-octave glacial fracture veining (no blocky hash cells).
-  if (iceWeight > 0.02) {
-    vec3 tw = pkTriplanarWeights(normalize(worldNormal + vec3(0.0, 1e-6, 0.0)));
-    vec2 wpX = worldPos.zy;
-    vec2 wpY = worldPos.xz;
-    vec2 wpZ = worldPos.xy;
-    float warp = pkRotFbm3(wpX * 0.9 + vec2(3.1, -1.7)) * tw.x
-               + pkRotFbm3(wpY * 0.9 + vec2(-2.4, 4.3)) * tw.y
-               + pkRotFbm3(wpZ * 0.9 + vec2(1.9, 2.8)) * tw.z;
-
-    vec2 wShift = vec2(warp * 0.65, -warp * 0.48);
-    float macroV = abs(pkRotFbm3(wpX * 1.15 + wShift) - 0.5) * tw.x
-                 + abs(pkRotFbm3(wpY * 1.15 + wShift) - 0.5) * tw.y
-                 + abs(pkRotFbm3(wpZ * 1.15 + wShift) - 0.5) * tw.z;
-    float fineV = abs(pkRotFbm3(wpX * 3.1 - wShift * 1.4 + vec2(5.2, -3.4)) - 0.5) * tw.x
-                + abs(pkRotFbm3(wpY * 3.1 - wShift * 1.4 + vec2(-4.1, 2.7)) - 0.5) * tw.y
-                + abs(pkRotFbm3(wpZ * 3.1 - wShift * 1.4 + vec2(2.6, 6.1)) - 0.5) * tw.z;
-    float macroVein = 1.0 - smoothstep(0.015, 0.11, macroV);
-    float fineVein = 1.0 - smoothstep(0.012, 0.085, fineV);
-    float frostCloud = smoothstep(0.28, 0.78, warp);
-    float veinMix = clamp(macroVein * 0.58 + fineVein * 0.34 + frostCloud * 0.18, 0.0, 1.0);
-
-    vec3 deepGlacier = body * vec3(0.66, 0.87, 1.05);
-    vec3 frostTint = vec3(0.76, 0.92, 0.98);
-    body = mix(body, mix(deepGlacier, frostTint, veinMix), iceWeight * 0.64);
   }
 
   // Procedural helical 3-strand braided bark and fiber albedo on hanging vine ropes.
@@ -516,17 +593,136 @@ vec3 pkEvalTrimColor(
 
   float dimMix = mix(0.42, 1.0, clamp(uPureFlowDim, 0.0, 1.0));
 
-  // Subtle directional runner-line wear & center guide mark along elevated concrete ledge tops.
-  if (groundOffsetM < -0.05 && worldNormal.y > 0.78 && concreteWeight > 0.3 && plainMatWeight > 0.5) {
-    float laneD = abs(abs(localPos.x) - 0.10);
-    float lane = exp(-laneD * laneD * 95.0);
-    float scuff = pkNoise2(worldPos.xz * 6.8 + vec2(3.4, -1.9));
-    float runnerWear = clamp(lane * (0.45 + 0.55 * scuff), 0.0, 1.0);
-    body *= mix(1.0, 0.86, runnerWear * 0.72);
-    float centerGuide = (1.0 - smoothstep(0.008, 0.022, abs(localPos.x))) * smoothstep(0.28, 0.80, scuff);
-    body = mix(body, mix(body * 1.14, cueTint, 0.36), centerGuide * 0.26 * dimMix);
-  }
+  vec2 plateUv = pkPlateUv(worldPos, worldNormal);
+  vec2 patchUv = mat2(0.21, -0.13, 0.13, 0.21) * plateUv;
+  vec3 aggregate = texture2D(uDeckColor, plateUv).rgb;
+  vec3 broad = texture2D(uDeckColor, patchUv).rgb;
+  float lime = dot(broad, vec3(0.213, 0.715, 0.072)) - uDeckParams.y;
+  float pores = dot(aggregate, vec3(0.213, 0.715, 0.072)) - uDeckParams.y;
+  float weather = concreteWeight * plainMatWeight * (1.0 - woodWeight) * uDeckParams.z;
+  // Wide runs of weathered concrete have larger patches of salt staining and
+  // darker exposed aggregate beneath the white surface laitance.
+  body *= 1.0 + weather * clamp(pores * 3.45 + lime * 3.0, -0.70, 0.58);
 
+  // Markings use physical metres in the frame of the actual slab. Keep
+  // their width constant around bends and fade small details at grazing angles.
+  vec2 localM = vPkPanel.xy;
+  vec2 edgeM = vPkPanel.zw - abs(localM);
+  vec2 px = clamp(fwidth(localM), vec2(0.002), vec2(0.32));
+  float intact = smoothstep(-0.18, 0.02, pores * uDeckParams.z + 0.14 * (chipNoise - 0.5));
+  float scaleFade = 1.0 - smoothstep(0.025, 0.14, max(px.x, px.y));
+  vec3 enamel = mix(vec3(0.92, 0.79, 0.52), cueTint, 0.36);
+  vec3 graphite = vec3(0.035, 0.048, 0.056);
+
+  if (uFitting == 8) {
+    ${PILLAR_FINISH}
+  } else if (uFitting == 7) {
+    // Slotted galvanized upright, steel bearing plate and individual bolts.
+    vec2 faceM = abs(worldNormal.x) > abs(worldNormal.z) ? localM.yx : localM.xy;
+    float rise = (.5 - localPos.y) * heightM;
+    float footing = (.5 + localPos.y) * heightM - max(0.,groundOffsetM);
+    float bolt = length(vec2(abs(faceM.x) - .072, rise - .12));
+    float flange = smoothstep(.071,.083,abs(faceM.x));
+    body = mix(body * .55, body * 1.35, flange);
+    body = mix(body, graphite, 1.0 - smoothstep(.085,.093,rise));
+    body = mix(body, enamel, (1.0 - smoothstep(.013,.018,bolt)) * scaleFade);
+    body = mix(body, body * vec3(.64,.53,.43), 1.0 - smoothstep(.07,.37,footing));
+  } else if (uFitting == 1 && worldNormal.y > 0.78) {
+    float lane = abs(localM.x);
+    float wide = smoothstep(1.65, 2.15, vPkPanel.z);
+    float span = min(1.29, vPkPanel.z - 0.32);
+    float footway = 1.0 - smoothstep(span - .045, span + .045, lane);
+    // A cool aggregate apron frames a replaceable anti-slip runner. Change
+    // the mineral tint between individual pours, including expansion seals.
+    vec2 panel = localM / vec2(1.30, 2.40);
+    vec2 panelDist = abs(fract(panel) - .5) * vec2(1.30, 2.40);
+    float separation = min(panelDist.x, panelDist.y);
+    float slabTone = pkHash21(floor(panel));
+    float seam = 1.0 - smoothstep(.005, .016 + min(px.x, px.y), separation);
+    float fastener = length(panelDist - vec2(.074));
+    float washer = 1.0 - smoothstep(.023, .032 + px.x, fastener);
+    vec3 apron = body * vec3(.67, .87, 1.02) * (.65 + .52 * slabTone);
+    apron *= 1.0 - scaleFade * (.72 * seam + .52 * washer);
+    apron += .16 * scaleFade * (1.0 - smoothstep(.010, .015 + px.x, fastener));
+    float traffic = 1.0 - smoothstep(0.19, 0.64, lane);
+    float oil = clamp(0.53 + lime * 4.2 + pores * 1.1, 0.05, 1.0);
+    vec3 rubber = body * mix(vec3(.27, .43, .51), vec3(.52, .64, .69), oil);
+    rubber *= 1.0 - .42 * seam * scaleFade - .18 * traffic;
+    body = mix(apron, rubber, footway * (.72 + .25 * wide));
+    float guide = abs(lane - span);
+    float safety = 1.0 - smoothstep(.063, .078 + px.x, guide);
+    float measure = abs(fract((localM.y + .5) * .5) - .5);
+    float tick = (1.0 - smoothstep(.047, .061 + px.y, measure)) *
+      (1.0 - smoothstep(.15, .18 + px.x, abs(lane - span + .16)));
+    vec3 paint = mix(vec3(.94, .36, .051), enamel, .18 + .55 * tick);
+    body = mix(body, paint, max(safety, tick) * (.52 + .47 * intact) * dimMix * wide);
+
+    // Ribbed steel sill, captive screws and paired painted sidelines.
+    float margin = min(edgeM.x, edgeM.y);
+    float sill = 1.0 - smoothstep(0.155 - px.x, 0.155 + px.x, margin);
+    float jointGap = 1.0 - smoothstep(0.004, 0.018 + px.x, abs(margin - 0.165));
+    float slot = 1.0 - smoothstep(0.006, 0.018 + px.x, abs(edgeM.x - 0.095));
+    float spacer = abs(fract(localM.y / 0.80) - 0.5) * 0.80;
+    float bolt = length(vec2(edgeM.x - 0.095, spacer));
+    vec3 sillColor = mix(graphite, vec3(0.145, 0.185, 0.196), 0.76 + pores);
+    sillColor *= 1.0 - 0.68 * slot * scaleFade;
+    sillColor += vec3(0.34) * (1.0 - smoothstep(0.017, 0.034 + px.x, bolt)) * scaleFade;
+    body = mix(body, sillColor, sill);
+    body *= 1.0 - 0.72 * jointGap * scaleFade;
+    float lineA = 1.0 - smoothstep(0.037, 0.047 + px.x, abs(edgeM.x - 0.31));
+    float lineB = 1.0 - smoothstep(0.008, 0.015 + px.x, abs(edgeM.x - 0.41));
+    float rib = abs(fract(localM.y * 0.5) - 0.5);
+    float dash = (1.0 - smoothstep(0.055, 0.07 + px.y, rib)) *
+                 (1.0 - smoothstep(0.10, 0.115 + px.x, abs(edgeM.x - 0.45)));
+    float edgePaint = max(max(lineA, lineB * scaleFade), dash);
+    body = mix(body, enamel, edgePaint * (0.42 + 0.55 * intact) * dimMix * (1.0 - sill));
+
+    // A double chevron every 6 m follows the long axis of each running lane.
+    // Leave the centre scuffed where feet land and hide paint in Pure Flow.
+    float stripe = abs(fract((localM.y - lane * 0.56) / 6.0 + 0.5) - 0.5) * 6.0;
+    float chevron = (1.0 - smoothstep(0.046, 0.070 + px.y, abs(stripe - 0.16))) *
+      (1.0 - smoothstep(0.39, 0.45 + px.x, lane)) * smoothstep(0.46, 0.70, margin);
+    float path = 1.0 - smoothstep(0.16, 0.60, abs(lane - 0.42));
+    body *= 1.0 - 0.22 * path * (0.48 + grain);
+    body = mix(body, vec3(0.76, 0.82, 0.75), chevron * (.44 + .44 * intact) * uPureFlowDim);
+  } else if (uFitting == 1 && abs(worldNormal.y) < .38) {
+    // Zinc rail, bolted splice plates and alternating reflective corner tape.
+    // Measure relief in the authored frame, including slabs that face uphill.
+    bool endFace = abs(localPos.z) > abs(localPos.x);
+    float along = endFace ? localM.x : localM.y;
+    float edge = endFace ? edgeM.x : edgeM.y;
+    float pitch = abs(fract(along / 1.8 + .5) - .5) * 1.8;
+    float tape = (1.0 - smoothstep(.52, .60, edge)) * smoothstep(.04, .09, localPos.y);
+    float slash = smoothstep(.45, .55, fract((along - .28 * localPos.y) / .34));
+    float splice = (1.0 - smoothstep(.071, .092, pitch)) * smoothstep(-.36, -.30, localPos.y);
+    float flange = smoothstep(-.35, -.30, localPos.y) - smoothstep(-.20, -.15, localPos.y);
+    vec3 steel = mix(graphite, vec3(.25,.32,.34), .26 + .37 * flange + .27 * splice + pores);
+    body = mix(steel, body, .13 + .6 * smoothstep(.035, .095, localPos.y));
+    body = mix(body, mix(graphite, enamel, slash), tape * intact * .91);
+    body = mix(body, steel, splice * .75);
+    float bolt = length(vec2(pitch, .45 * abs(localPos.y - .18)));
+    body += .37 * scaleFade * (1.0 - smoothstep(.02,.036,bolt));
+  } else if (uFitting == 2) {
+    // Painted collars and a knurled, worn grip on either end of a rail.
+    float collar = 1.0 - smoothstep(0.042, 0.057 + px.x, abs(edgeM.x - 0.25));
+    float rings = 1.0 - smoothstep(0.035, 0.050 + px.x, abs(edgeM.x - 0.38));
+    float grip = 1.0 - smoothstep(0.17, 0.21 + px.x, abs(edgeM.x - 0.74));
+    body = mix(body, graphite * (1.0 + grain), grip);
+    body = mix(body, mix(enamel, vec3(0.93), rings), max(rings, collar) * 0.92);
+    effCueMask *= 1.0 - max(grip, max(collar, rings)) * 0.9;
+  } else if (uFitting == 3 || uFitting == 4) {
+    // Recessed rubber corners, chipped warning bands and treaded takeoff pads.
+    float underLip = (0.5 - localPos.y) * heightM;
+    float band = 1.0 - smoothstep(0.11, 0.16, abs(underLip - 0.35));
+    float stripe = abs(fract((localM.x + underLip) * 2.6) - 0.5);
+    float hatch = smoothstep(0.24 - px.x, 0.24 + px.x, stripe);
+    float endCap = 1.0 - smoothstep(0.08, 0.14, edgeM.x);
+    body = mix(body, mix(graphite, enamel, hatch), band * intact * dimMix * (1.0 - endCap));
+    body = mix(body, graphite, endCap * 0.75);
+    if (uFitting == 4 && worldNormal.y > 0.75) {
+      ${SPRING_SURFACE}
+    }
+  }
   float trimWeight = clamp(effCueMask * (0.38 + 0.56 * cueStrength) * dimMix, 0.0, 0.92);
   trimWeight *= (1.0 - ventWeight) * mix(1.0, 0.20, vineWeight);
 
@@ -600,6 +796,10 @@ float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask, vec3 localP
       r = mix(r, 0.34, clamp(effCueMask * 0.55, 0.0, 1.0));
     }
   }
+  if (uFitting == 8 && worldNormal.y > .76) {
+    float rim = pkPillarProfile(localPos).x;
+    r = mix(.37 + detail.x * .13, r, smoothstep(.11, .13, rim));
+  }
   return clamp(r, 0.08, 1.0);
 }
 
@@ -615,6 +815,21 @@ vec3 pkEvalCueEmissive(
   float mask = clamp(cueMask, 0.0, 1.0);
   float strength = clamp(cueState.x, 0.0, 1.0);
   float flowDim = clamp(uPureFlowDim, 0.0, 1.0);
+  if (uFitting == 4) {
+    float stroke = smoothstep(.009,.115,vPkTravelM);
+    vec3 lens = mix(cueTint,vec3(1.0,.96,.73),stroke);
+    return baseEmissive * lens * mask * flowDim * (.74 + 1.27 * stroke);
+  }
+  if (uFitting == 8) {
+    // Each living boot contact lights the nearest length of the instrument strip.
+    vec3 deltaL = worldPos - uContactOccluders[0].xyz;
+    vec3 deltaR = worldPos - uContactOccluders[1].xyz;
+    float loadL = (1.0 - smoothstep(.05, 4.2, dot(deltaL,deltaL))) * uContactFade[0];
+    float loadR = (1.0 - smoothstep(.05, 4.2, dot(deltaR,deltaR))) * uContactFade[1];
+    float activeLoad = max(loadL,loadR);
+    return baseEmissive * mix(cueTint,vec3(1.0,.93,.71),activeLoad) * mask
+      * (.62 + .38 * max(activeLoad,strength)) * flowDim;
+  }
   if (mask <= 0.01 || strength <= 0.01 || flowDim <= 0.01) {
     return vec3(0.0);
   }
@@ -638,78 +853,6 @@ vec3 pkEvalCueEmissive(
   // Single Pure Flow dim multiply via uPureFlowDim (material.emissiveIntensity stays fixed <= 0.45).
   float weight = clamp(mask * strength * flowDim * stylePulse, 0.0, 1.0);
   return baseEmissive * cueTint * weight;
-}
-`;
-
-/**
- * Contact-AO (`uContactOccluders[4]`, `uContactFade[4]`) + optional ±18m near-sun CSM shadow
- * blend chunk matching `environmentBuilders.ts` uniform names (`zero` dead uniforms).
- */
-export const PARKOUR_NEAR_SHADOW_AND_AO_PARS = /* glsl */ `
-${CONTACT_AO_GLSL}
-uniform sampler2D uNearSunShadowMap;
-uniform mat4 uNearSunShadowMatrix;
-uniform float uHasNearSunShadow;
-uniform float uNearShadowRadius;
-uniform vec3 uNearShadowCenter;
-uniform float uShadowTapCount;
-
-// Exact Three.js ShaderChunk.packing UnpackFactors4 byte order (MSB=R -> LSB=A),
-// matching environmentBuilders.ts unpackShadowDepthRGBA.
-const vec4 PK_SHADOW_UNPACK = vec4(
-  255.0 / 256.0,
-  255.0 / 65536.0,
-  255.0 / 16777216.0,
-  1.0 / 16777216.0
-);
-
-float pkEvalNearSunShadow(vec3 worldPos, vec3 worldNormal) {
-  if (uHasNearSunShadow < 0.5) return 1.0;
-  float rad = max(uNearShadowRadius, 4.0);
-  float distXZ = length(worldPos.xz - uNearShadowCenter.xz);
-  if (distXZ >= rad) return 1.0;
-
-  // Recover normalized sun direction (+Z axis of the ortho shadow camera) from row 2 of uNearSunShadowMatrix.
-  vec3 sunRaw = -vec3(uNearSunShadowMatrix[0].z, uNearSunShadowMatrix[1].z, uNearSunShadowMatrix[2].z);
-  float sunLen = length(sunRaw);
-  vec3 sunDir = sunLen > 1e-6 ? (sunRaw / sunLen) : vec3(0.0, 1.0, 0.0);
-
-  vec3 wn = normalize(worldNormal + vec3(0.0, 1e-6, 0.0));
-  float ndl = clamp(dot(wn, sunDir), 0.0, 1.0);
-  float ndlFade = smoothstep(0.06, 0.24, ndl);
-  if (ndlFade <= 0.001) return 1.0;
-
-  float safeNdl = clamp(ndl, 0.06, 0.9995);
-  float slopeTan = clamp(sqrt(max(0.0, 1.0 - safeNdl * safeNdl)) / safeNdl, 0.0, 5.0);
-
-  float edgeFade = 1.0 - smoothstep(rad * 0.78, rad, distXZ);
-  vec3 offsetPos = worldPos + wn * (0.045 + 0.035 * min(slopeTan, 3.0)) + sunDir * 0.03;
-  vec4 sc = uNearSunShadowMatrix * vec4(offsetPos, 1.0);
-  vec3 proj = sc.xyz / max(sc.w, 0.0001);
-  vec2 ndc = proj.xy * 2.0 - 1.0;
-  float maxEdge = max(max(abs(ndc.x), abs(ndc.y)), abs(proj.z * 2.0 - 1.0));
-  if (maxEdge >= 0.99) return 1.0;
-  float boxFade = 1.0 - smoothstep(0.84, 0.99, maxEdge);
-
-  float bias = 0.00035 + 0.00030 * slopeTan;
-  float currentDepth = proj.z - bias;
-  float spread = 1.45 / 1024.0;
-
-  // Low-discrepancy interleaved gradient rotation removes fixed-tap checkerboard acne.
-  float rotAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
-  float tapF = clamp(floor(uShadowTapCount + 0.5), 1.0, 9.0);
-  int tapCount = int(tapF);
-  float litSum = 0.0;
-  for (int i = 0; i < 9; i++) {
-    if (i >= tapCount) break;
-    float fi = float(i);
-    float r = sqrt((fi + 0.5) / tapF);
-    float theta = fi * 2.39996323 + rotAng;
-    vec2 offset = vec2(cos(theta), sin(theta)) * (r * spread);
-    float d = dot(texture2D(uNearSunShadowMap, proj.xy + offset), PK_SHADOW_UNPACK);
-    litSum += step(currentDepth, d);
-  }
-  return mix(1.0, litSum / tapF, ndlFade * edgeFade * boxFade);
 }
 `;
 
@@ -957,6 +1100,7 @@ export function resolveDiegeticCue(
 function applyParkourShaderPatch(
   mat: THREE.MeshStandardMaterial,
   sharedUniforms: ParkourCueUniforms,
+  fitting: number,
 ): void {
   if (appliedMaterials.has(mat)) return;
   appliedMaterials.set(mat, true);
@@ -965,8 +1109,21 @@ function applyParkourShaderPatch(
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPureFlowDim = sharedUniforms.uPureFlowDim;
     shader.uniforms.uParkourTime = sharedUniforms.uParkourTime;
+    shader.uniforms.uPierWater = sharedUniforms.uPierWater;
+    shader.uniforms.uPierHaze = sharedUniforms.uPierHaze;
+    shader.uniforms.uFitting = { value: fitting };
+    // Reuse the material samplers and shader program for natural surfaces.
+    const scan = fitting === FITTING.snow || fitting === FITTING.ice
+      ? sharedUniforms.frostScan
+      : sharedUniforms.deckScan;
+    if (scan) {
+      shader.uniforms.uDeckColor = scan.diffuse;
+      shader.uniforms.uDeckNormal = scan.normal;
+      shader.uniforms.uDeckParams = scan.params;
+    }
     shader.uniforms.uContactOccluders = sharedUniforms.uContactOccluders;
     shader.uniforms.uContactFade = sharedUniforms.uContactFade;
+    shader.uniforms.uBootAxis = sharedUniforms.uBootAxis;
     shader.uniforms.uNearSunShadowMap = sharedUniforms.uNearSunShadowMap;
     shader.uniforms.uNearSunShadowMatrix = sharedUniforms.uNearSunShadowMatrix;
     shader.uniforms.uHasNearSunShadow = sharedUniforms.uHasNearSunShadow;
@@ -977,6 +1134,7 @@ function applyParkourShaderPatch(
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${PARKOUR_CUE_VERTEX_PARS}`)
       .replace('#include <color_vertex>', `#include <color_vertex>\n${PARKOUR_CUE_VERTEX_BODY}`)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += pkTailOffset;')
       .replace(
         '#include <project_vertex>',
         /* glsl */ `#include <project_vertex>\nif (abs(projectionMatrix[2][3]) > 0.5 && gl_Position.z < -0.05 && abs(gl_Position.w) < 0.004) { gl_Position.w = gl_Position.w >= 0.0 ? 0.004 : -0.004; }`,
@@ -985,11 +1143,18 @@ function applyParkourShaderPatch(
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\n${PARKOUR_CUE_FRAGMENT_PARS}\n${PARKOUR_NEAR_SHADOW_AND_AO_PARS}`,
+        `#include <common>\n${PARKOUR_NEAR_SHADOW_AND_AO_PARS}\n${PARKOUR_CUE_FRAGMENT_PARS}`,
       )
       .replace(
         '#include <color_fragment>',
-        /* glsl */ `diffuseColor.rgb = pkEvalTrimColor(diffuseColor.rgb, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos, vPkWorldPos, vPkWorldNormal, vPkGroundOffsetM, roughness);\ndiffuseColor.rgb *= mix(0.42, 1.0, aoEvalContactOccluders(vPkWorldPos, vPkWorldNormal));`,
+        /* glsl */ `diffuseColor.rgb = pkEvalTrimColor(diffuseColor.rgb, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos, vPkWorldPos, vPkWorldNormal, vPkGroundOffsetM, roughness);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `#include <normal_fragment_maps>
+        normal = normalize(normal + mat3(viewMatrix) * pkPlateRelief() * (uDeckParams.z *
+          (uFitting == 6 ? .39 : (uFitting == 5 ? .78 :
+          .46 * smoothstep(0.42,0.78,roughness) * (1.0 - smoothstep(0.88,0.90,roughness))))));`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -1002,6 +1167,23 @@ function applyParkourShaderPatch(
       .replace(
         '#include <lights_fragment_begin>',
         /* glsl */ `#include <lights_fragment_begin>\nfloat pkNearSunVis = pkEvalNearSunShadow(vPkWorldPos, vPkWorldNormal);\nreflectedLight.directDiffuse *= mix(0.20, 1.0, pkNearSunVis);\nreflectedLight.directSpecular *= pkNearSunVis;`,
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        /* glsl */ `#include <aomap_fragment>
+        // A planted shoe blocks the wet deck's sky reflection too. Only
+        // attenuate direct light where the near sun map left it visible.
+        float pkSoleVis;
+        float pkContact = aoEvalContactOccluders(vPkWorldPos, vPkWorldNormal, pkSoleVis);
+        float pkDirect = 1.0 - pkNearSunVis * (0.39 * (1.0 - pkContact) + 0.44 * (1.0 - pkSoleVis));
+        reflectedLight.indirectDiffuse *= mix(0.09, 1.0, pkContact);
+        reflectedLight.indirectSpecular *= mix(0.15, 1.0, pkContact);
+        reflectedLight.directDiffuse *= pkDirect;
+        reflectedLight.directSpecular *= pkDirect;`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        'outgoingLight = pkPierColor(outgoingLight);\n#include <opaque_fragment>',
       );
   };
   mat.needsUpdate = true;
@@ -1310,6 +1492,8 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
         [-0.488, 0.488],
       ];
       b.ringBand(soffitRing, -0.14, fasciaRing, 0.06, 0.0);
+      // Rolled flanges on each exposed edge sit inside the collision volume.
+      b.box(-.49, .49, -.39, -.29, -.49, .49, .02, .02, .02);
       b.box(-0.5, 0.5, 0.06, 0.38, -0.5, 0.5, 0.72, 0.92, 0.0, 0.0, true, true);
       b.ringBand(fasciaRing, 0.38, copingTopRing, 0.5, 0.92);
       b.capRing(copingTopRing, 0.5, true, 0.24);
@@ -1326,7 +1510,7 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
       // Columnar basalt hexagonal prism normalized strictly to [-0.5, +0.5] on all axes
       const invZ = 1 / Math.sin(Math.PI / 3);
       const baseRing = makeHexRing(0.5, 0.5 * invZ);
-      const crownRing = makeHexRing(0.49, 0.49 * invZ);
+      const crownRing = makeHexRing(COLUMN_RIM, COLUMN_RIM * invZ);
       b.ringBand(baseRing, -0.5, baseRing, 0.36, 0.0);
       b.ringBand(baseRing, 0.36, crownRing, 0.5, 2.0 + 1.0);
       b.capRing(crownRing, 0.5, true, 0.24);
@@ -1433,11 +1617,11 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
     case 'snow_cushion': {
       // Grounded snowbank with soft chamfered shoulders converging to flat landing crown at +0.5
       const outer = makeOctRing(0.5, 0.5);
-      const mid = makeOctRing(0.49, 0.49);
-      const top = makeOctRing(0.39, 0.39);
-      b.ringBand(outer, -0.5, mid, 0.16, 0.0);
-      b.ringBand(mid, 0.16, top, 0.5, 0.76);
-      b.capRing(top, 0.5, true, 0.14);
+      const mid = makeOctRing(SNOW_BANK.shoulder / 2, SNOW_BANK.shoulder / 2);
+      const top = makeOctRing(SNOW_BANK.crown / 2, SNOW_BANK.crown / 2);
+      b.ringBand(outer, -0.5, mid, SNOW_BANK.shoulderY / 2, 0.0);
+      b.ringBand(mid, SNOW_BANK.shoulderY / 2, top, 0.5, 0.055);
+      b.capRing(top, 0.5, true, 0.025);
       b.capRing(outer, -0.5, false, 0.0);
       break;
     }
@@ -2152,7 +2336,7 @@ function makeMaterial(
     side: spec.side ?? THREE.FrontSide,
   });
   mat.userData.baseEmissiveIntensity = baseEmissive;
-  applyParkourShaderPatch(mat, sharedUniforms);
+  applyParkourShaderPatch(mat, sharedUniforms, spec.fitting ?? 0);
   return mat;
 }
 
@@ -2249,6 +2433,7 @@ interface VineRopeEntry {
   wetness: number;
   colorHex: string;
   releaseBlend: number;
+  lastGrip: number;
   lastTheta: number;
   lastDirX: number;
   lastDirZ: number;
@@ -2275,6 +2460,7 @@ function writeVineRopeMatrix(
   timeSec: number,
   activeVine: ActiveVinePendulum | null | undefined,
   dtSec: number,
+  runner?: Readonly<OnFootState>,
 ): void {
   _pos.set(entry.x, entry.y, entry.z);
   _yawQuat.setFromAxisAngle(_UP, entry.yaw);
@@ -2294,6 +2480,8 @@ function writeVineRopeMatrix(
   if (isGrabbed && activeVine != null) {
     const ndx = activeVine.dirX / dirLen;
     const ndz = activeVine.dirZ / dirLen;
+    const grip = activeVine.gripLength ?? entry.length;
+    entry.lastGrip = Number.isFinite(grip) && grip > 0 ? grip : entry.length;
     entry.lastTheta = activeVine.theta;
     entry.lastDirX = ndx;
     entry.lastDirZ = ndz;
@@ -2306,6 +2494,28 @@ function writeVineRopeMatrix(
     const swayAngle = Math.sin(timeSec * 1.35 + entry.phase) * 0.045;
     _idleSwayQuat.setFromAxisAngle(_rightAxis, swayAngle);
     _idleQuat.multiplyQuaternions(_yawQuat, _idleSwayQuat);
+
+    // Lead the catch with a visible backswing. Use the actual wrist
+    // height so jumping higher meets the same line further up.
+    if (runner && !runner.grounded) {
+      const dx = entry.x - runner.pos.x, dz = entry.z - runner.pos.z;
+      const d = Math.hypot(dx, dz);
+      const down = entry.y - runner.pos.y - 1.66;
+      if (d > .01 && d < 10 && down < entry.length + 1.5) {
+        const closing = (runner.vel.x * dx + runner.vel.z * dz) / d;
+        const mix = (1 - THREE.MathUtils.smoothstep(d, 3, 10)) *
+          THREE.MathUtils.smoothstep(closing, .1, 4);
+        const gx = dx + .37 * Math.sin(runner.yaw);
+        const gz = dz + .37 * Math.cos(runner.yaw);
+        const across = Math.hypot(gx, gz);
+        const theta = Math.max(-.72, Math.atan2(-across, Math.max(1.5, down)));
+        if (across > .0001) _swingAxis.set(-gz / across, 0, gx / across);
+        else _swingAxis.set(1, 0, 0);
+        _swayQuat.setFromAxisAngle(_swingAxis, theta);
+        _activeQuat.multiplyQuaternions(_swayQuat, _yawQuat);
+        _idleQuat.slerp(_activeQuat, mix);
+      }
+    }
 
     if (entry.releaseBlend > 0) {
       if (dtSec > 0) {
@@ -2325,7 +2535,8 @@ function writeVineRopeMatrix(
     }
   }
 
-  _scale.set(1.0, entry.length + VINE_ROPE_TAIL_EXT_M, 1.0);
+  const extension = Math.max(0, entry.lastGrip - entry.length) * entry.releaseBlend;
+  _scale.set(1.0, entry.length + extension + VINE_ROPE_TAIL_EXT_M, 1.0);
   _mat4.compose(_pos, _quat, _scale);
 }
 
@@ -2356,12 +2567,20 @@ export function buildParkourMeshes(
   };
   const resolvedContactAO = options.contactAOUniforms ?? createContactAOUniforms();
   const nearCfg = options.nearShadowUniforms;
+  const medium = waterMedium(options.biomeId ?? pieces[0]?.biomeTag ?? 'aurelia_mesa');
+  const waterLevel = pieces.reduce((level, p) => Math.max(level, p.waterY), -1000);
 
   const sharedUniforms: ParkourCueUniforms = {
     uPureFlowDim: { value: initialPureFlow ? PARKOUR_PURE_FLOW_DIM_FACTOR : 1.0 },
     uParkourTime: { value: 0 },
+    uPierWater: { value: new THREE.Vector3(waterLevel, medium.volcanic, medium.polar) },
+    uPierHaze: { value: medium.haze },
+    deckScan: loadScan('deck'),
+    frostScan: pieces.some(p => p.kind === 'ice_wall' || p.kind === 'snow_cushion')
+      ? loadScan('aurora_fjord') : undefined,
     uContactOccluders: resolvedContactAO.uContactOccluders,
     uContactFade: resolvedContactAO.uContactFade,
+    uBootAxis: resolvedContactAO.uBootAxis,
     uNearSunShadowMap: nearCfg?.uNearSunShadowMap ?? { value: getLocalDummyShadowMap() },
     uNearSunShadowMatrix: nearCfg?.uNearSunShadowMatrix ?? { value: new THREE.Matrix4() },
     uHasNearSunShadow: nearCfg?.uHasNearSunShadow ?? { value: 0.0 },
@@ -2471,6 +2690,7 @@ export function buildParkourMeshes(
             wetness: cue.wetness,
             colorHex: cue.colorHex,
             releaseBlend: 0,
+            lastGrip: ropeLen,
             lastTheta: 0,
             lastDirX: Math.sin(piece.yaw),
             lastDirZ: Math.cos(piece.yaw),
@@ -2506,22 +2726,26 @@ export function buildParkourMeshes(
             const isVine = kind === 'vine_anchor';
             const postW = isVine
               ? Math.min(0.34, Math.max(0.22, halfW * 0.24))
-              : Math.min(0.32, Math.max(0.08, halfW * 0.24));
+              : Math.min(kind === 'ledge' ? 0.44 : 0.32, Math.max(0.08, halfW * 0.24));
             const postD = isVine
               ? Math.min(0.34, Math.max(0.22, Math.min(halfD * 0.85, postW * 1.15)))
-              : Math.min(0.32, Math.max(0.08, Math.min(halfD * 0.85, postW * 1.15)));
+              : Math.min(kind === 'ledge' ? 0.44 : 0.32, Math.max(0.08, Math.min(halfD * 0.85, postW * 1.15)));
             const cy = (skirtBotY + skirtTopY) * 0.5;
             const skirtGroundOffset = Math.max(0, piece.supportSurfaceY - skirtBotY);
             const needsForeAftPairs = kind === 'ledge' && halfD * 2 >= 6.0;
             const insetZ = needsForeAftPairs
-              ? Math.max(postD * 0.55 + 0.35, Math.min(1.4, halfD * 0.22))
+              ? Math.max(postD * 0.55 + 0.12, halfD * 0.10)
               : 0;
-            const zOffsets = needsForeAftPairs ? [-(halfD - insetZ), halfD - insetZ] : [0];
+            const span = halfD - insetZ;
+            const bays = needsForeAftPairs ? Math.ceil(2 * span / 15) : 0;
+            const zOffsets = bays > 0
+              ? Array.from({ length: bays + 1 }, (_, i) => span * (2 * i / bays - 1))
+              : [0];
             if (isVine || halfW >= 0.42) {
               // Widen vine_anchor arch stanchions cleanly outside the pendulum swing lane.
               const inset = isVine
                 ? Math.max(halfW - postW * 0.55, 1.95)
-                : Math.max(0.0, Math.min(halfW * 0.68, halfW - postW * 0.55));
+                : Math.max(0, Math.min(halfW * (needsForeAftPairs ? 0.79 : 0.68), halfW - postW * 0.55));
               const targetEntries = isVine ? vinePostEntries : skirtEntries;
               for (const zOff of zOffsets) {
                 const ox = fx * zOff;
@@ -2751,6 +2975,7 @@ export function buildParkourMeshes(
   }
 
   let vineRopeMesh: THREE.InstancedMesh | null = null;
+  let ropeLengths: THREE.InstancedBufferAttribute | null = null;
   if (vineRopeEntries.length > 0) {
     const ropeGeo = buildVineRopeGeometry();
     const ropeMat = makeMaterial(VINE_ROPE_MATERIAL_SPEC, sharedUniforms);
@@ -2758,6 +2983,7 @@ export function buildParkourMeshes(
     const ropeCueAttr = new THREE.InstancedBufferAttribute(ropeCueArray, 4);
     const ropeGroundArray = new Float32Array(vineRopeEntries.length);
     const ropeGroundAttr = new THREE.InstancedBufferAttribute(ropeGroundArray, 1);
+    ropeLengths = ropeGroundAttr.setUsage(THREE.DynamicDrawUsage);
     ropeGeo.setAttribute('aCueState', ropeCueAttr);
     ropeGeo.setAttribute('aGroundOffsetM', ropeGroundAttr);
 
@@ -2850,6 +3076,10 @@ export function buildParkourMeshes(
 
   let pureFlowEnabled = initialPureFlow;
   let disposed = false;
+  const pads = buckets.get('springboard');
+  const padMesh = meshesByKind.springboard;
+  const padAges = pads ? new Float32Array(pads.length).fill(1) : undefined;
+  let lastSpring: string | undefined;
 
   const handle: ParkourMeshesHandle = {
     group,
@@ -2904,15 +3134,44 @@ export function buildParkourMeshes(
       }
     },
 
-    update(dtSec: number, activeVine?: ActiveVinePendulum | null): void {
+    update(dtSec: number, activeVine?: ActiveVinePendulum | null, springId?: string, runner?: Readonly<OnFootState>): void {
       if (disposed) return;
       if (!Number.isFinite(dtSec) || dtSec <= 0) return;
       const clampedDt = Math.min(dtSec, 0.25);
       sharedUniforms.uParkourTime.value += clampedDt;
-      if (vineRopeMesh && vineRopeEntries.length > 0) {
+      if (pads && padMesh && padAges) {
+        // Read the contact once, even when several frames share the ID.
+        // Scaling about the foundation keeps shadows and contact lights
+        // in the same place as the pressure plate throughout its stroke.
+        for (let i = 0; i < pads.length; i++) {
+          const pad = pads[i];
+          if (springId !== lastSpring && pad.id === springId) padAges[i] = 0;
+          else if (padAges[i] < .38) padAges[i] += clampedDt;
+          else continue;
+          const t = padAges[i];
+          const travel = t < .38 ? .135 * Math.exp(-12 * t) * (.54 + .46 * Math.cos(40 * t)) : 0;
+          const b = pad.obb;
+          writeObbMatrix(b);
+          _mat4.elements[5] = 2 * b.hy - travel;
+          _mat4.elements[13] = b.cy - travel * .5;
+          padMesh.setMatrixAt(i, _mat4);
+          padMesh.instanceMatrix.needsUpdate = true;
+        }
+        lastSpring = springId;
+      }
+      if (vineRopeMesh && ropeLengths && vineRopeEntries.length > 0) {
         const t = sharedUniforms.uParkourTime.value;
         for (let i = 0; i < vineRopeEntries.length; i++) {
-          writeVineRopeMatrix(vineRopeEntries[i], t, activeVine, clampedDt);
+          const rope = vineRopeEntries[i];
+          writeVineRopeMatrix(rope, t, activeVine, clampedDt, runner);
+          // The first rope is still settling when a runner catches the next.
+          const slack = (rope.length - rope.lastGrip) * rope.releaseBlend;
+          const offset = slack > 0
+            ? Math.fround(-1 - (rope.length - slack + VINE_ROPE_TAIL_EXT_M)) : -1;
+          if (ropeLengths.getX(i) !== offset) {
+            ropeLengths.setX(i, offset);
+            ropeLengths.needsUpdate = true;
+          }
           vineRopeMesh.setMatrixAt(i, _mat4);
         }
         vineRopeMesh.instanceMatrix.needsUpdate = true;
@@ -2934,6 +3193,8 @@ export function buildParkourMeshes(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      sharedUniforms.deckScan?.dispose();
+      sharedUniforms.frostScan?.dispose();
       for (let i = 0; i < ownedMeshes.length; i++) {
         const mesh = ownedMeshes[i];
         group.remove(mesh);
@@ -2951,6 +3212,7 @@ export function buildParkourMeshes(
       }
       skirtMesh = null;
       vineRopeMesh = null;
+      ropeLengths = null;
       vineArchMesh = null;
       vinePostMesh = null;
       thermalPlumeMesh = null;

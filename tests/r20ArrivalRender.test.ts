@@ -6,6 +6,7 @@ import { createSolDrifterMount } from '../src/boarding/mountSolDrifter';
 import { region } from '../src/campaign/expedition';
 import { countSceneDrawables } from '../src/perf/geometryOptimizer';
 import { buildArrivalViewAsync } from '../src/render/arrivalViews';
+import { SALT_PAN_GLSL } from '../src/render/aridMaterials';
 import { CRAFT_WEATHERING_CACHE_KEY } from '../src/render/crafts/craftWeathering';
 import { createLivingEcosystems } from '../src/render/livingEcosystems';
 import { sampleRegion } from '../src/render/regionScenery';
@@ -143,10 +144,16 @@ describe('Round 20 D6/D4/D5/D7 arrival & render fixes', () => {
     }
   }, 30_000);
 
-  it('clamps saltRidgeCol to vec3(0.94, 0.93, 0.90) in environmentBuilders.ts', () => {
+  it('caps both the salt ridge and the final grain-modulated salt albedo at (0.94, 0.93, 0.90)', () => {
     const src = readFileSync(resolve('src/render/environmentBuilders.ts'), 'utf8');
-    expect(src).toContain('vec3 saltRidgeCol = mix(vec3(0.88, 0.86, 0.81), vec3(0.94, 0.93, 0.90)');
-    expect(src).not.toContain('vec3(0.95, 0.94, 0.91)');
+    expect(src).toContain('${SALT_PAN_GLSL}');
+    expect(src).toMatch(/\bsaltSurface\s*\(/);
+    const ceiling = SALT_PAN_GLSL.match(/const\s+vec3\s+saltRidgeMax\s*=\s*vec3\(([^)]+)\)/);
+    expect(ceiling?.[1].split(',').map(Number)).toEqual([0.94, 0.93, 0.90]);
+    const shader = SALT_PAN_GLSL.replace(/\s+/g, '');
+    expect(shader).toContain('salt=mix(salt,saltRidgeMax,rim*');
+    expect(shader).toContain('albedo=mix(albedo,min(salt,saltRidgeMax),mask);');
+    expect((src + SALT_PAN_GLSL).replace(/\s+/g, '')).not.toContain('vec3(0.95,0.94,0.91)');
   });
 
   it('SecretSitesVisualHandle.setSunDir updates normalized uSunDir, guards invalid inputs, and no-ops after dispose', () => {

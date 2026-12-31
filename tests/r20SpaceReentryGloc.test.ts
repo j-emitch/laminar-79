@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { region } from '../src/campaign/expedition';
+import { region, REGION_NAMES } from '../src/campaign/expedition';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { flightOf, type FlightWorld } from '../src/sim/flightMastery';
@@ -7,6 +7,7 @@ import { computeWorldAtmosphereProfile } from '../src/sim/passage';
 import {
   computeReentryForces,
   createReentryForcesResult,
+  STD_GRAVITY_MS2,
 } from '../src/sim/spaceDynamics';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
 import { createEmptySpeederControl } from '../src/sim/vehicleMode';
@@ -86,6 +87,46 @@ function setupHotSteepReentry(
   player.aero.reentryHeatFactor = 0.88;
   return sim;
 }
+
+describe('Shallow atmospheric skips', () => {
+  it('limits adverse lift compensation and preserves roll authority and climb release', () => {
+    const lift = (load: number, bank = 0, vy = 0) =>
+      computeReentryForces(vy, 151, 0.7, bank, 0.88, false, undefined, load)
+        .skipLiftAccel / STD_GRAVITY_MS2;
+    expect(lift(-1.8) - 1.8).toBeCloseTo(lift(0), 5);
+    expect(lift(-12)).toBeLessThanOrEqual(5);
+    expect(lift(-1.8, Math.PI / 3)).toBeCloseTo(lift(-1.8) / 2, 5);
+    expect(lift(-1.8, Math.PI / 2)).toBeCloseTo(0, 5);
+    expect(lift(-1.8, 0, 3.2)).toBe(0);
+  });
+
+  it.each(Object.keys(REGION_NAMES) as FlightWorld[])(
+    'rebounds under natural pitch evolution on %s without blacking out',
+    world => {
+      const sim = createExpeditionSim(world, 'chronos_dart', 0.75, -151, -7);
+      const p = sim.getPlayer()!;
+      const halfPitch = Math.atan2(-7, 151) * 0.5;
+      p.quat = { x: Math.sin(halfPitch), y: 0, z: 0, w: Math.cos(halfPitch) };
+      p.prevQuat = { ...p.quat };
+      p.controls.throttle = p.controls.throttleLever = 1;
+      p.aero.reentryHeatFactor = flightOf(p).reentryHeat = 0.88;
+      const keys = { ...createEmptyRawKeys(), throttleUp: true };
+      let samples = 0;
+      for (let i = 0; i < 120; i++) {
+        sim.step({ player: keys }, FIXED_DT);
+        expect(p.aero.glocActive).toBe(false);
+        // Check the actual pilot load, through the apex before lift starts fading.
+        if (p.aero.entryCorridor !== 'SHALLOW' || p.vel.y > 0.2) continue;
+        const g = p.flight?.pilotG ?? p.aero.gLoad;
+        expect(g).toBeGreaterThanOrEqual(2.3);
+        expect(g).toBeLessThanOrEqual(3);
+        samples++;
+      }
+      expect(samples).toBeGreaterThan(10);
+      expect(p.vel.y).toBeGreaterThan(0.2);
+    }
+  );
+});
 
 describe('r20SpaceReentryGloc', () => {
   it('clears pitchCommand and disables Chronos dive / Mach assist during G-LOC blackout after pitchDown', () => {

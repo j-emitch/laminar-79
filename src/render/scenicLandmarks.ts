@@ -5,6 +5,9 @@ import type { TerrainField } from '../sim/terrain';
 import type { ClimateConfig, ScenicLandmarkDef } from '../sim/types';
 import { NOISE_GLSL, SKY_SCATTER_GLSL } from './environmentBuilders';
 import { AERIAL_FOG_GLSL } from './atmosphericFog';
+import { waterMedium, WATER_TRANSMISSION_GLSL } from './depthTransmission';
+import { heliostatRows, SANDSTONE_GLSL } from './aridMaterials';
+import { loadScan, OUTCROP_GLSL } from './surfaceScans';
 import { SUBSURFACE_SCATTER_GLSL } from './subsurfaceShaders';
 import {
   DistanceCullRegistry,
@@ -231,6 +234,72 @@ function createLandmarkMaterialCaches(): LandmarkMaterialCaches {
 }
 
 /**
+ * The same arch is merged locally and then into its world batch. Preserve
+ * shared vertices at both stages. Unusual layouts and damaged geometry go
+ * through the triangle converter below, which can rebuild missing normals.
+ */
+function joinLandmarkBuffers(geometries: readonly THREE.BufferGeometry[], custom: readonly string[]) {
+  const first = geometries[0];
+  if (!first) return null;
+  const fields = new Map([['position', 3], ['normal', 3]]);
+  // Sculpted rock has no UVs, while its footings often have sphere UVs.
+  if (geometries.some(g => g?.hasAttribute('uv'))) fields.set('uv', 2);
+  for (const name of custom) {
+    const size = first.getAttribute(name)?.itemSize;
+    if (!size || size > 4) return null;
+    fields.set(name, size);
+  }
+
+  let vertices = 0, corners = 0, indexed = false;
+  for (const geometry of geometries) {
+    const count = geometry?.getAttribute('position')?.count;
+    if (!count || (geometry.index?.count ?? count) % 3) return null;
+    for (const [name, size] of fields) {
+      const attr = geometry.getAttribute(name);
+      if (!attr && name === 'uv') continue;
+      if (!(attr instanceof THREE.BufferAttribute) || !(attr.array instanceof Float32Array) ||
+          attr.normalized || attr.count !== count || attr.itemSize !== size) return null;
+      const values = attr.array;
+      for (let i = 0; i < values.length; i++) if (!Number.isFinite(values[i])) return null;
+    }
+    if (geometry.index) {
+      const values = geometry.index.array;
+      if (!(values instanceof Uint16Array || values instanceof Uint32Array)) return null;
+      for (let i = 0; i < values.length; i++) if (values[i] >= count) return null;
+      indexed = true;
+    }
+    vertices += count;
+    corners += geometry.index?.count ?? count;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  for (const [name, size] of fields) {
+    const buffer = new Float32Array(vertices * size);
+    let offset = 0;
+    for (const geometry of geometries) {
+      const src = geometry.getAttribute(name);
+      if (src) buffer.set(src.array, offset);
+      offset += geometry.getAttribute('position').count * size;
+    }
+    merged.setAttribute(name, new THREE.BufferAttribute(buffer, size));
+  }
+  if (indexed) {
+    const index = vertices < 65536 ? new Uint16Array(corners) : new Uint32Array(corners);
+    let offset = 0, cursor = 0;
+    for (const geometry of geometries) {
+      const src = geometry.index?.array;
+      const count = geometry.getAttribute('position').count;
+      const length = src?.length ?? count;
+      for (let i = 0; i < length; i++) index[cursor++] = offset + (src ? src[i] : i);
+      offset += count;
+    }
+    merged.setIndex(new THREE.BufferAttribute(index, 1));
+  }
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
  * Merge indexed or non-indexed BufferGeometries while preserving `position`,
  * `normal`, `uv`, and the listed custom float/vec attributes (since
  * `mergeStaticGeometries` only carries standard attributes). Drops invalid or
@@ -240,6 +309,9 @@ function mergeGeometriesWithCustomAttrs(
   geometries: readonly THREE.BufferGeometry[],
   customAttrs: readonly string[]
 ): THREE.BufferGeometry {
+  const direct = joinLandmarkBuffers(geometries, customAttrs);
+  if (direct) return direct;
+
   const merged = new THREE.BufferGeometry();
   const valid: Array<{
     pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
@@ -679,7 +751,20 @@ function createFallbackWhiteShadowTexture(): THREE.DataTexture {
   return tex;
 }
 
+// Mirrored cameras sit below sea level while looking at the dry landscape.
+const LANDMARK_WATER_GLSL = /* glsl */ `
+  ${WATER_TRANSMISSION_GLSL}
+  uniform vec3 uWaterHaze;
+  uniform vec2 uWaterType;
+  vec3 submergedColor(vec3 light, float distanceM, float surface, float planarPass) {
+    float depth = surface - cameraPosition.y;
+    if (planarPass > .5 || depth <= 0.) return light;
+    return waterPath(light, distanceM, depth, uWaterHaze, uWaterType.x, uWaterType.y);
+  }
+`;
+
 interface SharedEnvUniforms {
+  water: ReturnType<typeof waterMedium>;
   sunDir: THREE.Vector3;
   sunColor: THREE.Color;
   skyZenith: THREE.Color;
@@ -721,6 +806,7 @@ function createSharedEnvUniforms(
     cloudDensity: climate.cloudDensity,
     cloudBaseY: climate.cloudBaseY,
     waterLevel,
+    water: waterMedium(terrain.config.biome),
     auroraIntensity: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0,
     isTwilightRidge: (climate.id as string) === 'twilight_ridge',
     emberIntensity: (climate as { emberIntensity?: number }).emberIntensity ?? 0,
@@ -793,6 +879,24 @@ float evalRealSunShadowPCF(vec3 worldPos, vec3 worldNorm, vec3 sunDir, float dis
 //            3 = desert_arch | 4 = volcano_vent
 // ============================================================================
 
+const RELIEF_GLSL = /* glsl */ `
+  // Fragment-space micro-relief normal perturbation via dFdx/dFdy height derivatives
+  vec3 perturbNormalDeriv(vec3 worldPos, vec3 surfN, float heightVal, float strength) {
+    vec3 dPdx = dFdx(worldPos);
+    vec3 dPdy = dFdy(worldPos);
+    vec3 r1 = cross(dPdy, surfN);
+    vec3 r2 = cross(surfN, dPdx);
+    float det = dot(dPdx, r1);
+    float dHdx = dFdx(heightVal);
+    float dHdy = dFdy(heightVal);
+    if (abs(det) < 1e-6) return surfN;
+    vec3 surfGrad = (r1 * dHdx + r2 * dHdy) / det;
+    float gradLen = length(surfGrad);
+    if (gradLen > 2.2) surfGrad *= 2.2 / gradLen;
+    return normalize(surfN - surfGrad * strength);
+  }
+`;
+
 function createGeologicalLandmarkMaterial(
   styleId: number,
   env: SharedEnvUniforms,
@@ -805,10 +909,18 @@ function createGeologicalLandmarkMaterial(
   if (cached) {
     return cached;
   }
+  // Reuse the terrain's rock maps. The handle releases this material's
+  // reference independently of the terrain and scattered outcrops.
+  const stone = loadScan('cliff');
+  disposables.push(stone);
   const uniforms: Record<string, THREE.IUniform> = {
+    uStoneColor: stone.diffuse, uStoneNormal: stone.normal, uStoneParams: stone.params,
+    uStoneBalance: stone.balance, uStoneResponse: stone.response,
     uTime: { value: 0 },
     uStyle: { value: styleId },
     uWaterLevel: { value: env.waterLevel },
+    uWaterHaze: { value: env.water.haze },
+    uWaterType: { value: new THREE.Vector2(env.water.volcanic, env.water.polar) },
     uWaterClipY: { value: env.waterLevel - 0.5 },
     uIsPlanarPass: { value: 0.0 },
     uSunDir: { value: env.sunDir.clone() },
@@ -862,6 +974,7 @@ function createGeologicalLandmarkMaterial(
       uniform float uWaterLevel;
       uniform float uWaterClipY;
       uniform float uIsPlanarPass;
+      ${LANDMARK_WATER_GLSL}
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uSkyZenith;
@@ -889,6 +1002,8 @@ function createGeologicalLandmarkMaterial(
       ${AERIAL_FOG_GLSL}
       ${SUBSURFACE_SCATTER_GLSL}
       ${SUN_SHADOW_PCF_GLSL}
+      ${OUTCROP_GLSL}
+      ${SANDSTONE_GLSL}
 
       float triFbm(vec3 wp, vec3 tw, float sc) {
         return
@@ -934,21 +1049,7 @@ function createGeologicalLandmarkMaterial(
         return vec4(joint, cid, fDir.x * bevel, fDir.y * bevel);
       }
 
-      // Fragment-space micro-relief normal perturbation via dFdx/dFdy height derivatives
-      vec3 perturbNormalDeriv(vec3 worldPos, vec3 surfN, float heightVal, float strength) {
-        vec3 dPdx = dFdx(worldPos);
-        vec3 dPdy = dFdy(worldPos);
-        vec3 r1 = cross(dPdy, surfN);
-        vec3 r2 = cross(surfN, dPdx);
-        float det = dot(dPdx, r1);
-        if (abs(det) < 1e-6) return surfN;
-        float dHdx = dFdx(heightVal);
-        float dHdy = dFdy(heightVal);
-        vec3 surfGrad = (r1 * dHdx + r2 * dHdy) / det;
-        float gradLen = length(surfGrad);
-        if (gradLen > 2.2) surfGrad *= 2.2 / gradLen;
-        return normalize(surfN - surfGrad * strength);
-      }
+      ${RELIEF_GLSL}
 
       void main() {
         if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
@@ -997,26 +1098,30 @@ function createGeologicalLandmarkMaterial(
 
         if (uStyle < 0.5) {
           // ---- Style 0: ICE ARCH (Fractured Alpine Granite Abutments + Faceted Glacial Blue-White Ice + Crisp Snow Shelves) ----
-          float granJoint = ridgedNoise2(vec2((vWorldPos.x - vWorldPos.z) * 0.115, vWorldPos.y * 0.042 + broadN * 1.4));
-          float granStrata = ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.055, vWorldPos.y * 0.22));
-          float sharpCrack = smoothstep(0.64, 0.94, max(granJoint, triFracture));
-          vec3 granDark = vec3(0.11, 0.135, 0.18);
-          vec3 granMid = vec3(0.32, 0.345, 0.385);
-          vec3 granLight = vec3(0.55, 0.565, 0.585);
-          vec3 granCol = mix(granDark, granMid, clamp(triBase * 0.62 + granStrata * 0.38, 0.0, 1.0));
-          granCol = mix(granCol, granLight, smoothstep(0.44, 0.86, triFine) * 0.56);
-          granCol *= 1.0 - sharpCrack * 0.44;
+          // Vertical joints and thin mineral beds cut across the load-bearing rock.
+          float along = dot(vWorldPos.xz, vec2(0.79, -0.61));
+          vec2 bed = vec2(along + vWorldPos.y * 0.21, vWorldPos.y - along * 0.16);
+          bed += vec2(broadN * 3.6, triBase * 2.2);
+          float granJoint = fbm2Fast(bed * vec2(0.37, 0.065));
+          float granStrata = fbm2Fast(bed * vec2(0.073, 0.36));
+          float granTone = smoothstep(0.18, 0.82, 0.58 * granJoint + 0.24 * granStrata + 0.18 * triBase);
+          vec3 granCol = mix(vec3(0.115, 0.124, 0.155), vec3(0.45, 0.46, 0.48), granTone);
 
           // Faceted blue-white glacial ice keystone with crisp crystalline cleavage planes
           float iceBlend = clamp(smoothstep(0.16, 0.74, vPart + (triBase - 0.5) * 0.24), 0.0, 1.0);
-          float iceCleavage = ridgedNoise2(vec2(vWorldPos.x * 0.145 + vWorldPos.y * 0.095, vWorldPos.z * 0.145 - vWorldPos.y * 0.085));
-          float iceVein = ridgedNoise2(vWorldPos.xy * 0.095 + vec2(vWorldPos.z * 0.065));
-          float crystalFacet = smoothstep(0.72, 0.96, max(iceCleavage, iceVein));
-          vec3 iceDeep = vec3(0.24, 0.52, 0.78);
-          vec3 iceBright = vec3(0.88, 0.96, 1.0);
-          vec3 iceCol = mix(iceDeep, iceBright, clamp(0.42 + 0.40 * iceCleavage + 0.26 * triFine + 0.18 * iceVein, 0.0, 1.0));
-          iceCol = mix(iceCol, vec3(0.94, 0.985, 1.0), crystalFacet * 0.42);
-          iceCol *= 1.0 - smoothstep(0.76, 0.97, iceVein) * 0.18;
+          float iceCleavage = fbm2Fast(vec2(bed.x - bed.y * 0.51, bed.y) * vec2(0.39, 0.085));
+          float iceVein = 1.0 - abs(granStrata * 2.0 - 1.0);
+          float crystalFacet = smoothstep(0.74, 0.92, iceCleavage);
+          // Compressed snow lenses bend into the ice. Suppress subpixel
+          // layers during the approach, before filtering makes them sparkle.
+          float layer = vWorldPos.y * 0.18 + dot(vWorldPos.xz, vec2(0.045, -0.03)) + broadN * 1.75 + 0.68 * triBase;
+          float layerAA = 1.0 - smoothstep(0.13, 0.48, fwidth(layer));
+          float snowLens = (1.0 - smoothstep(0.02, 0.14, abs(fract(layer) - 0.5))) * layerAA;
+          vec3 iceDeep = mix(vec3(0.065, 0.275, 0.42), vec3(0.19, 0.22, 0.40), uTwilightIce);
+          vec3 iceBright = vec3(0.71, 0.88, 0.95);
+          vec3 iceCol = mix(iceDeep, iceBright, smoothstep(0.21, 0.85, iceCleavage * 0.74 + triBase * 0.26));
+          iceCol = mix(iceCol, vec3(0.94, 0.985, 1.0), crystalFacet * 0.26 + snowLens * 0.14);
+          iceCol *= 1.0 - smoothstep(0.79, 0.99, iceVein) * 0.08;
           albedo = mix(granCol, iceCol, iceBlend);
 
           // Crisp slope-driven alpine snow ledges anchored to flat granite/ice shelves
@@ -1029,13 +1134,15 @@ function createGeologicalLandmarkMaterial(
           specStrength = mix(0.12, 0.90, iceBlend * (1.0 - topSnow * 0.54));
           sssWeight = iceBlend * 0.52;
           sssTint = vec3(0.32, 0.70, 0.94);
-          fresnelBoost = mix(0.07, 0.46, iceBlend);
+          fresnelBoost = mix(0.10, 0.38, iceBlend);
+          float shore = (1.0 - smoothstep(0.0, 32.0, aboveWater)) * (1.0 - smoothstep(0.08, 0.88, baseN.y));
+          waterBounceLight = vec3(0.38, 0.68, 0.84) * (0.045 + 0.097 * shore);
           derivHeight = mix(granJoint * 0.55 + granStrata * 0.45, iceCleavage * 0.66 + iceVein * 0.40, iceBlend);
           derivStrength = mix(0.28, 0.26, topSnow);
           extraGlow += vec3(0.42, 0.76, 0.96) * crystalFacet * iceBlend * pow(clamp(1.0 - max(dot(baseN, V), 0.0), 0.0, 1.0), 2.8) * 0.22;
         } else if (uStyle < 1.5) {
           // ---- Style 1: KARST BRIDGE (Zhangjiajie Limestone Arch + Emerald Moss Crown + Matte Wet Seepage) ----
-          float vertStreak = ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.075, vWorldPos.y * 0.022));
+          float vertStreak = fbm2Fast(vec2((vWorldPos.x + vWorldPos.z) * 0.19, vWorldPos.y * 0.038));
           float strata = triFbm(vec3(warpPos.x * 0.26, warpPos.y * 1.45, warpPos.z * 0.26), triW, 0.055);
           // 2-octave close-range (< 150m) triplanar limestone fracture breakup fading smoothly past 150m
           float closeFade = 1.0 - smoothstep(120.0, 190.0, distToCam);
@@ -1057,7 +1164,7 @@ function createGeologicalLandmarkMaterial(
           vec3 limePale = vec3(0.56, 0.55, 0.48);
           vec3 karstRock = mix(limeDark, limeMid, clamp(triBase * 0.58 + strata * 0.42, 0.0, 1.0));
           karstRock = mix(karstRock, limePale, smoothstep(0.54, 0.88, triFine) * 0.38);
-          karstRock *= 1.0 - crevice * 0.42;
+          karstRock *= 1.0 - crevice * 0.12;
           karstRock *= mix(1.0, 0.78 + 0.36 * closeFrac, closeFade * 0.75);
           karstRock *= 1.0 - closeCrack * 0.28;
 
@@ -1171,25 +1278,15 @@ function createGeologicalLandmarkMaterial(
           derivStrength = 0.34 * (1.0 - splashLine * 0.55);
           extraNormalBias = vec3(hexData.z * sideMask * 0.55, (coolPhase - 0.5) * coolJoint * 0.45, hexData.w * sideMask * 0.55);
         } else if (uStyle < 3.5) {
-          // ---- Style 3: DESERT ARCH (Domain-Warped Navajo Terracotta Sandstone Strata — Zero Plaid Grid) ----
-          float warpXZ = vnoise2(vWorldPos.xz * 0.048 + vec2(3.7, -7.1));
-          float warpCross = ridgedNoise2(vec2(vWorldPos.x * 0.036 - vWorldPos.z * 0.041, vWorldPos.y * 0.055));
-          float strataWarp = (broadN - 0.5) * 6.8 + (warpXZ - 0.5) * 4.4 + (warpCross - 0.5) * 2.6;
-          vec3 strataP = vec3(warpPos.x * 0.12 + warpXZ * 1.8, warpPos.y * 2.45 + strataWarp, warpPos.z * 0.12 - warpCross * 1.6);
-          float bandA = triFbm(strataP, triW, 0.058);
-          float bandB = triCrag(vec3(warpPos.x * 0.22 - warpCross * 1.3, warpPos.y * 1.85 + broadN * 3.1, warpPos.z * 0.22 + warpXZ * 1.4), triW, 0.095);
-          // Irregular multi-scale sedimentary bedding lines modulated by noise so seams fade naturally instead of repeating in uniform bands
-          float bedY = warpPos.y * 0.24 + strataWarp * 0.34 + sin(vWorldPos.x * 0.035 + vWorldPos.z * 0.029) * 0.85;
-          float bedPhase = fract(bedY);
-          float bedMask = smoothstep(0.32, 0.78, triBase * 0.65 + warpCross * 0.35);
-          float bedJoint = smoothstep(0.425, 0.495, abs(bedPhase - 0.5)) * bedMask;
-          // Sparse sinuous sandstone fracture fissures warped by bedding & lateral noise (never diagonal checkerboard stripes!)
-          float fracCoordA = (vWorldPos.x * 0.072 + vWorldPos.z * 0.051) + (warpXZ - 0.5) * 2.8 + sin(vWorldPos.y * 0.17 + broadN * 4.2) * 0.65;
-          float fracCoordB = (vWorldPos.y * 0.044 + (warpCross - 0.5) * 1.6);
-          float fracRaw = ridgedNoise2(vec2(fracCoordA, fracCoordB));
-          float fracGate = smoothstep(0.38, 0.74, vnoise2(vWorldPos.xz * 0.09 + vec2(0.0, bedY * 0.55)));
-          float vertJoint = smoothstep(0.80, 0.96, fracRaw) * fracGate;
-          float varnish = smoothstep(0.58, 0.88, ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.078 + warpXZ * 1.2, vWorldPos.y * 0.024)));
+          // ---- Style 3: DESERT ARCH (cross-bedded iron-rich sandstone) ----
+          float pixelM = max(length(dPdx), length(dPdy));
+          vec4 sandBeds = sandstoneBeds(vWorldPos, broadN, triFracture, pixelM);
+          float bandA = sandBeds.x;
+          float bandB = sandBeds.y;
+          float bedJoint = sandBeds.z;
+          float varnish = sandBeds.w;
+          float vertJoint = smoothstep(0.75, 0.95, varnish) * smoothstep(0.43, 0.89, triBase)
+            * (1.0 - smoothstep(0.38, 1.80, pixelM));
 
           // Rotated 2-octave close-range (< 150m) triplanar sandstone fracture breakup & grain relief
           float sandCloseFade = 1.0 - smoothstep(85.0, 150.0, distToCam);
@@ -1208,18 +1305,16 @@ function createGeologicalLandmarkMaterial(
           float sandCloseCrack = smoothstep(0.62, 0.94, sandCloseA) * sandCloseFade;
           float sandMicroRough = (sandCloseB - 0.5) * 0.18 * sandCloseFade;
 
-          vec3 redDeep = vec3(0.37, 0.125, 0.064);
-          vec3 terraMid = vec3(0.70, 0.295, 0.138);
-          vec3 navajoBuff = vec3(0.85, 0.56, 0.31);
-          vec3 sandCol = mix(redDeep, terraMid, smoothstep(0.16, 0.78, bandA));
-          sandCol = mix(sandCol, navajoBuff, smoothstep(0.44, 0.84, bandB * 0.65 + triFine * 0.35) * 0.68);
+          vec3 sandCol = mix(vec3(0.328, 0.105, 0.063), vec3(0.695, 0.308, 0.137), bandA);
+          sandCol = mix(sandCol, vec3(0.87, 0.575, 0.325), bandB * 0.78);
+          sandCol *= 0.97 + 0.32 * (triBase - 0.5) + 0.16 * (triFine - 0.5);
           sandCol *= 1.0 - crevice * 0.44;
-          sandCol *= 1.0 - bedJoint * 0.26;
+          sandCol *= 1.0 - bedJoint * 0.16;
           sandCol *= 1.0 - vertJoint * 0.30;
           sandCol *= mix(1.0, 0.80 + 0.36 * sandCloseFrac, sandCloseFade * 0.78);
           sandCol *= 1.0 - sandCloseCrack * 0.26;
           // Dark vertical manganese desert varnish streaks on wind-sheltered flanks
-          sandCol *= mix(1.0, 0.64, varnish * 0.48 * (1.0 - abs(baseN.y)));
+          sandCol *= mix(1.0, 0.59, varnish * 0.81 * (1.0 - abs(baseN.y)));
 
           // Subtle pale sand dusting settled on flat top caprock shelves
           float sandCap = smoothstep(0.62, 0.90, max(baseN.y, faceN.y * 0.94)) * smoothstep(0.42, 0.80, triBase);
@@ -1245,7 +1340,7 @@ function createGeologicalLandmarkMaterial(
           }
           derivHeight = bandB * 0.48 + triFine * 0.28 - bedJoint * 0.36 - vertJoint * 0.28 + (sandCloseFrac - 0.5) * 0.58 * sandCloseFade - sandCloseCrack * 0.28;
           derivStrength = 0.32 + 0.08 * sandCloseFade;
-          extraNormalBias = vec3(0.0, (bedPhase - 0.5) * bedJoint * 0.42, 0.0);
+          extraNormalBias = vec3(0.0, (triFine - 0.5) * bedJoint * 0.23, 0.0);
         } else {
           // ---- Style 4: VOLCANO VENT (Scorched Volcanic Caldera Rim & Glowing Geothermal Fissures) ----
           vec3 charDark = vec3(0.045, 0.045, 0.052);
@@ -1275,14 +1370,18 @@ function createGeologicalLandmarkMaterial(
 
         // ---- Triplanar + Screen-Space Fragment Derivative Micro-Normal Crag & Cleavage Relief ----
         float detailFade = 1.0 - smoothstep(280.0, 1500.0, distToCam);
-        float eps = 0.62;
-        float cragBase = triCrag(vWorldPos, triW, 0.18);
-        float dX = triCrag(vWorldPos + vec3(eps, 0.0, 0.0), triW, 0.18) - cragBase;
-        float dY = triCrag(vWorldPos + vec3(0.0, eps, 0.0), triW, 0.18) - cragBase;
-        float dZ = triCrag(vWorldPos + vec3(0.0, 0.0, eps), triW, 0.18) - cragBase;
-        float bumpScale = (uStyle < 0.5 ? 1.42 : (uStyle > 1.5 && uStyle < 2.5 ? 1.92 : 1.62)) * detailFade;
-        vec3 N = normalize(baseN - vec3(dX, dY, dZ) * bumpScale + extraNormalBias * detailFade);
-        N = perturbNormalDeriv(vWorldPos, N, derivHeight, derivStrength * detailFade);
+        // Differentiate the existing height field once. A full triplanar
+        // sample at each of four neighbours used to supply this relief.
+        vec3 N = normalize(baseN + extraNormalBias * detailFade);
+        N = perturbNormalDeriv(vWorldPos, N, derivHeight + 0.65 * triFine, derivStrength * detailFade);
+        vec3 stoneColor = albedo;
+        vec3 stoneNormal = N;
+        // Large cliffs remain prominent well beyond the loose boulders'
+        // detail range. The texture gradients still use the same metre scale.
+        weatherOutcrop(vWorldPos, faceN, distToCam * 0.35, broadN, stoneColor, stoneNormal);
+        float stoneWeight = uStyle < 0.5 ? mix(0.90, 0.32, smoothstep(0.12, 0.56, vPart)) : 0.64;
+        albedo = mix(albedo, stoneColor, stoneWeight);
+        N = normalize(mix(N, stoneNormal, stoneWeight));
 
         // ---- Daylight PBR Lighting + Live Cloud Shadow + Vogel PCF Real Sun Shadow + Ambient Occlusion ----
         float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
@@ -1294,6 +1393,10 @@ function createGeologicalLandmarkMaterial(
         vec3 sunKey = uSunColor * (ndl * 1.62 * totalSunVis * mix(0.26, 1.0, macroVis));
         vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.46) * 0.72;
         vec3 hemiFill = mix(uGroundBounce * 0.62, skyFill, N.y * 0.5 + 0.5) * ao;
+        if (uStyle > 0.5 && uStyle < 2.5) {
+          // Wet stone receives diffuse horizon light from the open lagoon.
+          hemiFill += vec3(0.072, 0.089, 0.094) * ao;
+        }
 
         vec3 H = normalize(uSunDir + V);
         float specExp = mix(14.0, 128.0, clamp(1.0 - roughness, 0.0, 1.0));
@@ -1358,7 +1461,9 @@ function createGeologicalLandmarkMaterial(
         );
         // Disciplined daylight ceiling (< 0.94) + controlled volcanic caldera ember vein warmth
         finalCol = min(finalCol, vec3(0.93)) + extraGlow * (1.0 - totalHaze * 0.65);
-        gl_FragColor = vec4(finalCol, 1.0);
+        gl_FragColor = vec4(submergedColor(finalCol, distToCam, uWaterLevel, uIsPlanarPass), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -1431,6 +1536,8 @@ function createArchitecturalLandmarkMaterial(
     uEmissive: { value: emissiveColor },
     uWeatherMode: { value: weatherMode },
     uWaterLevel: { value: env.waterLevel },
+    uWaterHaze: { value: env.water.haze },
+    uWaterType: { value: new THREE.Vector2(env.water.volcanic, env.water.polar) },
     uWaterClipY: { value: env.waterLevel - 0.5 },
     uIsPlanarPass: { value: 0.0 },
     uSunDir: { value: env.sunDir.clone() },
@@ -1494,6 +1601,7 @@ function createArchitecturalLandmarkMaterial(
       uniform float uWaterLevel;
       uniform float uWaterClipY;
       uniform float uIsPlanarPass;
+      ${LANDMARK_WATER_GLSL}
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uSkyZenith;
@@ -1704,7 +1812,9 @@ function createArchitecturalLandmarkMaterial(
           0.78
         );
         finalCol = min(finalCol, vec3(0.93)) + uEmissive * (1.0 - totalHaze * 0.78);
-        gl_FragColor = vec4(finalCol, 1.0);
+        gl_FragColor = vec4(submergedColor(finalCol, distToCam, uWaterLevel, uIsPlanarPass), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -1810,6 +1920,8 @@ function createHazeFadedEmissiveMaterial(
         );
         vec3 finalCol = mix(uGlowColor, fogged, 0.86);
         gl_FragColor = vec4(finalCol, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -1913,7 +2025,51 @@ interface ArchSculptSpec {
   cragAmp: number;
   fluteFreq: number; // vertical/radial fluting (e.g. columnar basalt or eroded sandstone)
   partMode: 'ice' | 'karst' | 'basalt' | 'sandstone';
+  crest?: readonly number[];
   flatTopCrown: number; // 0..1 flattens upper bridge deck for karst foliage
+}
+
+// Elevation as a percentage of the authored arch height, read from left
+// shoulder to right shoulder. These only displace the outside of the arch.
+// The underside, the flight corridor and the buried feet share the same spine.
+const ARCH_CRESTS: Readonly<Record<string, readonly number[]>> = {
+  aurelia_ice_arch_1:             [33, 72,  86, 115, 117, 125, 120, 113, 116, 112, 110, 104, 104,  96, 71, 57, 32],
+  aurelia_ice_arch_2:             [33, 54,  68,  88, 102, 103, 110, 111, 114, 122, 123, 119, 125, 112, 94, 68, 33],
+  aurelia_ice_arch_outer_n:       [32, 53,  80,  86, 119, 124, 112, 113, 114, 113, 112, 123, 113, 105, 76, 49, 32],
+  aurelia_ice_arch_outer_nw:      [32, 60,  74,  87,  99, 110, 112, 124, 117, 113, 110, 105,  99, 108, 76, 54, 32],
+  borealis_ice_arch_1:            [34, 79,  85,  90, 104, 106, 120, 122, 124, 123, 118, 105, 104, 101, 99, 54, 34],
+  borealis_ice_arch_outer_n:      [32, 64,  82, 113, 115, 118, 120, 115, 118, 114, 111, 108, 110,  93, 72, 61, 31],
+  borealis_ice_arch_outer_s:      [33, 48,  82,  92, 103, 107, 109, 118, 114, 117, 121, 117, 120, 111, 87, 61, 33],
+  orion_ice_arch_1:               [32, 58,  74,  94, 102, 111, 116, 114, 124, 114, 111, 121, 102,  87, 82, 49, 32],
+  orion_ice_arch_2:               [31, 60,  82, 102, 120, 107, 111, 112, 115, 119, 113, 115,  99,  88, 73, 52, 31],
+  orion_ice_arch_outer_e:         [32, 53,  70,  87,  97, 113, 110, 118, 114, 121, 112, 118, 107, 108, 77, 48, 32],
+  gaia_ice_arch_north:            [33, 65,  98, 103, 104, 117, 110, 115, 118, 120, 115, 109, 108,  95, 72, 54, 32],
+  gaia_ice_arch_outer_n:          [32, 59,  73,  89,  99, 103, 109, 112, 115, 118, 124, 113, 106,  97, 95, 72, 32],
+  // Eroded mesa shoulders, long caprock shelves and split volcanic fins.
+  sahara_desert_arch_1:           [30, 61,  86,  87,  94, 108, 116, 116, 116, 115, 115, 115, 103, 102, 90, 63, 30],
+  sahara_desert_arch_2:           [31, 71,  99,  99, 103, 121, 121, 121, 115, 114, 115, 110, 109,  89, 88, 48, 31],
+  sahara_desert_arch_outer_n:     [31, 49,  73,  87, 101, 100, 112, 112, 115, 115, 122, 122, 121,  98, 97, 67, 32],
+  sahara_desert_arch_outer_se:    [32, 67,  81, 107, 107, 107, 110, 117, 117, 117, 110, 108, 102,  88, 75, 58, 31],
+  gaia_desert_arch_east:          [31, 64,  91,  91, 115, 116, 116, 115, 115, 118, 118, 118, 100, 100, 74, 52, 31],
+  vulcan_obsidian_arch_1:         [31, 56,  82, 112, 102, 106, 112, 116, 114, 117, 125, 111, 123,  95, 83, 59, 31],
+  vulcan_outer_arch_s:            [31, 64,  89,  97, 100, 119, 111, 123, 119, 115, 114, 110,  99, 107, 83, 62, 31],
+  // Limestone shelves support taller vegetation on the river-facing slopes.
+  calypso_karst_bridge_1:         [31, 52,  79, 113, 113, 105, 108, 113, 114, 113, 110, 113, 111,  94, 88, 55, 31],
+  calypso_karst_bridge_2:         [31, 64,  96,  93, 105, 106, 114, 114, 114, 115, 112, 117, 117, 111, 83, 53, 31],
+  calypso_karst_bridge_outer_n:   [31, 47,  94,  94, 101, 116, 109, 114, 112, 113, 114, 100,  97, 102, 96, 54, 31],
+  calypso_karst_bridge_outer_nw:  [31, 70,  83,  89,  98, 107, 113, 112, 115, 114, 110, 112, 103,  99, 89, 58, 31],
+  gaia_karst_bridge_west:         [31, 65,  83,  86, 109, 107, 117, 114, 113, 116, 116, 109,  97, 108, 86, 64, 31],
+  gaia_karst_bridge_outer_w:      [31, 48,  89,  94, 101, 103, 113, 112, 114, 115, 107, 110, 109, 105, 92, 63, 31],
+};
+
+function crestHeight(spec: ArchSculptSpec, u: number): number {
+  const crest = spec.crest;
+  if (!crest) return 0;
+  // The control points cover rows 10–42 on the reference 52-segment mesh.
+  const sample = (u * 52 - 10) * (crest.length - 1) / 32;
+  if (sample < 0 || sample > crest.length - 1) return 0;
+  const i = Math.min(Math.floor(sample), crest.length - 2);
+  return (crest[i] + (crest[i + 1] - crest[i]) * (sample - i)) * spec.height * 0.01;
 }
 
 interface ArchCenterSample {
@@ -2040,6 +2196,8 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
 
     const archSpanWeight = smoothstep(0.18, 0.38, u) * smoothstep(0.82, 0.62, u);
     const pierWeight = 1.0 - archSpanWeight;
+    const crest = crestHeight(spec, u);
+    const crestLift = crest ? Math.max(0, crest - c.y - ny * c.radN) : 0;
 
     for (let iv = 0; iv < cols; iv++) {
       const vIdx = iv % segV; // exact periodic seam matching at iv === segV
@@ -2095,13 +2253,9 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
         shapedCos = (cosA >= 0 ? 1 : -1) * Math.pow(Math.abs(cosA), 0.78) * crystalFacet * (0.94 + 0.16 * slabStep);
         shapedSin = (sinA >= 0 ? 1 : -1) * Math.pow(Math.abs(sinA), 0.72) * crystalFacet * (0.96 + 0.14 * slabStep);
         if (cosA > 0.12) {
-          // Dramatic jagged asymmetric alpine serac pinnacles rising along extrados & haunch shoulders
           const extradosW = smoothstep(0.12, 0.74, cosA);
-          const seracPeak = Math.exp(-Math.pow((u - peakU) / 0.115, 2)) * 13.5;
-          const seracSub = Math.exp(-Math.pow((u - subPeakU) / 0.09, 2)) * 8.4;
-          const seracTeeth = Math.floor(ridged3D(u * 15.0 + seedX, 1.4, seedZ) * 4.0) * 2.1;
-          const ridgeCarve = 1.0 - 0.30 * Math.abs(sinA);
-          crownVerticalLift = (seracPeak + seracSub + seracTeeth) * (0.28 + 0.72 * archSpanWeight) * extradosW * ridgeCarve;
+          const ridgeCarve = 1.0 - 0.28 * Math.abs(sinA);
+          crownVerticalLift = (crestLift + 2.6 * slabStep) * extradosW * ridgeCarve;
         }
         if (cosA < -0.15) {
           const soffitW = smoothstep(-0.15, -0.72, cosA) * archSpanWeight;
@@ -2117,6 +2271,7 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
         if (cosA > 0.22 && archSpanWeight > 0.08) {
           shapedCos = 0.22 + (cosA - 0.22) * (1.0 - spec.flatTopCrown * 0.52 * archSpanWeight);
           shapedSin *= 1.0 + 0.18 * spec.flatTopCrown * archSpanWeight;
+          crownVerticalLift = crestLift * smoothstep(0.22, 0.66, cosA);
         }
         if (cosA < -0.16) {
           rN *= 0.84;
@@ -2125,6 +2280,7 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
         // Flatten upper deck gently for mossy karst bridges
         shapedCos = 0.25 + (cosA - 0.25) * (1.0 - spec.flatTopCrown * 0.42 * archSpanWeight);
         shapedSin *= 1.0 + 0.16 * spec.flatTopCrown * archSpanWeight;
+        crownVerticalLift = crestLift * smoothstep(0.25, 0.74, cosA);
       }
 
       const rawX = c.x + nx * (shapedCos * rN) + bx * (shapedSin * rB);
@@ -2164,8 +2320,16 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
       const radialDisp = (nMacro * 0.56 + nCrag * 0.54 + structuralDisp * 0.62) * spec.cragAmp * soffitClamp;
 
       const fx = rawX + (nx * cosA + bx * sinA) * radialDisp;
-      const fy = rawY + (ny * cosA + by * sinA) * radialDisp;
+      let fy = rawY + (ny * cosA + by * sinA) * radialDisp;
       const fz = rawZ + (nz * cosA + bz * sinA) * radialDisp;
+      if (spec.crest && cosA > 0.12) {
+        // Steeper bedding in the glacial valleys, nearly level benches in
+        // the desert. Leave the full inside of the arch untouched.
+        const dip = (fx * 0.13 - fz * 0.09) * (isIce ? 1 : 0.14) + seedX;
+        const layer = isIce ? 5.6 : 4.15;
+        const shelf = Math.round((fy + dip) / layer) * layer - dip;
+        fy += (shelf - fy) * 0.82 * smoothstep(0.12, 0.72, cosA) * archSpanWeight;
+      }
 
       const idx = iu * cols + iv;
       positions[idx * 3] = fx;
@@ -2174,8 +2338,9 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
 
       // Material part blend per arch type
       if (isIce) {
-        // Granite abutments smoothly transitioning into glistening blue-white glacial ice keystone!
-        parts[idx] = clamp(archSpanWeight * (0.72 + 0.35 * (cosA * 0.5 + 0.5)), 0, 1);
+        // Expose stone on the steeper flanks and let tongues of ice reach down the runnels.
+        const tongue = 0.5 + 0.5 * Math.sin(u * 27 + sinA * 1.2 + seedX);
+        parts[idx] = clamp(archSpanWeight * (0.65 + 0.23 * cosA + tongue * 0.35) + 0.18 * nMacro, 0, 1);
       } else if (spec.partMode === 'karst') {
         parts[idx] = clamp(smoothstep(0.15, 0.85, cosA) * (0.45 + 0.55 * archSpanWeight), 0, 1);
       } else {
@@ -2749,8 +2914,9 @@ function buildIcicleFringeMesh(
       // Shorter icicles right in center apex so aperture clearance stays huge!
       const icicleLen = (3.4 + rng() * 5.8) * (0.65 + (1.0 - centerFactor) * 0.55);
       const icicleRad = 0.55 + rng() * 0.72;
-      const topY = c.y - c.radN * 0.74;
-      const tipY = topY - icicleLen;
+      // Bury the root even where a deep rib has been cut into the soffit.
+      const topY = c.y - c.radN * 0.26;
+      const tipY = c.y - c.radN * 0.74 - icicleLen;
       const cx = c.x + xOff;
       const cz = c.z + zOff;
 
@@ -2879,6 +3045,8 @@ function buildIcicleFringeMesh(
 
           float alpha = clamp(mix(0.80, 0.50, vTipFrac) + fres * 0.24, 0.0, 0.90);
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -2894,12 +3062,29 @@ function buildIcicleFringeMesh(
   return mesh;
 }
 
-/**
- * Swaying dark-emerald hanging jungle vines draping gracefully along the karst_bridge piers & soffit edges
- * (shortened carefully across center span to keep the wide fly-through aperture 100% open!).
- */
+// Use an edge of the actual sculpted ring for each plant's root. A radius
+// from the centreline misses the rock on steep shoulders or a cleaved face.
+function bridgeRoot(rock: THREE.BufferGeometry, rows: number, row: number, turn: number) {
+  const pos = rock.getAttribute('position');
+  const cols = pos.count / rows;
+  const sector = (turn < 0 ? turn + 1 : turn) * (cols - 1);
+  const a = row * cols + Math.floor(sector);
+  const t = sector - Math.floor(sector);
+  return {
+    x: pos.getX(a) * (1 - t) + pos.getX(a + 1) * t,
+    y: pos.getY(a) * (1 - t) + pos.getY(a + 1) * t,
+    z: pos.getZ(a) * (1 - t) + pos.getZ(a + 1) * t,
+  };
+}
+
+// Account for the vertex animation on individual meshes and merged batches.
+const VINE_SWAY = Math.hypot(1.45, 0.72);
+const CROWN_SWAY = 0.45;
+
+/** Swaying vines drape from the front and back edges of the karst bridges. */
 function buildHangingJungleVinesMesh(
-  spine: ArchCenterSample[],
+  rock: THREE.BufferGeometry,
+  rows: number,
   lm: ScenicLandmarkDef,
   env: SharedEnvUniforms,
   disposables: Array<{ dispose(): void }>,
@@ -2934,8 +3119,8 @@ function buildHangingJungleVinesMesh(
       const w1 = 1.0 - f1 * 0.55;
       const y0 = topY - f0 * vineLen;
       const y1 = topY - f1 * vineLen;
-      const curl0 = Math.sin(f0 * 4.5 + phase) * 0.45;
-      const curl1 = Math.sin(f1 * 4.5 + phase) * 0.45;
+      const curl0 = Math.sin(f0 * 4.5 + phase) * 0.45 * f0;
+      const curl1 = Math.sin(f1 * 4.5 + phase) * 0.45 * f1;
 
       const ax = topX + curl0 - dx * w0;
       const az = topZ - dz * w0;
@@ -2948,33 +3133,30 @@ function buildHangingJungleVinesMesh(
 
       pos.push(ax, y0, az, cx, y1, cz, bx, y0, bz, bx, y0, bz, cx, y1, cz, ex, y1, ez);
       for (let k = 0; k < 6; k++) norm.push(nx, 0.15, nz);
-      uvArr.push(0, f0, 0, f1, 1, f0, 1, f0, 0, f1, 1, f1);
+      // Metres along a vine keep the leaf spacing stable across lengths.
+      const v0 = phase + f0 * vineLen, v1 = phase + f1 * vineLen;
+      uvArr.push(0, v0, 0, v1, 1, v0, 1, v0, 0, v1, 1, v1);
       swayArr.push(f0, phase, f1, phase, f0, phase, f0, phase, f1, phase, f1, phase);
     }
   };
 
-  for (let i = 9; i <= spine.length - 10; i++) {
-    const c = spine[i];
-    const u = i / (spine.length - 1);
+  for (let i = 9; i <= rows - 10; i++) {
+    const u = i / (rows - 1);
     const edgeBias = Math.abs(u - 0.5) * 2.0; // 0 at center apex, ~0.7 at haunches
     const countHere = edgeBias > 0.35 ? 3 : 2;
     for (let k = 0; k < countHere; k++) {
-      const sideSign = rng() < 0.5 ? -1 : 1;
-      // Hang primarily off front/back outer soffit edges so middle aperture stays pristine!
-      const zOff = sideSign * (c.radB * (0.58 + rng() * 0.40));
-      const xOff = (rng() - 0.5) * 3.5;
-      const topY = c.y - c.radN * (0.45 + rng() * 0.25);
-      // Long theatrical curtain vines on outer haunches (14..28m), short wispy fringe at center (5..10m)
-      const vineLen =
-        edgeBias > 0.38
-          ? 12.0 + rng() * 18.0
-          : 4.8 + rng() * 6.2;
-      const vineW = 1.05 + rng() * 1.15;
+      const side = rng() < 0.5 ? 1 : -1;
+      const { x, y, z } = bridgeRoot(rock, rows, i, side * (0.27 + rng() * 0.12));
+      // Long outer curtains and a shorter fringe above the flight path.
+      const length = edgeBias > 0.38 ? 8 + rng() * 22 : 4 + rng() ** 2 * 11;
+      const vineLen = Math.abs(x) < lm.span * 0.21 ? Math.min(length, y - lm.height * 0.71) : length;
+      if (vineLen < 2) continue;
+      const vineW = 1.12 + rng() * 1.45;
       const yaw = rng() * Math.PI * 2;
       const phase = rng() * Math.PI * 2;
-      addVineRibbon(c.x + xOff, topY, c.z + zOff, vineLen, vineW, yaw, phase);
+      addVineRibbon(x, y, z, vineLen, vineW, yaw, phase);
       // Crossed second plane for 3D volumetric leafy-vine thickness from every angle
-      addVineRibbon(c.x + xOff, topY, c.z + zOff, vineLen * 0.92, vineW * 0.9, yaw + Math.PI * 0.5, phase);
+      addVineRibbon(x, y, z, vineLen, vineW * 0.9, yaw + Math.PI * 0.5, phase);
     }
   }
 
@@ -2984,6 +3166,7 @@ function buildHangingJungleVinesMesh(
   geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvArr), 2));
   geo.setAttribute('aSway', new THREE.BufferAttribute(new Float32Array(swayArr), 2));
   geo.computeBoundingSphere();
+  geo.boundingSphere!.radius += VINE_SWAY;
 
   let mat = caches?.vinesMat ?? null;
   if (!mat) {
@@ -3053,12 +3236,17 @@ function buildHangingJungleVinesMesh(
         ${LANDMARK_AERIAL_HAZE_GLSL}
 
         void main() {
-          // Organic serrated leafy vine silhouette cutout (zero rectangular ribbon blocks!)
-          float centerX = abs(vUv.x - 0.5) * 2.0;
-          float leafWave = 0.5 + 0.5 * sin(vUv.y * 28.0 + vnoise2(vWorldPos.xz * 0.4) * 5.0);
-          float stemWidth = mix(0.24, 0.96, leafWave) * (1.0 - vHang * 0.45);
-          float edgeNoise = vnoise2(vec2(vUv.x * 6.0, vUv.y * 16.0));
-          if (centerX > stemWidth * (0.72 + 0.38 * edgeNoise)) discard;
+          // Alternating sprays of pinnae. Keep the pattern attached to the
+          // moving stem and combine it into a continuous silhouette at range.
+          float lateral = abs(vUv.x - 0.5) * 2.0;
+          float spray = vnoise2(vec2(vUv.x * 1.8, vUv.y * 0.65));
+          float leaf = vUv.y * 0.84 - lateral * 0.38 + spray * 0.45;
+          float phase = fract(leaf + step(0.5, vUv.x) * 0.5);
+          float leafWave = 4.0 * phase * (1.0 - phase);
+          float farLeaf = smoothstep(0.14, 0.84, fwidth(leaf));
+          leafWave = mix(leafWave * leafWave, 0.54, farLeaf);
+          float width = mix(0.23, 0.68 + spray * 0.45, leafWave) * (1.0 - vHang * vHang * 0.51);
+          if (lateral > width) discard;
 
           vec3 N = normalize(vWorldNormal);
           vec3 toCam = cameraPosition - vWorldPos;
@@ -3067,9 +3255,9 @@ function buildHangingJungleVinesMesh(
 
           float ndl = max((abs(dot(N, uSunDir)) + 0.35) / 1.35, 0.0);
           float sss = pow(max(dot(viewDir, uSunDir), 0.0), 2.5) * 0.34;
-          vec3 deepEmerald = vec3(0.032, 0.14, 0.048);
-          vec3 sunlitMoss = vec3(0.11, 0.31, 0.078);
-          vec3 albedo = mix(deepEmerald, sunlitMoss, clamp(0.32 + 0.48 * leafWave + 0.25 * vHang, 0.0, 1.0));
+          vec3 deepEmerald = vec3(0.016, 0.068, 0.031);
+          vec3 sunlitMoss = vec3(0.14, 0.32, 0.07);
+          vec3 albedo = mix(deepEmerald, sunlitMoss, vHang * 0.27 + 0.29 * leafWave + 0.2 * lateral + 0.22 * spray);
           vec3 hemi = mix(uGroundBounce * 0.45, mix(uSkyHorizon, uSkyZenith, 0.45) * 0.65, 0.55);
           vec3 col = albedo * (hemi + uSunColor * (ndl * 1.38 + sss));
 
@@ -3092,6 +3280,8 @@ function buildHangingJungleVinesMesh(
           );
           col = min(col, vec3(0.90));
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -3106,12 +3296,10 @@ function buildHangingJungleVinesMesh(
   return mesh;
 }
 
-/**
- * Lush smooth-normal mossy rainforest foliage crown domes perched along the top ridge
- * of each karst_bridge landmark!
- */
+/** Layered canopies growing from ledges on the top face of each bridge. */
 function buildArchCrownFoliageMesh(
-  spine: ArchCenterSample[],
+  rock: THREE.BufferGeometry,
+  rows: number,
   lm: ScenicLandmarkDef,
   env: SharedEnvUniforms,
   disposables: Array<{ dispose(): void }>,
@@ -3134,10 +3322,12 @@ function buildArchCrownFoliageMesh(
     rCol: number,
     gCol: number,
     bCol: number,
-    sd: number
+    sd: number,
+    small = false
   ) => {
-    const segU = 8;
-    const segV = 5;
+    // One broad crown and a smaller side tuft share 62 triangles.
+    const segU = small ? 5 : 7;
+    const segV = small ? 3 : 4;
     const vert = (iu: number, iv: number): [number, number, number, number, number, number, number] => {
       const uIdx = iu % segU;
       const phi = (uIdx / segU) * Math.PI * 2;
@@ -3148,7 +3338,7 @@ function buildArchCrownFoliageMesh(
       let ny = cosT;
       const nz = sinT * Math.sin(phi);
       if (ny < -0.15) ny = -0.15 + (ny + 0.15) * 0.45;
-      const j = iv === 0 || iv === segV ? 1.0 : 0.85 + hash3(uIdx + sd, iv, sd) * 0.28;
+      const j = iv === 0 || iv === segV ? 1.0 : 0.77 + hash3(uIdx + sd, iv, sd) * 0.44;
       const vx = cx + nx * rx * j;
       const vy = cy + ny * ry * j;
       const vz = cz + nz * rz * j;
@@ -3177,20 +3367,23 @@ function buildArchCrownFoliageMesh(
     }
   };
 
-  for (let i = 10; i <= spine.length - 11; i += 2) {
-    const c = spine[i];
+  for (let i = 10; i <= rows - 11; i += 2) {
     const clusterCount = 2 + Math.floor(rng() * 2);
     for (let k = 0; k < clusterCount; k++) {
-      const zOff = (rng() - 0.5) * c.radB * 1.35;
-      const xOff = (rng() - 0.5) * 6.5;
-      const radXZ = 5.5 + rng() * 6.5;
-      const radY = 3.6 + rng() * 4.4;
-      const topY = c.y + c.radN * 0.72 + radY * 0.45;
-      const shade = 0.76 + rng() * 0.42;
-      const rCol = (0.055 + rng() * 0.085) * shade;
-      const gCol = (0.24 + rng() * 0.14) * shade;
-      const bCol = (0.065 + rng() * 0.045) * shade;
-      addDome(c.x + xOff, topY, c.z + zOff, radXZ, radY, radXZ * 0.92, rCol, gCol, bCol, i * 17 + k * 31);
+      const turn = (k === 0 ? -0.08 : k === 1 ? 0.08 : 0) + (rng() - 0.5) * 0.17;
+      const { x, y, z } = bridgeRoot(rock, rows, i, turn);
+      const angle = rng() * Math.PI * 2;
+      const radius = 4.9 + rng() * 6.2, height = 3.5 + rng() * 5.8;
+      const shade = 0.72 + rng() * 0.45;
+      const r = (0.048 + rng() * 0.059) * shade;
+      const g = (0.15 + rng() * 0.15) * shade;
+      const b = (0.047 + rng() * 0.035) * shade;
+      const seed = i * 17 + k * 31;
+      addDome(x, y + height * 0.06, z, radius, height, radius * 0.92, r, g, b, seed);
+      addDome(
+        x + Math.cos(angle) * radius * 0.52, y + height * 0.56, z + Math.sin(angle) * radius * 0.52,
+        radius * 0.57, height * 0.61, radius * 0.54, r * 1.35, g * 1.16, b * 0.92, seed + 1, true
+      );
     }
   }
 
@@ -3200,6 +3393,7 @@ function buildArchCrownFoliageMesh(
   geo.setAttribute('aTint', new THREE.BufferAttribute(new Float32Array(tint), 3));
   geo.setAttribute('aHFrac', new THREE.BufferAttribute(new Float32Array(hFrac), 1));
   geo.computeBoundingSphere();
+  geo.boundingSphere!.radius += CROWN_SWAY;
 
   let mat = caches?.crownFoliageMat ?? null;
   if (!mat) {
@@ -3226,16 +3420,17 @@ function buildArchCrownFoliageMesh(
         attribute vec3 aTint;
         attribute float aHFrac;
         uniform float uTime;
+        varying vec3 vRestPos;
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
         varying vec3 vTint;
         varying float vHFrac;
 
         void main() {
-          vec3 p = position;
           float sway = sin(uTime * 1.45 + position.x * 0.09 + position.z * 0.07) * 0.45 * aHFrac;
-          p.x += sway;
-          vec4 wp = modelMatrix * vec4(p, 1.0);
+          vec4 root = modelMatrix * vec4(position, 1.0);
+          vRestPos = root.xyz;
+          vec4 wp = root + modelMatrix[0] * sway;
           vWorldPos = wp.xyz;
           vWorldNormal = normalize(mat3(modelMatrix) * normal);
           vTint = aTint;
@@ -3262,10 +3457,12 @@ function buildArchCrownFoliageMesh(
         varying vec3 vWorldNormal;
         varying vec3 vTint;
         varying float vHFrac;
+        varying vec3 vRestPos;
 
         ${NOISE_GLSL}
         ${SKY_SCATTER_GLSL}
         ${LANDMARK_AERIAL_HAZE_GLSL}
+        ${RELIEF_GLSL}
 
         void main() {
           vec3 N = normalize(vWorldNormal);
@@ -3273,24 +3470,26 @@ function buildArchCrownFoliageMesh(
           float distToCam = length(toCam);
           vec3 viewDir = -toCam / max(distToCam, 0.001);
 
-          float leafMacro = fbm3Fast(vWorldPos * 0.24);
-          float leafFine = vnoise3(vWorldPos * 0.95);
-          float leafMicro = vnoise3(vWorldPos * 2.2);
+          // Sample the undeformed crown so individual leaves travel with
+          // the branch. At range only the larger gaps remain resolvable.
+          float leafMacro = fbm3Fast(vRestPos * 0.22);
+          float tuft = fbm3Fast(vRestPos * 0.68);
+          float leafFine = vnoise3(vRestPos * 1.85);
+          float leafMicro = vnoise3(vRestPos * 4.15);
+          float fade = 1.0 - smoothstep(44.0, 260.0, distToCam);
+          float relief = tuft * 0.55 + leafFine * 0.31 + leafMicro * 0.14;
+          float gap = mix(leafMacro * 0.44 + tuft * 0.56, relief, fade);
           float rimView = 1.0 - clamp(abs(dot(N, -viewDir)), 0.0, 1.0);
-          if (rimView > 0.34 && distToCam < 650.0) {
-            if (leafFine * 0.62 + leafMicro * 0.38 < smoothstep(0.34, 0.95, rimView) * 0.74) discard;
-          }
-
-          vec3 leafPerturb = vec3(
-            vnoise3(vWorldPos * 0.85 + vec3(2.9, 0.0, 0.0)) - 0.5,
-            vnoise3(vWorldPos * 0.85 + vec3(0.0, 5.3, 0.0)) - 0.5,
-            vnoise3(vWorldPos * 0.85 + vec3(0.0, 0.0, 7.9)) - 0.5
-          ) * (0.72 * (1.0 - smoothstep(80.0, 900.0, distToCam)));
-          N = normalize(N + leafPerturb);
-
-          float leafDapple = 0.48 + 0.28 * leafMacro + 0.22 * leafFine + 0.14 * leafMicro;
-          vec3 sunLeaf = vTint * vec3(1.22, 1.18, 0.78);
-          vec3 albedo = mix(vTint * 0.45, sunLeaf, clamp(vHFrac * 0.68 + leafFine * 0.32, 0.0, 1.0)) * leafDapple;
+          float cut = smoothstep(0.17, 0.95, rimView) * (1.0 - smoothstep(190.0, 640.0, distToCam));
+          N = perturbNormalDeriv(vWorldPos, N, relief, 0.51 * fade);
+          if (gap < 0.65 * cut) discard;
+          vec3 varied = vec3(tuft - leafFine, leafMicro - leafMacro, leafFine - leafMicro);
+          N = normalize(N + varied * (0.52 * fade));
+          float shade = smoothstep(0.23, 0.71, 0.54 * leafMacro + 0.46 * gap);
+          vec3 shadedLeaf = vTint * vec3(0.49, 0.43, 0.51);
+          vec3 sunLeaf = vTint * vec3(1.18, 1.08, 0.8);
+          vec3 albedo = mix(shadedLeaf, sunLeaf, 0.55 * vHFrac + 0.45 * shade);
+          albedo *= 0.46 + 0.22 * shade + 0.63 * gap;
 
           float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
           float wrapNdl = max((dot(N, uSunDir) + 0.38) / 1.38, 0.0);
@@ -3317,6 +3516,8 @@ function buildArchCrownFoliageMesh(
           );
           col = min(col, vec3(0.92));
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -3400,6 +3601,7 @@ function buildSurfFoamCollarMesh(
   if (!mat) {
     const uniforms: Record<string, THREE.IUniform> = {
       uTime: { value: 0 },
+      uWaterLevel: { value: env.waterLevel },
       uSunDir: { value: env.sunDir.clone() },
       uSunColor: { value: env.sunColor.clone() },
       uSkyZenith: { value: env.skyZenith.clone() },
@@ -3427,6 +3629,7 @@ function buildSurfFoamCollarMesh(
         attribute vec4 aCollarMeta;
         attribute vec2 aCollarLocalXZ;
         uniform float uTime;
+        uniform float uWaterLevel;
 
         varying vec2 vCollarXZ;
         varying vec3 vWorldPos;
@@ -3454,6 +3657,11 @@ function buildSurfFoamCollarMesh(
         }
 
         void main() {
+          // Foam lies on the air side of the interface, never on the seabed.
+          if (cameraPosition.y < uWaterLevel) {
+            gl_Position = vec4(0., 0., 2., 1.);
+            return;
+          }
           vCollarXZ = aCollarLocalXZ;
           vSeed = aCollarMeta.x;
           float innerR = aCollarMeta.y;
@@ -3678,14 +3886,20 @@ function buildNaturalArchLandmark(
     cragAmp: isIce ? 7.4 : isSea ? 5.6 : 4.8,
     fluteFreq: isSea ? 12.0 : isIce ? 7.5 : isKarst ? 5.0 : 7.0,
     partMode: isIce ? 'ice' : isKarst ? 'karst' : isSea ? 'basalt' : 'sandstone',
+    crest: ARCH_CRESTS[lm.id],
     flatTopCrown: isKarst ? 0.85 : isIce ? 0.08 : isSea ? 0.20 : 0.45,
   };
 
-  const archBatcher = new StaticMeshBatcher(disposables);
-  const archIdentityMat4 = new THREE.Matrix4();
+  // Every stone in this arch is unique to one batch. Transform the pieces
+  // in place and retain only the combined geometry for the lifetime of the region.
   const { geo: archGeo, spine } = buildSculptedArchGeometry(spec);
-  disposables.push(archGeo);
-  archBatcher.add(root, rockMat, true, true, archGeo, archIdentityMat4);
+  const stones: THREE.BufferGeometry[] = [];
+  function appendStone(geo: THREE.BufferGeometry, transform?: THREE.Matrix4) {
+    if (transform) geo.applyMatrix4(transform);
+    else geo.normalizeNormals();
+    stones.push(geo);
+  }
+  appendStone(archGeo);
 
   const waterLocalY = (env.waterLevel > -900 ? env.waterLevel : lm.pos.y) - lm.pos.y;
 
@@ -3698,12 +3912,8 @@ function buildNaturalArchLandmark(
       spine,
       waterLocalY
     );
-    disposables.push(hexClusterGeo);
-    archBatcher.add(root, rockMat, true, true, hexClusterGeo, archIdentityMat4);
-    if (basaltDetailGeo) {
-      disposables.push(basaltDetailGeo);
-      archBatcher.add(root, rockMat, true, true, basaltDetailGeo, archIdentityMat4);
-    }
+    appendStone(hexClusterGeo);
+    if (basaltDetailGeo) appendStone(basaltDetailGeo);
   } else {
     // Sculpted flanking rock abutment shoulders deeply anchored around BOTH legs
     const moundMode = isIce ? 'faceted' : isKarst ? 'smooth' : 'stratified';
@@ -3723,9 +3933,8 @@ function buildNaturalArchLandmark(
         isIce ? 0.42 : 0.28,
         moundMode
       );
-      disposables.push(moundGeo);
       moundMat4.makeTranslation(s.sign * halfSpan * 1.16, 0, s.sign * 2.5);
-      archBatcher.add(root, rockMat, true, true, moundGeo, moundMat4);
+      appendStone(moundGeo, moundMat4);
     }
   }
 
@@ -3734,46 +3943,11 @@ function buildNaturalArchLandmark(
     const icicles = buildIcicleFringeMesh(spine, lm, env, disposables, timeUniforms, caches);
     root.add(icicles);
     protectedObjects.add(icicles);
-    // Crystalline blue-white glacial rim facet shards catching skylight & aurora bounce along the upper crest
-    const shardRng = makeRng(seed ^ 0x1ce54a2);
-    const shardGeo = new THREE.OctahedronGeometry(1.0, 0);
-    disposables.push(shardGeo);
-    const shardCount = 24;
-    const shardInst = new THREE.InstancedMesh(shardGeo, icicles.material, shardCount);
-    shardInst.userData.isIcicleShards = true;
-    disposables.push(shardInst);
-    const dummy = new THREE.Object3D();
-    for (let k = 0; k < shardCount; k++) {
-      const idx = 8 + Math.floor((k / (shardCount - 1)) * (spine.length - 17));
-      const c = spine[clamp(idx, 4, spine.length - 5)];
-      const sideSign = k % 2 === 0 ? 1 : -1;
-      dummy.position.set(
-        c.x + (shardRng() - 0.5) * 4.5,
-        c.y + c.radN * (0.82 + shardRng() * 0.25),
-        c.z + sideSign * c.radB * (0.58 + shardRng() * 0.30)
-      );
-      dummy.rotation.set(
-        (shardRng() - 0.5) * 0.65,
-        shardRng() * Math.PI * 2,
-        (shardRng() - 0.5) * 0.55
-      );
-      dummy.scale.set(
-        1.8 + shardRng() * 2.4,
-        3.8 + shardRng() * 5.2,
-        1.6 + shardRng() * 2.1
-      );
-      dummy.updateMatrix();
-      shardInst.setMatrixAt(k, dummy.matrix);
-    }
-    shardInst.instanceMatrix.needsUpdate = true;
-    shardInst.renderOrder = 2;
-    root.add(shardInst);
-    protectedObjects.add(shardInst);
   } else if (isKarst) {
-    const vines = buildHangingJungleVinesMesh(spine, lm, env, disposables, timeUniforms, caches);
+    const vines = buildHangingJungleVinesMesh(archGeo, spine.length, lm, env, disposables, timeUniforms, caches);
     root.add(vines);
     protectedObjects.add(vines);
-    const crownFoliage = buildArchCrownFoliageMesh(spine, lm, env, disposables, timeUniforms, caches);
+    const crownFoliage = buildArchCrownFoliageMesh(archGeo, spine.length, lm, env, disposables, timeUniforms, caches);
     root.add(crownFoliage);
     protectedObjects.add(crownFoliage);
   } else if (isSea) {
@@ -3840,19 +4014,20 @@ function buildNaturalArchLandmark(
         bEuler.set(0, rng() * Math.PI * 2, 0);
         bQuat.setFromEuler(bEuler);
         bMat4.compose(bPos, bQuat, bScale);
-        archBatcher.add(root, rockMat, true, true, bGeo, bMat4);
-        bGeo.dispose();
+        appendStone(bGeo, bMat4);
       }
     }
   }
 
-  const archMeshes = archBatcher.flush();
-  for (let i = 0; i < archMeshes.length; i++) {
-    const m = archMeshes[i];
-    m.userData.geoStyleId = styleId;
-    m.userData.reflectionMacro = true;
-    protectedObjects.add(m);
-  }
+  const shell = mergeGeometriesWithCustomAttrs(stones, GEO_CUSTOM_ATTRS);
+  for (const part of stones) part.dispose();
+  disposables.push(shell);
+  const mesh = new THREE.Mesh(shell, rockMat);
+  mesh.castShadow = mesh.receiveShadow = true;
+  mesh.userData.geoStyleId = styleId;
+  mesh.userData.reflectionMacro = true;
+  protectedObjects.add(mesh);
+  root.add(mesh);
 
   return root;
 }
@@ -5733,11 +5908,7 @@ function buildSolarArrayLandmark(
   root.add(haloMesh);
 
   // 3. Concentric Rings of Angled Brushed-Mirror Heliostat Panels (GPU-Instanced!)
-  const ringConfigs: Array<{ radius: number; count: number }> = [
-    { radius: Math.max(24, lm.span * 0.56), count: 14 },
-    { radius: Math.max(42, lm.span * 0.96), count: 22 },
-    { radius: Math.max(62, lm.span * 1.40), count: 28 },
-  ];
+  const ringConfigs = heliostatRows(lm.span);
   const totalHelios = ringConfigs.reduce((acc, r) => acc + r.count, 0);
 
   // Pre-bake physical (8.0, 5.2, 0.22) panel dimensions directly into BufferGeometry so instanceMatrix
@@ -5928,7 +6099,7 @@ function buildSolarArrayLandmark(
   let idx = 0;
   for (let rIdx = 0; rIdx < ringConfigs.length; rIdx++) {
     const rc = ringConfigs[rIdx];
-    const phase = rIdx * 0.23;
+    const phase = rc.phase;
     for (let k = 0; k < rc.count; k++) {
       const ang = (k / rc.count) * Math.PI * 2 + phase;
       const lx = Math.cos(ang) * rc.radius;
@@ -7644,7 +7815,6 @@ export function* buildScenicLandmarksSteps(
   const geoStyleBuckets = new Map<number, THREE.Mesh[]>();
   const surfCollars: THREE.Mesh[] = [];
   const icicleMeshes: THREE.Mesh[] = [];
-  const icicleShards: THREE.InstancedMesh[] = [];
   const vineMeshes: THREE.Mesh[] = [];
   const crownMeshes: THREE.Mesh[] = [];
   const solarMirrorInsts: THREE.InstancedMesh[] = [];
@@ -7655,9 +7825,7 @@ export function* buildScenicLandmarksSteps(
     if (!mesh.isMesh) return;
     if ((mesh as THREE.InstancedMesh).isInstancedMesh) {
       const im = mesh as THREE.InstancedMesh;
-      if (im.userData.isIcicleShards === true && im.material === caches.icicleMat) {
-        icicleShards.push(im);
-      } else if (im.userData.isSolarMirrorInst === true && im.material === caches.solarMirrorMat) {
+      if (im.userData.isSolarMirrorInst === true && im.material === caches.solarMirrorMat) {
         solarMirrorInsts.push(im);
       } else if (im.userData.isSolarPylonInst === true) {
         solarPylonInsts.push(im);
@@ -7742,41 +7910,19 @@ export function* buildScenicLandmarksSteps(
     yield 'merge:collars';
   }
 
-  // 2B. Merge ice-arch icicles & rim crystal shards into 1 draw call (preserving aTipFrac).
-  if (caches.icicleMat && icicleMeshes.length + icicleShards.length >= 2) {
+  // 2B. Merge the icicle fringe across the valley, preserving aTipFrac.
+  if (caches.icicleMat && icicleMeshes.length >= 2) {
     const clones: THREE.BufferGeometry[] = [];
     for (let i = 0; i < icicleMeshes.length; i++) {
       const cloned = icicleMeshes[i].geometry.clone();
       cloned.applyMatrix4(icicleMeshes[i].matrixWorld);
       clones.push(cloned);
     }
-    const instMat = new THREE.Matrix4();
-    const worldInstMat = new THREE.Matrix4();
-    for (let s = 0; s < icicleShards.length; s++) {
-      const im = icicleShards[s];
-      for (let k = 0; k < im.count; k++) {
-        im.getMatrixAt(k, instMat);
-        worldInstMat.multiplyMatrices(im.matrixWorld, instMat);
-        const cloned = im.geometry.clone();
-        cloned.applyMatrix4(worldInstMat);
-        const pCount = cloned.getAttribute('position').count;
-        const tipArr = new Float32Array(pCount);
-        tipArr.fill(0.25);
-        cloned.setAttribute('aTipFrac', new THREE.BufferAttribute(tipArr, 1));
-        clones.push(cloned);
-      }
-    }
     const mergedIceGeo = mergeGeometriesWithCustomAttrs(clones, ['aTipFrac']);
     for (let i = 0; i < clones.length; i++) clones[i].dispose();
     for (let i = 0; i < icicleMeshes.length; i++) {
       const orig = icicleMeshes[i];
       removedGeos.add(orig.geometry);
-      orig.parent?.remove(orig);
-    }
-    for (let s = 0; s < icicleShards.length; s++) {
-      const orig = icicleShards[s];
-      removedGeos.add(orig.geometry);
-      removedInstanced.add(orig);
       orig.parent?.remove(orig);
     }
     const mergedIceMesh = new THREE.Mesh(mergedIceGeo, caches.icicleMat);
@@ -7796,6 +7942,7 @@ export function* buildScenicLandmarksSteps(
       clones[i] = cloned;
     }
     const mergedVinesGeo = mergeGeometriesWithCustomAttrs(clones, ['aSway']);
+    mergedVinesGeo.boundingSphere!.radius += VINE_SWAY;
     for (let i = 0; i < clones.length; i++) clones[i].dispose();
     for (let i = 0; i < vineMeshes.length; i++) {
       const orig = vineMeshes[i];
@@ -7818,6 +7965,7 @@ export function* buildScenicLandmarksSteps(
       clones[i] = cloned;
     }
     const mergedCrownGeo = mergeGeometriesWithCustomAttrs(clones, ['aTint', 'aHFrac']);
+    mergedCrownGeo.boundingSphere!.radius += CROWN_SWAY;
     for (let i = 0; i < clones.length; i++) clones[i].dispose();
     for (let i = 0; i < crownMeshes.length; i++) {
       const orig = crownMeshes[i];

@@ -43,12 +43,7 @@ export const SWIM_SUBMERSION_OFFSET_M = 0.90;
 export const SWIM_SPEED_MPS = 2.6;
 export const SWIM_SPRINT_SPEED_MPS = 3.8;
 
-/**
- * Shared pure-TS gait duty factors & base stride constants exported so
- * `src/pilot/gaitBiomechanics.ts` can import them in a future wave to
- * eliminate constant drift (preserving current `onFootLocomotion` phase tuning
- * so `onFootEngineIntegration.test.ts:816` stays inside `(4.0, 2π)`).
- */
+/** Reference poses shared with the animated rig. */
 export const SHARED_GAIT_DUTY = {
   idle: 1.0,
   walk: 0.62,
@@ -150,6 +145,7 @@ export interface OnFootLocomotionAux {
   yawRateRadSec: number;
   wasInWater: boolean;
   wasHydroSkipping: boolean;
+  skimContactSec: number;
   wasGrounded: boolean;
   /** Synchronized half-span (m) traveled forward/back relative to hip during one locked stance. */
   stanceHalfSpanM: number;
@@ -219,6 +215,7 @@ export function createOnFootLocomotionAux(): OnFootLocomotionAux {
     yawRateRadSec: 0,
     wasInWater: false,
     wasHydroSkipping: false,
+    skimContactSec: 0,
     wasGrounded: true,
     stanceHalfSpanM: 0,
   };
@@ -250,6 +247,7 @@ export function resetOnFootLocomotionAux(aux: OnFootLocomotionAux): void {
   aux.yawRateRadSec = 0;
   aux.wasInWater = false;
   aux.wasHydroSkipping = false;
+  aux.skimContactSec = 0;
   aux.wasGrounded = true;
   aux.stanceHalfSpanM = 0;
 }
@@ -518,18 +516,26 @@ export function stepOnFootLocomotion(
 
   // Camera/body orientation with smooth 180° quick-turn.
   let yaw = state.yaw + lookYawDelta;
+  state.prevWallTurnRad = state.wallTurnRad;
   if (quickTurnPressed && aux.quickTurnRemainingRad <= 0.01) {
     state.quickTurnTimer = QUICK_TURN_DURATION_SEC;
     aux.quickTurnRemainingRad = Math.PI;
+    // Start the turn on the open side. The wall contact is cleared by
+    // the kick on this tick, so preserve its sign for the whole arc.
+    state.prevWallTurnRad = state.wallTurnRad = state.wallRunSide * Math.PI;
   }
   if (state.quickTurnTimer > 0 && aux.quickTurnRemainingRad > 0) {
     const stepFrac = Math.min(1, h / state.quickTurnTimer);
     const turnStep = aux.quickTurnRemainingRad * stepFrac;
-    yaw += turnStep;
+    yaw += state.wallTurnRad < 0 ? -turnStep : turnStep;
     aux.quickTurnRemainingRad = Math.max(0, aux.quickTurnRemainingRad - turnStep);
+    if (state.wallTurnRad) {
+      state.wallTurnRad = Math.sign(state.wallTurnRad) * aux.quickTurnRemainingRad;
+    }
     state.quickTurnTimer = Math.max(0, state.quickTurnTimer - h);
   } else {
     state.quickTurnTimer = 0;
+    state.wallTurnRad = 0;
     aux.quickTurnRemainingRad = 0;
   }
   state.yaw = wrapAngleRad(yaw);
@@ -1098,6 +1104,17 @@ export function stepOnFootLocomotion(
     }
   }
 
+  // Releasing slide and jumping on the same tick can leave the water via
+  // the coyote branch. The plant ends even when the jump came from a buffer.
+  if (!state.grounded && !state.swimming) {
+    aux.sliding = false;
+    if (state.parkourVerb === 'hydro_skip' || state.parkourVerb === 'slide' || state.parkourVerb === 'sprint_ramp') {
+      state.parkourVerb = 'none';
+      state.verbTimer = 0;
+    }
+  }
+  aux.skimContactSec = state.hydroSkipping ? aux.skimContactSec + h : 0;
+
   // Bank-into-turn lean (rollRad) driven by yaw rate & lateral wish.
   const finalSpeed = Math.hypot(state.vel.x, state.vel.z);
   const targetLean =
@@ -1222,6 +1239,30 @@ export function stepOnFootLocomotion(
 
 /** Pilot3D total leg reach (thigh 0.425m + shin 0.390m = 0.815m). */
 const PILOT_LEG_MAX_REACH_M = 0.815;
+/** Redirect a shallow-water takeoff while the foot is still planing.
+ * Resolve after parkour chooses the regular jump or the higher tucked jump.
+ * A backward command brakes normally and a neutral jump keeps its trajectory. */
+export function pushOffSkim(
+  state: OnFootState, contactSec: number, forward: number, right: number
+): boolean {
+  if (contactSec < 0.05 || contactSec > 0.30 || state.grounded || state.vel.y <= 0) return false;
+  const speed = Math.hypot(state.vel.x, state.vel.z);
+  const effort = Math.hypot(forward, right);
+  if (speed < HYDRO_SKIP_EXIT_SPEED_MPS || effort < 0.1) return false;
+  const s = Math.sin(state.yaw);
+  const c = Math.cos(state.yaw);
+  const dx = c * right - s * forward;
+  const dz = -s * right - c * forward;
+  if (dx * state.vel.x + dz * state.vel.z < 0) return false;
+  const impulse = 1.55 / Math.max(1, effort);
+  const x = state.vel.x + dx * impulse;
+  const z = state.vel.z + dz * impulse;
+  const scale = Math.min(1, Math.max(speed, SPRINT_MAX_SPEED_MPS + 1.4) / Math.hypot(x, z));
+  state.vel.x = x * scale;
+  state.vel.z = z * scale;
+  return true;
+}
+
 /** Lowered pelvis vertical clearance above ankle (0.60m) for reach envelope budgeting. */
 const PILOT_LOWERED_PELVIS_DY_M = 0.60;
 /**
@@ -1234,6 +1275,16 @@ const MAX_STANCE_HALF_SPAN_M = Math.min(
 );
 /** Nominal 1g stance half-span (m): keeps Pelagia (1.61x) < 0.50m while matching upright gait. */
 const NOMINAL_STANCE_HALF_SPAN_1G_M = SHARED_GAIT_STRIDE_M.nominalStanceHalfSpan1g;
+
+// At running speed, extra distance comes from the flight portion of the
+// stride. Keep the support foot within reach, and shorten its time on the
+// ground as the step length grows. At 1 g this gives 3.56 contacts/s at
+// 7.5 m/s, continuous through both walk/jog and jog/sprint transitions.
+const TRAVEL_HALF_SPAN_M = .35;
+export function travellingDutyFactor(speedMps: number): number {
+  const contactsPerSecond = 2.06 + .20 * speedMps;
+  return clamp(TRAVEL_HALF_SPAN_M * contactsPerSecond / Math.max(.1, speedMps), .12, SHARED_GAIT_DUTY.walk);
+}
 
 function resolveGaitPoseForStride(
   horizSpeed: number,
@@ -1278,10 +1329,12 @@ export function stepOnFootStridePhase(
   // Couple step travel monotonically to gravity (slower loping steps in low-G, quicker in high-G)
   // while keeping locked-stance travel `2 * halfSpan` strictly inside Pilot3D's leg reach envelope.
   const gravityStepScale = prof.strideLengthScale / prof.strideCadenceScale;
-  const rawHalfSpan =
-    NOMINAL_STANCE_HALF_SPAN_1G_M * (aux.crouching ? 0.68 : 1.0) * gravityStepScale;
+  const travelling = gaitPose === 'walking' || gaitPose === 'jogging' || gaitPose === 'sprinting';
+  const rawHalfSpan = travelling
+    ? TRAVEL_HALF_SPAN_M / prof.strideCadenceScale
+    : NOMINAL_STANCE_HALF_SPAN_1G_M * (aux.crouching ? 0.68 : 1.0) * gravityStepScale;
   const maxHalfSpan = clamp(rawHalfSpan, 0.08, MAX_STANCE_HALF_SPAN_M);
-  const effStepLen = Math.min(
+  const effStepLen = travelling ? maxHalfSpan / duty : Math.min(
     BASE_STRIDE_LENGTH_M * prof.strideLengthScale * (aux.crouching ? 0.68 : 1.0),
     maxHalfSpan / Math.max(0.15, duty)
   );
@@ -1340,13 +1393,12 @@ function resolveGaitDutyFactor(pose: Pilot3DPoseKind, speed: number): number {
       return SHARED_GAIT_DUTY.crouch;
     case 'wading':
       return SHARED_GAIT_DUTY.wade;
-    case 'walking':
     case 'turn_pivot':
       return SHARED_GAIT_DUTY.walk;
+    case 'walking':
     case 'jogging':
-      return SHARED_GAIT_DUTY.jog;
     case 'sprinting':
-      return SHARED_GAIT_DUTY.sprint;
+      return travellingDutyFactor(speed);
     default:
       if (speed < 0.25) return SHARED_GAIT_DUTY.idle;
       if (speed < 3.2) return SHARED_GAIT_DUTY.walk;
@@ -1425,7 +1477,7 @@ export function updateOnFootContactTargets(
     // through falling edge (`duty - 0.5*edge`) so touchdown lead + locked travel match 1:1.
     const edge = Math.min(0.06, duty * 0.25, (1 - duty) * 0.25);
     const lockStart = 1 - 0.5 * edge;
-    const invDuty = 1 / Math.max(0.15, duty);
+    const invDuty = 1 / Math.max(0.12, duty);
     const invSwing = 1 / Math.max(0.15, 1 - duty);
     const uFromLockL = wrapUnit01(uL - lockStart);
     const uFromLockR = wrapUnit01(uR - lockStart);

@@ -89,6 +89,8 @@ export type InputAction =
 
 export interface InputRouterContext {
   mode: VehicleMode;
+  /** Surface movement can be held as a new mount comes under the pilot. */
+  boardingTarget?: VehicleMode;
   liftSchoolDetentsActive: boolean;
   pointerLockActive: boolean;
   atlasOpen: boolean;
@@ -288,6 +290,10 @@ function isMoveKey(code: string): boolean {
   );
 }
 
+export function isSurfaceMovementKey(code: string): boolean {
+  return isMoveKey(code) || code === 'ShiftLeft' || code === 'ShiftRight';
+}
+
 function isArrowKey(code: string): boolean {
   return (
     code === 'ArrowUp' ||
@@ -476,6 +482,16 @@ export function routeKeyDownInto(
     case 'on_foot':
       return routeOnFootKey(out, code, repeat, ctrlHeld, altHeld, metaHeld);
     case 'boarding':
+      // Key-up already clears the physical key. Do not queue one-shot
+      // actions, tools, or a second swap while the mount is in progress.
+      if (!metaHeld && !altHeld && !ctrlHeld && isSurfaceMovementKey(code)) {
+        if (ctx.boardingTarget === 'hoverboard' || ctx.boardingTarget === 'windsurf') {
+          return routeSpeederKey(out, code);
+        }
+        if (ctx.boardingTarget === 'on_foot') {
+          return routeOnFootKey(out, code, repeat, ctrlHeld, altHeld, metaHeld);
+        }
+      }
       return out;
   }
 }

@@ -5,8 +5,12 @@ import { currentAtTide, VENT, waterCurrent } from '../sim/depths';
 import { SeededRNG, type Vec3 } from '../sim/math';
 import type { TerrainField } from '../sim/terrain';
 import { depthOptics, markSurfaceCurrent } from './depthOptics';
+import { frondVisibility } from './propVisibility';
+import { groundProbe } from './terrainShelter';
+import { pelagiaReef } from './pelagiaReef';
 import { reefFloor } from './reefFloor';
 import { COAST } from './coastalPatch';
+import { RIVER_PATCH } from './riverWaterPatch';
 
 type Optics = ReturnType<typeof depthOptics>;
 
@@ -47,6 +51,7 @@ function* buildFrondsSteps(
   terrain: TerrainField,
   optics: Optics,
   rng: SeededRNG,
+  seabed: ReturnType<typeof groundProbe>,
   out?: { forest: THREE.InstancedMesh | null }
 ): Generator<string, THREE.InstancedMesh, void> {
   const biome = terrain.config.biome as string;
@@ -112,7 +117,10 @@ function* buildFrondsSteps(
       const root = terrain.heightAt(px, pz) - 1;
       const limit = optics.uniforms.surface.value - root - 4;
       if (limit < 3) continue;
-      node.position.set(px, root, pz);
+      // Narrow peaks can fall between the static grid samples. Keep the
+      // root embedded in both that floor and the moving coastal detail.
+      const floor = seabed?.(px, pz);
+      node.position.set(px, floor ? Math.min(root, floor.y - .35) : root, pz);
       node.rotation.set(rng.signed() * .11, rng.next() * 6, j * .08);
       const frondW = (ocean ? 0.65 : volcanic ? 0.55 : 0.58) + rng.next() * 0.28;
       node.scale.set(frondW, Math.min(height, limit) * (.65 + rng.next() * .35), 0.72 + rng.next() * 0.23);
@@ -135,10 +143,11 @@ function buildSuspension(optics: Optics, rng: SeededRNG) {
   const geometry = new THREE.BufferGeometry();
   const seeds = Float32Array.from({ length: 2600 * 3 }, () => rng.next());
   geometry.setAttribute('position', new THREE.BufferAttribute(seeds, 3));
+  const particleScale = { value: 1 };
   const material = new THREE.ShaderMaterial({
-    uniforms: optics.uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { ...optics.uniforms, particleScale }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */ `
-      uniform float surface, t, ocean, volcanic, polar;
+      uniform float surface, t, ocean, volcanic, polar, particleScale;
       uniform vec2 vent;
       uniform vec3 drift;
       varying float fade, warm, iceSpark, hazeMote, twinkle;
@@ -170,7 +179,8 @@ function buildSuspension(optics: Optics, rng: SeededRNG) {
         fade = smoothstep(1.4,5.,d)*(1.-smoothstep(25.+40.*warm+30.*hazeMote,48.+80.*warm+58.*hazeMote,d));
         fade *= smoothstep(0.,1.5,surface-pos.y);
         float pSize = (44.+150.*warm+46.*iceSpark*twinkle+320.*hazeMote)/max(d,1.);
-        gl_PointSize = clamp(pSize, 1., mix(14., 42., hazeMote));
+        float diameter = mix(1., .54+.62*position.x, warm);
+        gl_PointSize = max(1., min(pSize, mix(14., 42., hazeMote)) * diameter * particleScale);
         gl_Position = projectionMatrix * viewMatrix * vec4(pos,1.);
       }
     `,
@@ -185,18 +195,30 @@ function buildSuspension(optics: Optics, rng: SeededRNG) {
                         + iceSpark * max(0.0, 1.0 - abs(uv.y) * 9.0) * max(0.0, 1.0 - abs(uv.x) * 2.2);
         vec3 cool = mix(vec3(.28,.85,.93), mix(vec3(.62,.96,1.0), vec3(.32,1.0,.82), 0.35), iceSpark);
         cool = mix(cool, vec3(.95,.46,.16), volcanic * .65);
-        vec3 hot = mix(vec3(2.7,1.45,.28), vec3(3.3,1.12,.22), volcanic);
+        vec3 hot = mix(vec3(1.7,1.04,.36), vec3(1.85,.66,.14), volcanic);
         vec3 c = mix(cool, hot, warm);
         c = mix(c, vec3(1.15, 0.42, 0.08), hazeMote * 0.92);
-        float bubbleRim = warm * volcanic * smoothstep(0.32, 0.72, r) * (1.0 - smoothstep(0.76, 1.0, r));
-        float shape = (1. - smoothstep(.10, 1., r)) + clamp(starCross * 0.55, 0.0, 0.85) + bubbleRim * 0.48;
-        float alpha = fade * clamp(shape, 0.0, 1.0) * mix(.48 + .5*warm, .16, hazeMote) * mix(1.0, 0.55 + 0.85 * twinkle, iceSpark);
+        float shape = (1. - smoothstep(.10, 1., r)) + clamp(starCross * 0.55, 0.0, 0.85);
+        if (warm > .5) {
+          // Transparent interior, silvered upper arc and a soft glint.
+          float ring = smoothstep(.38, .72, r) * (1. - smoothstep(.74, 1., r));
+          float spec = 1. - smoothstep(.02, .21, length(uv + vec2(.15, .22)));
+          shape = .17*shape + (.47 - .47*uv.y)*ring + .53*spec;
+          c += vec3(.22,.58,.45)*spec;
+        }
+        float alpha = fade * clamp(shape, 0.0, 1.0) * mix(.48 + .20*warm, .16, hazeMote) * mix(1.0, 0.55 + 0.85 * twinkle, iceSpark);
         gl_FragColor = vec4(c, alpha);
       }
     `,
   });
   const points = new THREE.Points(geometry, material);
   points.frustumCulled = false;
+  // Point sprites use physical pixels. Keep the plume in scale in the
+  // low-resolution mirror and when the quality governor changes density.
+  const viewport = new THREE.Vector4();
+  points.onBeforeRender = renderer => {
+    particleScale.value = THREE.MathUtils.clamp(renderer.getCurrentViewport(viewport).w / 720, .25, 1.5);
+  };
   return points;
 }
 
@@ -206,6 +228,7 @@ export function* buildDepthScenerySteps(
 ): Generator<string, {
   root: THREE.Group;
   includeRim(mesh: THREE.Mesh, surface: boolean): void;
+  selectView(camera: THREE.Camera): THREE.Sphere | undefined;
   update(pos: Vec3, time: number, depth: number, search?: boolean): void;
   dispose(): void;
 }, void> {
@@ -220,6 +243,7 @@ export function* buildDepthScenerySteps(
   let live: THREE.ShaderMaterial | undefined;
   let forest: THREE.InstancedMesh | null = null;
   let particles: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
+  let colonies: ReturnType<typeof pelagiaReef> | undefined;
   let buoy: ReturnType<typeof recorderBuoy> | undefined;
   let clearGlints: (() => void) | undefined;
   let completed = false;
@@ -229,6 +253,7 @@ export function* buildDepthScenerySteps(
     if (disposed) return;
     disposed = true;
     if (root.visible) for (const mesh of outdoors) mesh.visible = true;
+    colonies?.dispose();
     buoy?.dispose();
     live?.dispose();
     clearGlints?.();
@@ -256,6 +281,9 @@ export function* buildDepthScenerySteps(
 
   try {
     const ceiling = new THREE.Mesh(new THREE.SphereGeometry(165, 32, 20), optics.ceiling);
+    const eye = new THREE.Vector3();
+    const radius = ceiling.geometry.parameters.radius;
+    const shell = new THREE.Sphere(ceiling.position, radius + 1);
     // Write depth at the waterline too. Otherwise airborne spray inside the
     // distant sphere draws over Snell's window and hides the submerged vent.
     live = water.material instanceof THREE.ShaderMaterial && water.geometry.hasAttribute('aSwell')
@@ -270,10 +298,20 @@ export function* buildDepthScenerySteps(
     underside.name = 'Waterline';
     if (!live) underside.rotation.x = -Math.PI / 2;
     root.add(ceiling, underside);
+    const channel = water.getObjectByName(RIVER_PATCH);
+    if (live && channel instanceof THREE.Mesh) {
+      const detail = new THREE.Mesh(channel.geometry, live);
+      detail.name = RIVER_PATCH;
+      detail.frustumCulled = false;
+      borrowed.add(channel.geometry);
+      root.add(detail);
+    }
     yield 'depths:init';
 
-    forest = yield* buildFrondsSteps(terrain, optics, rng, frondRef);
+    const seabed = terrain.config.biome === 'orrery_lab' ? undefined : groundProbe(bed.geometry);
+    forest = yield* buildFrondsSteps(terrain, optics, rng, seabed, frondRef);
     root.add(forest);
+    const selectFronds = frondVisibility(forest);
     yield 'depths:fronds';
 
     particles = buildSuspension(optics, rng);
@@ -281,6 +319,13 @@ export function* buildDepthScenerySteps(
     yield 'depths:suspension';
 
     const reef = terrain.config.biome === 'orrery_lab' ? reefFloor(terrain) : null;
+    const soil = bed.material instanceof THREE.ShaderMaterial ? bed.material.uniforms : undefined;
+    if (soil?.uSoilColor && soil.uSoilNormal && soil.uSoilParams && soil.uSoilBalance && soil.uSoilResponse) {
+      optics.floor.defines.BED_SCAN = 1;
+      for (const key of ['uSoilColor', 'uSoilNormal', 'uSoilParams', 'uSoilBalance', 'uSoilResponse']) {
+        optics.floor.uniforms[key] = soil[key];
+      }
+    }
     const floor = new THREE.Mesh(reef?.grid ?? bed.geometry, optics.floor);
     floor.name = 'Seabed';
     // The rolling grid always encloses the camera.
@@ -290,6 +335,7 @@ export function* buildDepthScenerySteps(
 
     const pelagia = terrain.config.biome === 'saturnia_spires';
     if (pelagia) {
+      colonies = pelagiaReef(root, terrain, seabed, optics);
       buildPassage(root, optics);
       yield 'depths:passage';
     }
@@ -310,6 +356,16 @@ export function* buildDepthScenerySteps(
     completed = true;
     return {
       root,
+      selectView(camera: THREE.Camera) {
+        // The opaque horizon writes depth, so points beyond it cannot be
+        // seen from inside. Leave a margin for the sphere's flat facets,
+        // and allow distant chase cameras to look back into the scene.
+        eye.setFromMatrixPosition(camera.matrixWorld);
+        const limit = eye.distanceToSquared(shell.center) < (.95 * radius) ** 2 ? shell : undefined;
+        selectFronds?.(camera, limit);
+        colonies?.select(camera);
+        return limit;
+      },
       includeRim(mesh: THREE.Mesh, surface: boolean) {
         outdoors.push(mesh);
         borrowed.add(mesh.geometry);
@@ -333,6 +389,7 @@ export function* buildDepthScenerySteps(
         }
         if (reef && (active || pos.y < optics.uniforms.surface.value + 16)) reef.update(pos, active);
         if (!active) return;
+        colonies?.update(pos);
         buoy?.update(time, Math.hypot(pos.x - RECORDER.x, pos.z - RECORDER.z), search);
         ceiling.position.copy(pos);
         // Use the pressure datum under the interpolated eye for Snell's window.

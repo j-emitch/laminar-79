@@ -324,10 +324,12 @@ const RAW_RAMPS_BY_BIOME: Record<TerrainBiomeId, readonly GroundRampDef[]> = {
       id: 'pelagia_kicker_motu_e',
       biome: 'saturnia_spires',
       kind: 'kicker',
-      x: 428,
-      z: -410,
-      yaw: -1.62,
-      length: 50,
+      // Follow the dry end of the Motu runway. The landing pad ends at
+      // z = -392. The kicker starts two metres later and feeds the berm.
+      x: 437.5,
+      z: -371,
+      yaw: 0.05,
+      length: 38,
       width: 22,
       height: 7.0,
       rampBoost: 0.78,
@@ -540,7 +542,9 @@ const RAW_RAMPS_BY_BIOME: Record<TerrainBiomeId, readonly GroundRampDef[]> = {
       id: 'gaia_cross_north_alpine',
       biome: 'orrery_lab',
       kind: 'ice_jump',
-      x: -10,
+      // Follow the shoulder west of both Tepui swings. The center of
+      // the trail needs the full drop beneath each pendulum.
+      x: -42,
       z: -60,
       yaw: Math.PI,
       length: 56,
@@ -555,7 +559,8 @@ const RAW_RAMPS_BY_BIOME: Record<TerrainBiomeId, readonly GroundRampDef[]> = {
       biome: 'orrery_lab',
       kind: 'kicker',
       x: 20,
-      z: 125,
+      // Leave a runout beyond the coral finish before the cross-camber.
+      z: 144,
       yaw: -1.58,
       length: 54,
       width: 24,

@@ -27,7 +27,7 @@ import {
   type SurfaceMaterialSample,
 } from '../sim/vehicleMode';
 import type { LandingDockDef } from '../sim/surface/shoreDocksData';
-import { sampleSurfaceMaterial } from '../sim/surface/surfacePhysicsData';
+import { sampleSurfaceMaterial, speederFloorY } from '../sim/surface/surfacePhysicsData';
 import {
   createEmptyWaterSample,
   sampleWaterSurface,
@@ -264,6 +264,7 @@ export function createHoverboardState(pos?: Vec3, yaw = 0): HoverboardState {
     hoverHeightM: 0.85,
     grounded: true,
     airtimeSec: 0,
+    airGrab: false,
     carveAngle: 0,
     charge: 0,
     trickCombo: 0,
@@ -363,7 +364,7 @@ export function stepHoverboardDynamics(
 
   const kind = surf.kind;
   const tune = SURFACE_TUNE[kind];
-  const surfaceY = finiteOr(surf.effectiveSurfaceY, 0);
+  const surfaceY = speederFloorY(ctx.terrain, state.pos.x, state.pos.z, finiteOr(surf.effectiveSurfaceY, 0));
   const nx = finiteOr(surf.normal.x, 0);
   const ny = clamp(finiteOr(surf.normal.y, 1), 0.25, 1);
   const nz = finiteOr(surf.normal.z, 0);
@@ -429,7 +430,9 @@ export function stepHoverboardDynamics(
   let latSpeed = state.vel.x * rightX + state.vel.z * rightZ;
 
   // Edge-carve charge (builds during hard grounded turns at speed).
-  const carvingHard = state.grounded && Math.abs(state.carveAngle) > 0.30 && preHorizSpeed > 8.0;
+  // Respond to release on the input edge. The board keeps leaning while
+  // it unwinds, by which time it may already have crested the next dune.
+  const carvingHard = steerMag > 0 && state.grounded && Math.abs(state.carveAngle) > .30 && preHorizSpeed > 8;
   if (carvingHard) {
     const carveRate = 0.85 * Math.abs(state.carveAngle) * tune.chargeGainMult * smoothstep(6, 26, preHorizSpeed);
     state.charge = clamp(state.charge + carveRate * safeDt, 0, 1);
@@ -752,7 +755,7 @@ export function stepHoverboardDynamics(
 
   // Keep board strictly above effectiveSurfaceY + 0.12 (with clamped uphill slope lookahead).
   const slopeLookahead = clamp(slopeVy * safeDt, 0, 0.45);
-  const floorY = surfaceY + slopeLookahead + HARD_FLOOR_CLEARANCE_M;
+  const floorY = speederFloorY(ctx.terrain, nextX, nextZ, surfaceY + slopeLookahead) + HARD_FLOOR_CLEARANCE_M;
   if (nextY < floorY) {
     nextY = floorY;
     const bounce = clamp(Math.max(surf.restitution, tune.launchBounce * 0.65), 0.06, 0.42);
@@ -797,11 +800,10 @@ export function stepHoverboardDynamics(
     triggerTrick(state, TRICK_SHORE_CROSS);
   }
 
+  state.airGrab = input.trick && !state.grounded && state.airtimeSec >= .14;
   // Air-grab trick trigger when pressing trick button in mid-air.
   if (
-    !state.grounded &&
-    input.trick &&
-    state.airtimeSec >= 0.14 &&
+    state.airGrab &&
     state.trickTimer < TRICK_COMBO_WINDOW_SEC - 0.85
   ) {
     triggerTrick(

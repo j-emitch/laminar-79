@@ -85,6 +85,138 @@ it.each([
   depth.dispose();
 });
 
+it('scales the vent plume to the active mirror or main viewport', () => {
+  const terrain = new TerrainField(region('vulcan_caldera').terrainConfig);
+  const depth = buildDepthScenery(terrain, new THREE.Mesh(), new THREE.Mesh(), new THREE.Vector3(0, 1, 0));
+  const bubbles = depth.root.children.find(obj => obj instanceof THREE.Points);
+  if (!bubbles || !(bubbles.material instanceof THREE.ShaderMaterial)) throw Error('missing vent plume');
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  for (const [height, scale] of [[720, 1], [96, .25], [360, .5], [2160, 1.5], [720, 1]]) {
+    const renderer = {
+      getCurrentViewport: (target: THREE.Vector4) => target.set(0, 0, 1280, height),
+    } as THREE.WebGLRenderer;
+    bubbles.onBeforeRender(renderer, scene, camera, bubbles.geometry, bubbles.material, depth.root);
+    expect(bubbles.material.uniforms.particleScale.value).toBe(scale);
+  }
+  depth.dispose();
+});
+
+it('seats fronds on the rendered floor when the grid misses a narrow peak', () => {
+  const terrain = new TerrainField(region('twin_mirrors').terrainConfig);
+  const bed = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000).rotateX(-Math.PI / 2).translate(0, -80, 0));
+  const depth = buildDepthScenery(terrain, bed, new THREE.Mesh(), new THREE.Vector3(0, 1, 0));
+  const forest = depth.root.children.find(obj => obj instanceof THREE.InstancedMesh);
+  if (!(forest instanceof THREE.InstancedMesh)) throw Error('missing underwater forest');
+  const m = new THREE.Matrix4();
+  let highest = -Infinity;
+  for (let i = 0; i < forest.count; i++) {
+    forest.getMatrixAt(i, m);
+    highest = Math.max(highest, m.elements[13]);
+  }
+  expect(highest).toBeCloseTo(-80.35, 3);
+  depth.dispose();
+  bed.geometry.dispose();
+});
+
+it('anchors Pelagia colonies to the sloped bed across cell crossings and mirror passes', () => {
+  const terrain = new TerrainField(region('twin_mirrors').terrainConfig);
+  const surface = terrain.waterHeightAt(0, 0);
+  const height = (x: number, z: number) => surface - 24 + .13*x - .085*z;
+  const bed = new THREE.Mesh(new THREE.PlaneGeometry(240, 240, 16, 16).rotateX(-Math.PI/2), new THREE.MeshBasicMaterial());
+  const positions = bed.geometry.getAttribute('position');
+  for (let i = 0; i < positions.count; i++) positions.setY(i, height(positions.getX(i), positions.getZ(i)));
+  const camera = new THREE.PerspectiveCamera(87, 1.77, .12, 200);
+  const depth = buildDepthScenery(terrain, bed, new THREE.Mesh(), new THREE.Vector3(.6,.8,0));
+  const floor = depth.root.getObjectByName('Seabed') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  const shelf = floor.material.uniforms.uReefShelf.value as THREE.DataTexture;
+  const release = vi.spyOn(shelf, 'dispose');
+  const groups = ['Table coral', 'Barrel sponges', 'Eelgrass'].map(name =>
+    depth.root.getObjectByName(name) as THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>);
+  const rays = depth.root.getObjectByName('Kite rays') as THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  expect(rays.material).toBe(groups[0].material);
+  let sightings = 0;
+  const versions = () => [shelf.version, ...[...groups, rays].map(g =>
+    (g.geometry.getAttribute('pivot') as THREE.InstancedBufferAttribute).version)];
+  function select(x: number, yaw: number) {
+    camera.position.set(x, surface-6, 3);
+    camera.rotation.set(-.47, yaw, 0, 'YXZ');
+    camera.updateMatrixWorld();
+    depth.update(camera.position, 1.25, 6);
+    depth.selectView(camera);
+    const visible: string[] = [];
+    const centers = rays.geometry.getAttribute('pivot');
+    for (let i = 0; i < rays.geometry.instanceCount; i++) {
+      const x = centers.getX(i), y = centers.getY(i), z = centers.getZ(i);
+      sightings++;
+      expect(surface - y).toBeGreaterThan(4.5);
+      // The orbit stays above the slope even on its shallow side.
+      for (let j = 0; j < 16; j++) {
+        const turn = j*Math.PI/8;
+        expect(y - height(x+8*Math.cos(turn), z+8*Math.sin(turn))).toBeGreaterThan(7.9);
+      }
+      visible.push([rays.name,x,y,z].join('/'));
+    }
+    for (const obj of groups) {
+      const pivot = obj.geometry.getAttribute('pivot');
+      expect(obj.material.uniforms.t).toBe(floor.material.uniforms.t);
+      for (let i = 0; i < obj.geometry.instanceCount; i++) {
+        const x = pivot.getX(i), z = pivot.getZ(i);
+        expect(pivot.getY(i)).toBeCloseTo(height(x,z), 4);
+        visible.push([obj.name,x,z,pivot.getW(i)].join('/'));
+      }
+    }
+    return visible;
+  }
+  const start = select(-.0001, 0);
+  expect(start.length).toBeGreaterThan(6);
+  const first = versions();
+  expect(select(-.0001, 0)).toEqual(start);
+  expect(versions()).toEqual(first);
+  expect(select(.0001, 0)).toEqual(start);
+  expect(shelf.version).toBeGreaterThan(first[0]);
+  expect(select(.0001, Math.PI)).not.toEqual(start);
+  expect(select(.0001, 0)).toEqual(start);
+  depth.dispose();
+  expect(release).toHaveBeenCalledOnce();
+  expect(sightings).toBeGreaterThan(0);
+  bed.geometry.dispose();
+  bed.material.dispose();
+});
+
+it('limits fronds to the moving water column and restores current and tint after an empty view', () => {
+  const terrain = new TerrainField(region('twin_mirrors').terrainConfig);
+  const depth = buildDepthScenery(terrain, new THREE.Mesh(), new THREE.Mesh(), new THREE.Vector3(0, 1, 0));
+  const forest = depth.root.children.find(obj => obj instanceof THREE.InstancedMesh);
+  if (!(forest instanceof THREE.InstancedMesh)) throw Error('missing underwater forest');
+  const attributes = [forest.instanceMatrix, forest.instanceColor!, forest.geometry.getAttribute('flow')];
+  const snapshot = () => attributes.map(a => a.array.slice(0, forest.count * a.itemSize));
+  const full = forest.count;
+  const eye = new THREE.PerspectiveCamera(84, 1.7, .08, 5000);
+  function dive(z: number) {
+    eye.position.set(0, 26, z);
+    eye.updateMatrixWorld();
+    depth.update(eye.position, 1, 16);
+    return depth.selectView(eye);
+  }
+  const limit = dive(280)!;
+  expect(limit.center).toEqual(eye.position);
+  expect(limit.radius).toBeGreaterThanOrEqual(165);
+  expect(forest.count).toBeGreaterThan(100);
+  expect(forest.count).toBeLessThan(full / 2);
+  const forward = snapshot();
+  dive(-3000);
+  expect(forest.count).toBe(0);
+  dive(280);
+  expect(snapshot()).toEqual(forward);
+  // A chase camera outside the water column can still see the near
+  // side of its contents. It must fall back to frustum tests alone.
+  eye.position.z += 500;
+  eye.updateMatrixWorld();
+  expect(depth.selectView(eye)).toBeUndefined();
+  expect(forest.count).toBeGreaterThan(forward[0].length / 16);
+  depth.dispose();
+});
+
 it('occludes the airborne survey plume at the physical waterline while leaving the submerged vent visible', () => {
   const terrain = new TerrainField(region('twin_mirrors').terrainConfig);
   const depth = buildDepthScenery(terrain, new THREE.Mesh(), new THREE.Mesh(), new THREE.Vector3(0, 1, 0));

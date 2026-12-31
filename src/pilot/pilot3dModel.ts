@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { suitPanel } from './suitPanel';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { getCockpitPbrMaps, type CockpitPbrLibrary } from '../cockpit/pbrTextures';
 import { batchStaticSubtree, countSceneDrawables } from '../perf/geometryOptimizer';
 import { bakeVertexCreviceAO } from '../render/ambientOcclusion';
@@ -104,6 +107,17 @@ export interface Pilot3DPoseParams {
   agsmActive: boolean;
   boostLevel: number;
   airborne: boolean;
+  /** The magnetic soles stay on the board except during a deliberate aerial. */
+  boardBound?: boolean;
+  /** Vault collision surface relative to the interpolated runner origin, in metres. */
+  vaultTop?: number;
+  /** Zero while hanging, then the actual pull-up progress. Top is relative to the root. */
+  mantlePhase?: number;
+  mantleTop?: number;
+  vaultPhase?: number;
+  vaultStyle?: 'speed_vault' | 'kong_vault';
+  /** Progress through a moving sail exchange. -1 and +1 are seated on a rail. */
+  tackTrim?: number;
   tierAccentHex?: number;
   boomLeftLocal?: { x: number; y: number; z: number };
   boomRightLocal?: { x: number; y: number; z: number };
@@ -220,14 +234,16 @@ const MIN_ROUGHNESS = 0.42;
 const MAX_EMISSIVE = 0.85;
 
 // Palette (sRGB hex converted cleanly to linear RGB vertex colors via THREE.Color.setHex)
-const COL_SUIT = 0x8e9db5;
-const COL_SUIT_RIB = 0x222334;
-const COL_ARMOR = 0x2c3142;
-const COL_LEATHER = 0x1f1928;
+const COL_RESCUE = 0xe3682a;
+const COL_WEBBING = 0x786546;
+const COL_SUIT = 0xb8b5a6;
+const COL_SUIT_RIB = 0x282f30;
+const COL_ARMOR = 0x253b3e;
+const COL_LEATHER = 0x432f25;
 const COL_BRASS = 0xc8ae78;
-const COL_GLOVE = 0x9aa9c0;
+const COL_GLOVE = 0xa89e87;
 const COL_GRIP_PAD = 0x252436;
-const COL_HELMET = 0xc8ced8;
+const COL_HELMET = 0xe9dec3;
 
 // Dynamic Verlet mesh topology constants (4 samples per rib + end ring = 0 aliasing)
 const HOSE_RINGS = 65;
@@ -289,6 +305,25 @@ function applySuitVisorFresnelRim(
   mat.customProgramCacheKey = () => cacheKey;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRimAccentColor = accentColorUniform;
+    if (cacheKey === PILOT_RIM_SHADER_KEY_SUIT) {
+      // Filtered diagonal ripstop, locked to each limb's own coordinates.
+      // The cloth and hard shell remain in the same static batch.
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vTailor;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTailor = position;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vTailor;')
+        .replace('#include <roughnessmap_fragment>', /* glsl */ `#include <roughnessmap_fragment>
+          vec2 stitch = vec2(vTailor.x + vTailor.z, vTailor.y) * 125.0;
+          vec2 footprint = fwidth(stitch);
+          vec2 line = 1.0 - smoothstep(vec2(0.035), vec2(0.09) + footprint, abs(fract(stitch) - 0.5));
+          line *= 1.0 - smoothstep(vec2(0.14), vec2(0.48), footprint);
+          float fabric = smoothstep(0.12, 0.28, diffuseColor.g) * (1.0 - smoothstep(0.5,0.63,diffuseColor.g));
+          float thread = max(line.x, line.y) * fabric;
+          diffuseColor.rgb *= 1.0 - 0.18 * thread;
+          roughnessFactor = mix(roughnessFactor, 0.79 - 0.12 * thread, fabric);`)
+        .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - 0.96 * fabric;');
+    }
     if (!shader.fragmentShader.includes('evalSuitVisorFresnelRim')) {
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -537,6 +572,24 @@ interface LegRig {
   shinGroup: THREE.Group;
   bootGroup: THREE.Group;
   toePivot: THREE.Bone;
+}
+
+// Project the boot's contact patch onto the up axis without updating matrices.
+// The toe hinge only raises the tip relative to this conservative flat sole.
+function soleDepth(boot: THREE.Group): number {
+  const { x, y, z, w } = boot.quaternion;
+  const side = 2 * (x * y + z * w);
+  const up = 1 - 2 * (x * x + z * z);
+  const back = 2 * (y * z - x * w);
+  const end = back > 0 ? PILOT_RIG_METRICS.footToeFwd : -PILOT_RIG_METRICS.footHeelBack;
+  return ANKLE_HEIGHT * up + Math.abs(side) * 0.06 + back * end - boot.position.y;
+}
+
+function liftLeg(leg: LegRig, lift: number): void {
+  leg.thighGroup.position.y += lift;
+  leg.kneeGroup.position.y += lift;
+  leg.shinGroup.position.y += lift;
+  leg.bootGroup.position.y += lift;
 }
 
 interface LocomotionInternalState {
@@ -1064,13 +1117,13 @@ export function createPilot3DModel(
   pelvisPivot.position.set(0, NOMINAL_PELVIS_Y, 0);
   group.add(pelvisPivot);
 
-  const pelvisGeo = new THREE.CylinderGeometry(0.152, 0.132, 0.165, 16);
+  const pelvisGeo = new THREE.CylinderGeometry(0.144, 0.12, 0.123, 16);
   pelvisGeo.scale(1.12, 1.0, 0.8);
   addColoredPart(pelvisPivot, pelvisGeo, COL_SUIT, 0, 0.015, 0, 0, 0, 0, 1, 1, 1, true);
 
-  const hipBriefGeo = new THREE.SphereGeometry(0.155, 16, 10, 0, TWO_PI, Math.PI * 0.46, Math.PI * 0.44);
-  hipBriefGeo.scale(1.06, 0.82, 0.78);
-  addColoredPart(pelvisPivot, hipBriefGeo, COL_ARMOR, 0, 0.025, 0, 0, 0, 0, 1, 1, 1, true);
+  const hipBriefGeo = new THREE.SphereGeometry(0.157, 16, 10, 0, TWO_PI, Math.PI * 0.45, Math.PI * 0.55);
+  hipBriefGeo.scale(1.1, 0.80, 0.85);
+  addColoredPart(pelvisPivot, hipBriefGeo, COL_SUIT, 0, 0.025, 0, 0, 0, 0, 1, 1, 1, true);
 
   const beltGeo = new THREE.CylinderGeometry(0.166, 0.166, 0.056, 20);
   beltGeo.scale(1.1, 1.0, 0.82);
@@ -1309,13 +1362,39 @@ export function createPilot3DModel(
     podHolder.add(glow);
   }
 
+  // Strain relief connects the animated whip to the top of the radio.
+  addColoredPart(packStaticGroup, new THREE.CylinderGeometry(.012, .023, .087, 10),
+    COL_SUIT_RIB, -.11, .192, .04, 0, 0, 0, 1, 1, 1, true);
+  addColoredPart(packStaticGroup, new THREE.CylinderGeometry(.016, .017, .016, 10),
+    COL_BRASS, -.11, .218, .04, 0, 0, 0, 1, 1, 1, true);
+
+  // Recessed twin filters, enamel ribs and brass catches on the oxygen pack.
+  // Use the existing thoracic batch so the shoulder straps move with the pack.
+  for (const side of [-1, 1]) {
+    const cx = side * 0.083;
+    addColoredPart(packStaticGroup, new THREE.BoxGeometry(.012, .143, .012),
+      COL_RESCUE, side * .135, -.037, .093, 0, 0, -side * .14, 1, 1, 1, true);
+    addColoredPart(packStaticGroup, new THREE.BoxGeometry(.062, .012, .014),
+      COL_HELMET, cx, -.133, .093, 0, 0, 0, 1, 1, 1, true);
+    addColoredPart(packStaticGroup, new THREE.BoxGeometry(.024, .016, .024),
+      COL_BRASS, side * .027, -.132, .095, 0, 0, 0, 1, 1, 1, true);
+    addColoredPart(packStaticGroup, new THREE.BoxGeometry(0.078, 0.136, 0.014),
+      COL_SUIT_RIB, cx, -0.035, 0.098, 0, 0, 0, 1, 1, 1, true);
+    for (let k = 0; k < 5; k++) {
+      addColoredPart(packStaticGroup, new THREE.BoxGeometry(0.063, 0.009, 0.012),
+        0x627774, cx, -0.068 + k * 0.019, 0.107, -0.22, 0, 0, 1, 1, 1, true);
+    }
+    addColoredPart(packStaticGroup, new THREE.BoxGeometry(0.035, 0.013, 0.01),
+      COL_BRASS, cx, -0.092, 0.108, 0, 0, 0, 1, 1, 1, true);
+  }
+
   // Dorsal pack accent stripe + chevrons (batched into 1 accentStripeMat mesh on spinePivot)
-  const packAccentStripe = new THREE.Mesh(trackTempGeo(new THREE.BoxGeometry(0.048, 0.245, 0.016)), accentStripeMat);
+  const packAccentStripe = new THREE.Mesh(trackTempGeo(new THREE.BoxGeometry(0.026, 0.212, 0.016)), accentStripeMat);
   packAccentStripe.position.set(0, -0.005, 0.092);
   packGroup.add(packAccentStripe);
   for (let side = -1; side <= 1; side += 2) {
     const chev = new THREE.Mesh(trackTempGeo(new THREE.BoxGeometry(0.11, 0.018, 0.016)), accentStripeMat);
-    chev.position.set(side * 0.055, 0.088, 0.092);
+    chev.position.set(side * 0.049, 0.077, 0.092);
     chev.rotation.z = side * -0.45;
     packGroup.add(chev);
   }
@@ -1326,6 +1405,14 @@ export function createPilot3DModel(
   spinePivot.add(neckVisualGroup);
 
   addColoredPart(neckVisualGroup, new THREE.CylinderGeometry(0.088, 0.106, 0.068, 18), COL_SUIT_RIB, 0, 0.452, -0.004);
+  // Close the flexible pressure seal between collar and head pivot during
+  // forward lean, including the yaw of the helmet over the fixed suit.
+  addColoredPart(neckVisualGroup, new THREE.CylinderGeometry(.081, .09, .086, 16),
+    COL_SUIT_RIB, 0, .495, -.006);
+  for (const y of [.478, .494, .51]) {
+    addColoredPart(neckVisualGroup, new THREE.CylinderGeometry(.091, .091, .007, 16),
+      COL_ARMOR, 0, y, -.006);
+  }
   const collarRingGeo = new THREE.TorusGeometry(0.112, 0.016, 10, 24);
   collarRingGeo.rotateX(Math.PI * 0.5);
   addColoredPart(neckVisualGroup, collarRingGeo, COL_ARMOR, 0, 0.436, -0.004);
@@ -1354,9 +1441,13 @@ export function createPilot3DModel(
   jawRingGeo.rotateX(Math.PI * 0.5);
   addColoredPart(headVisualGroup, jawRingGeo, COL_ARMOR, 0, 0.044, helmetCenterZ);
 
+  const gasket = new THREE.SphereGeometry(.134, 28, 16, 1.5 * Math.PI - 1.23, 2.46, .61, 1.47);
+  gasket.scale(.955, 1.03, 1.095);
+  addColoredPart(headVisualGroup, gasket, COL_SUIT_RIB, 0, helmetCenterY, helmetCenterZ);
+
   // Dark tinted iridescent polycarbonate visor facing -Z
   const visorGeo = trackGeo(
-    new THREE.SphereGeometry(0.1355, 24, 16, 1.5 * Math.PI - 0.94, 1.88, 0.72, 1.16)
+    new THREE.SphereGeometry(0.1365, 28, 16, 1.5 * Math.PI - 1.15, 2.3, 0.68, 1.33)
   );
   visorGeo.scale(0.955, 1.03, 1.095);
   const visorMesh = new THREE.Mesh(visorGeo, visorMat);
@@ -1420,30 +1511,29 @@ export function createPilot3DModel(
   crestGeo.scale(1.65, 1.0, 1.0);
   headVisualGroup.add(new THREE.Mesh(crestGeo, accentStripeMat));
 
-  // Always-visible invisible-color shadow-casting helmet proxy (shadow caster #3)
-  const headShadowGeo = trackGeo(new THREE.SphereGeometry(0.132, 16, 12));
-  headShadowGeo.scale(0.96, 1.04, 1.1);
-  headShadowGeo.translate(0, helmetCenterY, helmetCenterZ);
-  const headShadowProxy = new THREE.Mesh(headShadowGeo, headShadowProxyMat);
-  headShadowProxy.name = 'pilot3d_head_shadow_proxy';
-  headShadowProxy.castShadow = true;
-  headShadowProxy.receiveShadow = false;
-  headShadowProxy.userData.isShadowProxy = true;
-  headPivot.add(headShadowProxy);
+  // Rear pressure seal and amber rescue strip, both hidden with the 1P head.
+  for (const side of [-1, 1]) {
+    addColoredPart(headVisualGroup, new THREE.BoxGeometry(0.075, 0.026, 0.012),
+      COL_ARMOR, side * 0.046, helmetCenterY - 0.029, 0.124, 0.16, side * 0.37);
+    addColoredPart(headVisualGroup, new THREE.BoxGeometry(0.049, 0.012, 0.006),
+      0xe08233, side * 0.046, helmetCenterY - 0.029, 0.133, 0.16, side * 0.37);
+  }
 
   // ── Shared Upgraded Beveled 1P Hand Palm Geometry ─────────────────────
   function makeBeveledPalmGeometry(): THREE.BufferGeometry {
     const shape = new THREE.Shape();
-    shape.moveTo(-0.036, -0.042);
-    shape.quadraticCurveTo(0, -0.047, 0.036, -0.042);
-    shape.lineTo(0.042, 0.016);
-    shape.quadraticCurveTo(0.04, 0.042, 0.02, 0.044);
-    shape.lineTo(-0.02, 0.044);
-    shape.quadraticCurveTo(-0.04, 0.042, -0.042, 0.016);
+    shape.moveTo(-.034, -.036);
+    shape.quadraticCurveTo(0, -.042, .033, -.036);
+    shape.quadraticCurveTo(.039, -.011, .03, .023);
+    shape.lineTo(.024, .044);
+    shape.lineTo(-.024, .044);
+    shape.lineTo(-.03, .023);
+    shape.quadraticCurveTo(-.039, -.011, -.034, -.036);
     shape.closePath();
     const g = new THREE.ExtrudeGeometry(shape, {
       depth: 0.02,
       bevelEnabled: true,
+      curveSegments: 5,
       bevelThickness: 0.0065,
       bevelSize: 0.0055,
       bevelSegments: 2,
@@ -1452,23 +1542,59 @@ export function createPilot3DModel(
     return g;
   }
 
+  // Cross sections run from the proximal joint down the limb. Shape the
+  // muscle, sleeve and folds in one continuous surface. Closed ends keep
+  // the lining hidden at extreme knee and elbow angles.
+  function pressureSuitLimb(
+    length: number,
+    profile: readonly [fraction: number, radius: number, depth: number, offsetZ: number][],
+    segments = 12,
+  ): THREE.BufferGeometry {
+    const end = profile.length - 1;
+    const geo = new THREE.CylinderGeometry(1, 1, 1, segments, end);
+    const pos = geo.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const [t, width, depth, z] = profile[Math.round((0.5 - pos.getY(i)) * end)];
+      const u = pos.getX(i);
+      const v = pos.getZ(i);
+      const fold = 0.006 * Math.sin(Math.PI * t) * Math.sin(4 * v + 2.1 * u + 6.2 * t);
+      pos.setXYZ(i, width * u, -length * t + fold, z + depth * v);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
   function buildArm(side: -1 | 1): ArmRig {
     const upperGroup = new THREE.Group();
     upperGroup.name = side < 0 ? 'pilot3d_arm_upper_l' : 'pilot3d_arm_upper_r';
     spinePivot.add(upperGroup);
 
-    addColoredPart(upperGroup, new THREE.SphereGeometry(0.043, 12, 10), COL_ARMOR, 0, 0, 0, 0, 0, 0, 1.04, 0.90, 0.98);
+    addColoredPart(upperGroup, new THREE.SphereGeometry(0.069, 14, 9), COL_SUIT, 0, -0.007, 0, 0, 0, 0, 1.04, 1.07, 1.06);
     // Defensive closed shoulder sleeve cap + inner cuff seal (batched into upperGroup, 0 extra drawables)
     const shoulderCapGeo = new THREE.CylinderGeometry(0.041, 0.041, 0.012, 12, 1, false);
     addColoredPart(upperGroup, shoulderCapGeo, COL_SUIT_RIB, 0, -0.006, 0);
-    const upperArmGeo = new THREE.CylinderGeometry(0.041, 0.040, UPPER_ARM_LEN, 12, 1, false);
-    upperArmGeo.translate(0, -UPPER_ARM_LEN * 0.5, 0);
+    const upperArmGeo = pressureSuitLimb(UPPER_ARM_LEN, [
+      [0, .064, .072, 0], [.16, .068, .074, .002], [.28, .058, .065, 0],
+      [.38, .058, .067, -.002], [.52, .061, .068, -.005], [.68, .056, .062, -.002],
+      [.74, .052, .056, 0], [.8, .054, .058, .003], [.89, .048, .052, .004], [1, .041, .043, 0],
+    ]);
     addColoredPart(upperGroup, upperArmGeo, COL_SUIT, 0, 0, 0);
     const upperDistalCapGeo = new THREE.CylinderGeometry(0.040, 0.040, 0.01, 12, 1, false);
     addColoredPart(upperGroup, upperDistalCapGeo, COL_SUIT_RIB, 0, -UPPER_ARM_LEN + 0.005, 0);
-    const bicepSeamGeo = new THREE.TorusGeometry(0.041, 0.0045, 6, 14);
+    const bicepSeamGeo = new THREE.TorusGeometry(0.06, 0.003, 5, 14);
     bicepSeamGeo.rotateX(Math.PI * 0.5);
-    addColoredPart(upperGroup, bicepSeamGeo, COL_SUIT_RIB, 0, -UPPER_ARM_LEN * 0.42, 0);
+    addColoredPart(upperGroup, bicepSeamGeo, COL_WEBBING, 0, -UPPER_ARM_LEN * 0.42, 0, 0, 0, 0, 1, 1, 1.15);
+    // High-visibility rescue band with a sewn reflective welt and mission disc.
+    addColoredPart(upperGroup, new THREE.CylinderGeometry(.067, .061, .038, 14),
+      COL_RESCUE, 0, -.088, 0, 0, 0, 0, 1, 1, 1.13);
+    addColoredPart(upperGroup, new THREE.CylinderGeometry(.064, .063, .006, 14),
+      COL_HELMET, 0, -.101, 0, 0, 0, 0, 1, 1, 1.13);
+    addColoredPart(upperGroup, new THREE.CylinderGeometry(.037, .034, .011, 14),
+      COL_ARMOR, side * .069, -.026, .002, 0, 0, Math.PI / 2);
+    addColoredPart(upperGroup, new THREE.CylinderGeometry(.024, .024, .013, 14),
+      COL_BRASS, side * .07, -.026, .002, 0, 0, Math.PI / 2);
+    addColoredPart(upperGroup, new THREE.BoxGeometry(.015, .008, .061),
+      COL_ARMOR, side * .071, -.024, .002, -.44);
     // Low-profile contoured elbow armor shell lives on non-pronating upperGroup so forearm pronation never shears it
     const elbowPadGeo = new THREE.SphereGeometry(0.038, 10, 8);
     elbowPadGeo.scale(0.95, 1.10, 0.42);
@@ -1495,7 +1621,10 @@ export function createPilot3DModel(
     for (let i = 0; i < forePos.count; i++) {
       const y = forePos.getY(i);
       const t = clamp((FORE_ARM_LEN * 0.5 - y) / FORE_ARM_LEN, 0, 1);
-      forePos.setZ(i, forePos.getZ(i) * (1.0 + (FOREARM_Z_SCALE - 1.0) * t));
+      // Sleeve fullness above the cuff only. Preserve wrist to rope clearance.
+      const gusset = 1 + 0.18 * Math.sin(Math.PI * Math.min(1, t * 1.5));
+      forePos.setX(i, forePos.getX(i) * gusset);
+      forePos.setZ(i, forePos.getZ(i) * (1.0 + (FOREARM_Z_SCALE - 1.0) * t) * gusset);
     }
     forePos.needsUpdate = true;
     foreArmGeo.computeVertexNormals();
@@ -1504,18 +1633,23 @@ export function createPilot3DModel(
     const cuffGeo = new THREE.CylinderGeometry(0.036, 0.032, 0.068, 12);
     cuffGeo.scale(0.95, 1.0, 0.72);
     addColoredPart(foreGroup, cuffGeo, COL_LEATHER, 0, -FORE_ARM_LEN + 0.034, 0);
-    const wristPipeGeo = new THREE.TorusGeometry(0.035, 0.004, 6, 14);
+    addColoredPart(foreGroup, new THREE.CylinderGeometry(.037, .036, .014, 12),
+      COL_RESCUE, 0, -FORE_ARM_LEN + .079, 0, 0, 0, 0, .98, 1, .89);
+    const wristPipeGeo = new THREE.TorusGeometry(0.036, 0.004, 6, 14);
     wristPipeGeo.rotateX(Math.PI * 0.5);
     wristPipeGeo.scale(0.95, 1.0, 0.72);
     addColoredPart(foreGroup, wristPipeGeo, COL_BRASS, 0, -FORE_ARM_LEN + 0.066, 0);
 
+    addColoredPart(foreGroup, new THREE.CylinderGeometry(.034, .033, .011, 12),
+      COL_SUIT_RIB, 0, -FORE_ARM_LEN + .013, 0, 0, 0, 0, .95, 1, .72);
+
     // Subtle 1979 LED wristwatch telemetry indicator on left cuff (1P & cockpit continuity!)
     if (side < 0) {
-      addColoredPart(foreGroup, new THREE.BoxGeometry(0.034, 0.024, 0.008), COL_ARMOR, 0, -FORE_ARM_LEN + 0.044, 0.020);
+      addColoredPart(foreGroup, new THREE.BoxGeometry(0.034, 0.024, 0.008), COL_ARMOR, 0, -FORE_ARM_LEN + 0.044, 0.023);
       const wristLedGeo = trackGeo(new THREE.BoxGeometry(0.026, 0.012, 0.004));
       const wristLed = new THREE.Mesh(wristLedGeo, wristLedMat);
       wristLed.name = 'pilot3d_wrist_led_l';
-      wristLed.position.set(0, -FORE_ARM_LEN + 0.044, 0.025);
+      wristLed.position.set(0, -FORE_ARM_LEN + 0.044, 0.028);
       foreGroup.add(wristLed);
     }
 
@@ -1523,11 +1657,35 @@ export function createPilot3DModel(
     handGroup.name = side < 0 ? 'pilot3d_hand_l' : 'pilot3d_hand_r';
     spinePivot.add(handGroup);
 
-    // Upgraded beveled palm + grip pad + molded dorsal knuckle bridge armor
-    addColoredPart(handGroup, makeBeveledPalmGeometry(), COL_GLOVE, 0, -0.044, 0);
-    addColoredPart(handGroup, new THREE.BoxGeometry(0.072, 0.064, 0.013), COL_GRIP_PAD, 0, -0.044, -0.015);
-    addColoredPart(handGroup, new THREE.BoxGeometry(0.076, 0.016, 0.014), COL_ARMOR, 0, -0.074, 0.016);
-    addColoredPart(handGroup, new THREE.BoxGeometry(0.056, 0.006, 0.008), COL_BRASS, 0, -0.074, 0.023);
+    addColoredPart(handGroup, makeBeveledPalmGeometry(), COL_GLOVE, 0, -.044, 0);
+    // Separate grip pads across the two palm creases and the thumb ball.
+    // Their contact faces are 24 mm from the wrist pivot.
+    addColoredPart(handGroup, suitPanel(.069, .022, .010, .006, .003), COL_GRIP_PAD,
+      0, -.068, -.019, Math.PI, 0, -.06 * side);
+    for (const s of [-1, 1]) {
+      addColoredPart(handGroup, suitPanel(s > 0 ? .033 : .024, .035, .011, .01, .003),
+        s > 0 ? COL_LEATHER : COL_GRIP_PAD, side * s * .016, -.035, -.0185, Math.PI, 0, side * s * .16);
+    }
+    for (let i = 0; i < 4; i++) {
+      addColoredPart(handGroup, new THREE.BoxGeometry(.002, .012, .002), COL_SUIT_RIB,
+        (i - 1.5) * .015, -.068, -.0237, 0, 0, -.26 * side);
+    }
+    // Reinforced fingers share a back plate with an orange pull tab.
+    addColoredPart(handGroup, suitPanel(.070, .041, .008, .012, .0035),
+      COL_WEBBING, 0, -.047, .017);
+    addColoredPart(handGroup, suitPanel(.069, .015, .010, .004, .003),
+      COL_LEATHER, 0, -.017, .017);
+    addColoredPart(handGroup, suitPanel(.019, .016, .005, .003, .0015),
+      COL_RESCUE, -.019 * side, -.017, .022);
+    addColoredPart(handGroup, suitPanel(.071, .024, .011, .009, .003),
+      COL_ARMOR, 0, -.067, .018);
+    for (let i = 0; i < 4; i++) {
+      const x = (i - 1.5) * .016;
+      addColoredPart(handGroup, suitPanel(.0125, .012, .005, .003, .0018),
+        COL_SUIT_RIB, x, -.068, .0245);
+      addColoredPart(handGroup, new THREE.BoxGeometry(.003, .018, .002),
+        COL_GLOVE, x, -.043, .021, 0, 0, x * 5);
+    }
 
     // Articulated 2-bone skinned PIP finger cluster (middle/ring/pinky) + independent index finger pivot
     const fingerBlockPivot = new THREE.Group();
@@ -1557,7 +1715,7 @@ export function createPilot3DModel(
         const fx = i === 0 ? 0 : fXOffsets[i] * xMirror;
         addColoredPart(
           tmpProx,
-          new THREE.CapsuleGeometry(0.0098, 0.03, 4, 6),
+          new THREE.CapsuleGeometry(0.0098, 0.03, 3, 6),
           COL_GLOVE,
           fx,
           -0.02 * sy,
@@ -1571,15 +1729,15 @@ export function createPilot3DModel(
         );
         addColoredPart(
           tmpProx,
-          new THREE.BoxGeometry(0.011, 0.012, 0.004),
-          COL_ARMOR,
+          suitPanel(.013, .013, .006, .0035, .002),
+          COL_LEATHER,
           fx,
-          -0.006,
-          -0.002
+          -.014 * sy,
+          .0015
         );
         addColoredPart(
           tmpDist,
-          new THREE.CapsuleGeometry(0.0088, 0.024, 4, 6),
+          new THREE.CapsuleGeometry(0.0088, 0.024, 3, 6),
           COL_GLOVE,
           fx,
           -0.048 * sy,
@@ -1666,6 +1824,7 @@ export function createPilot3DModel(
     thumbPivot.rotation.z = side * 0.58;
     thumbPivot.rotation.x = -0.3;
     handGroup.add(thumbPivot);
+    addColoredPart(thumbPivot, new THREE.SphereGeometry(.016, 8, 5), COL_GLOVE, -.008 * side, 0, .002);
     addColoredPart(thumbPivot, new THREE.CapsuleGeometry(0.0122, 0.026, 4, 6), COL_GLOVE, 0, -0.016, 0);
     addColoredPart(thumbPivot, new THREE.CapsuleGeometry(0.0102, 0.02, 4, 6), COL_GLOVE, 0, -0.04, -0.006, 0.28);
 
@@ -1682,32 +1841,52 @@ export function createPilot3DModel(
     };
   }
 
+  // Sections along the boot last. Heights are measured from the floor and
+  // both sides of the metatarsal hinge share the same section. Power curves
+  // give the sole its flat contact patch and the upper its rounded shoulders.
+  function bootPanel(
+    group: THREE.Group, color: number, exponent: number,
+    profile: readonly [z: number, halfWidth: number, bottom: number, top: number][],
+  ): void {
+    const steps = profile.length - 1;
+    const geo = new THREE.CylinderGeometry(1, 1, 1, 12, steps);
+    const p = geo.getAttribute('position');
+    const shape = (n: number) => Math.sign(n) * Math.abs(n) ** exponent;
+    for (let i = 0; i < p.count; i++) {
+      const [z, width, low, high] = profile[Math.round((.5 - p.getY(i)) * steps)];
+      const height = (low + high - (high - low) * shape(p.getZ(i))) * .5;
+      p.setXYZ(i, width * shape(p.getX(i)), height - ANKLE_HEIGHT, z);
+    }
+    geo.computeVertexNormals();
+    addColoredPart(group, geo, color, 0, 0, 0, 0, 0, 0, 1, 1, 1, true);
+  }
+
   function buildLeg(side: -1 | 1): LegRig {
     const thighGroup = new THREE.Group();
     thighGroup.name = side < 0 ? 'pilot3d_thigh_l' : 'pilot3d_thigh_r';
     group.add(thighGroup);
 
-    const thighGeo = new THREE.CylinderGeometry(0.084, 0.064, THIGH_LEN, 14);
-    thighGeo.translate(0, -THIGH_LEN * 0.5, 0);
+    const thighGeo = pressureSuitLimb(THIGH_LEN, [
+      [0, .083, .103, .009], [.11, .094, .114, .008], [.22, .097, .112, .005],
+      [.33, .09, .102, 0], [.38, .085, .098, -.002], [.43, .089, .1, -.005],
+      [.58, .087, .097, -.009], [.73, .076, .086, -.008], [.78, .074, .081, -.006],
+      [.84, .076, .084, -.005], [.9, .069, .072, -.004], [1, .061, .063, 0],
+    ], 14);
     addColoredPart(thighGroup, thighGeo, COL_SUIT, 0, 0, 0, 0, 0, 0, 1, 1, 1, true);
-    addColoredPart(
-      thighGroup,
-      new THREE.CapsuleGeometry(0.042, 0.16, 4, 8),
-      COL_SUIT_RIB,
-      0,
-      -THIGH_LEN * 0.5,
-      -0.05,
-      0,
-      0,
-      0,
-      1.18,
-      1.0,
-      0.52,
-      true
-    );
-    const thighStrapGeo = new THREE.TorusGeometry(0.075, 0.009, 6, 16);
-    thighStrapGeo.rotateX(Math.PI * 0.5);
-    addColoredPart(thighGroup, thighStrapGeo, COL_LEATHER, 0, -THIGH_LEN * 0.36, 0, 0, 0, 0, 1, 1, 1, true);
+    // Padded outseam cargo sleeve, flap, vertical clasp and webbing.
+    const pocketSide = side * .088;
+    const pocketY = -THIGH_LEN * .485;
+    addColoredPart(thighGroup, new RoundedBoxGeometry(.049, .151, .114, 1, .014),
+      COL_WEBBING, pocketSide, pocketY, .004, -.08, 0, -side * .08, 1, 1, 1, true);
+    addColoredPart(thighGroup, new RoundedBoxGeometry(.022, .052, .115, 1, .008),
+      COL_LEATHER, side * .109, pocketY + .048, .006, -.08, 0, -side * .08, 1, 1, 1, true);
+    addColoredPart(thighGroup, new THREE.BoxGeometry(.012, .083, .019),
+      COL_RESCUE, side * .116, pocketY + .017, .006, -.08, 0, -side * .08, 1, 1, 1, true);
+    addColoredPart(thighGroup, new THREE.BoxGeometry(.015, .021, .024),
+      COL_BRASS, side * .116, pocketY + .002, .006, -.08, 0, -side * .08, 1, 1, 1, true);
+    const thighStrapGeo = new THREE.CylinderGeometry(.094, .091, .032, 16);
+    addColoredPart(thighGroup, thighStrapGeo, COL_LEATHER, 0, -THIGH_LEN * .36, 0,
+      -.08, 0, 0, 1, 1, 1.15, true);
 
     // Keep named kneeGroup for hierarchy compatibility; knee ball + pad folded into shinGroup (-2 drawables)
     const kneeGroup = new THREE.Group();
@@ -1718,19 +1897,31 @@ export function createPilot3DModel(
     shinGroup.name = side < 0 ? 'pilot3d_shin_l' : 'pilot3d_shin_r';
     group.add(shinGroup);
 
-    addColoredPart(shinGroup, new THREE.SphereGeometry(0.062, 12, 10), COL_SUIT_RIB, 0, 0, 0);
-    const kneePadGeo = new THREE.CylinderGeometry(0.048, 0.044, 0.034, 8);
-    kneePadGeo.rotateX(Math.PI * 0.5);
-    addColoredPart(shinGroup, kneePadGeo, COL_ARMOR, 0, 0, -0.048);
-    const shinGeo = new THREE.CylinderGeometry(0.062, 0.046, SHIN_LEN, 14);
-    shinGeo.translate(0, -SHIN_LEN * 0.5, 0);
+    addColoredPart(shinGroup, new THREE.SphereGeometry(0.067, 12, 10), COL_SUIT_RIB, 0, 0, 0);
+    addColoredPart(shinGroup, new RoundedBoxGeometry(.119, .123, .052, 1, .024),
+      COL_ARMOR, 0, -.003, -.056, -.08);
+    addColoredPart(shinGroup, new RoundedBoxGeometry(.079, .068, .022, 1, .01),
+      COL_SUIT_RIB, 0, -.011, -.079, -.08);
+    const shinGeo = pressureSuitLimb(SHIN_LEN, [
+      [0, .06, .061, 0], [.09, .065, .068, .004], [.17, .063, .07, .009],
+      [.29, .071, .078, .016], [.42, .072, .079, .017], [.54, .067, .071, .014],
+      [.7, .056, .061, .011], [.74, .057, .063, .009], [.8, .05, .056, .007],
+      [.86, .053, .057, .004], [1, .046, .046, 0],
+    ], 14);
     addColoredPart(shinGroup, shinGeo, COL_SUIT, 0, 0, 0);
-    addColoredPart(shinGroup, new THREE.BoxGeometry(0.066, 0.23, 0.03), COL_ARMOR, 0, -SHIN_LEN * 0.48, -0.044);
+    addColoredPart(shinGroup, new RoundedBoxGeometry(.084, .202, .035, 1, .016),
+      COL_ARMOR, 0, -SHIN_LEN * .435, -.052, -.05);
+    addColoredPart(shinGroup, new THREE.CylinderGeometry(.065, .06, .039, 14),
+      COL_RESCUE, 0, -SHIN_LEN * .67, .01, 0, 0, 0, 1, 1, 1.08);
+    addColoredPart(shinGroup, new THREE.CylinderGeometry(.059, .058, .012, 14),
+      COL_SUIT_RIB, 0, -SHIN_LEN * .757, .009, 0, 0, 0, 1, 1, 1.12);
+    addColoredPart(shinGroup, new THREE.CylinderGeometry(.067, .068, .021, 14),
+      COL_SUIT_RIB, 0, -.018, 0, 0, 0, 0, 1, 1, 1.1);
     const ankleRingGeo = new THREE.TorusGeometry(0.05, 0.0095, 6, 14);
     ankleRingGeo.rotateX(Math.PI * 0.5);
     addColoredPart(shinGroup, ankleRingGeo, COL_SUIT_RIB, 0, -SHIN_LEN + 0.036, 0);
 
-    // Chunky magnetic retro-1979 aerospace flight boot with articulated forefoot MTP toePivot hinge
+    // Flight boot with articulated forefoot and a flexible arch.
     // (sole strictly at y = -ANKLE_HEIGHT, 1 SkinnedMesh drawable, shadow casters #6/#7)
     const bootGroup = new THREE.Group();
     bootGroup.name = side < 0 ? 'pilot3d_boot_l' : 'pilot3d_boot_r';
@@ -1746,20 +1937,44 @@ export function createPilot3DModel(
     bootBone.add(toePivot);
 
     const rearStatic = new THREE.Group();
-    addColoredPart(rearStatic, new THREE.CylinderGeometry(0.056, 0.062, 0.115, 12), COL_LEATHER, 0, 0.015, 0.004, 0, 0, 0, 1, 1, 1, true);
-    const bootBuckleGeo = new THREE.TorusGeometry(0.059, 0.0085, 6, 14);
-    bootBuckleGeo.rotateX(Math.PI * 0.5);
-    addColoredPart(rearStatic, bootBuckleGeo, COL_BRASS, 0, 0.056, 0.004, 0, 0, 0, 1, 1, 1, true);
-    // Midfoot upper (z: -0.115..+0.0245) + heel counter (z: -0.002..+0.086) + rear/midfoot sole (z: -0.115..+0.089)
-    addColoredPart(rearStatic, new THREE.BoxGeometry(0.112, 0.072, 0.1395), COL_ARMOR, 0, -ANKLE_HEIGHT + 0.062, -0.04525, 0, 0, 0, 1, 1, 1, true);
-    addColoredPart(rearStatic, new THREE.BoxGeometry(0.108, 0.068, 0.088), COL_ARMOR, 0, -ANKLE_HEIGHT + 0.062, 0.042, 0, 0, 0, 1, 1, 1, true);
-    addColoredPart(rearStatic, new THREE.BoxGeometry(0.122, 0.032, 0.204), COL_GRIP_PAD, 0, -ANKLE_HEIGHT + 0.016, -0.013, 0, 0, 0, 1, 1, 1, true);
-    addColoredPart(rearStatic, new THREE.BoxGeometry(0.124, 0.011, 0.085), accentHex, 0, -ANKLE_HEIGHT + 0.042, 0.012, 0, 0, 0, 1, 1, 1, true);
-
     const toeStatic = new THREE.Group();
-    // Forefoot toe box upper & grip sole strictly forward of ball-of-foot crease (z: -0.169..-0.115)
-    addColoredPart(toeStatic, new THREE.BoxGeometry(0.112, 0.068, 0.054), COL_ARMOR, 0, -ANKLE_HEIGHT + 0.06, -0.142, 0, 0, 0, 1, 1, 1, true);
-    addColoredPart(toeStatic, new THREE.BoxGeometry(0.122, 0.032, 0.054), COL_GRIP_PAD, 0, -ANKLE_HEIGHT + 0.016, -0.142, 0, 0, 0, 1, 1, 1, true);
+    const ball = -FOOT_BALL_FWD;
+    const upper: [number, number, number, number] = [ball, .055, .019, .08];
+    const sole: [number, number, number, number] = [ball, .06, 0, .027];
+    bootPanel(rearStatic, COL_ARMOR, .78, [
+      [.085, .027, .026, .086], [.073, .046, .021, .104], [.046, .051, .019, .128],
+      [.012, .051, .024, .128], [-.026, .048, .028, .123], [-.055, .049, .024, .109],
+      [-.087, .054, .02, .088], upper,
+    ]);
+    bootPanel(toeStatic, COL_ARMOR, .78, [
+      upper, [-.139, .053, .02, .076], [-.155, .044, .02, .068], [-.165, .024, .024, .054],
+    ]);
+    bootPanel(rearStatic, COL_GRIP_PAD, .44, [
+      [.089, .031, .006, .03], [.077, .051, 0, .03], [.038, .056, 0, .031],
+      [.016, .054, 0, .032], [.008, .052, .009, .034], [-.032, .052, .013, .035],
+      [-.066, .056, .004, .029], [-.078, .058, 0, .028], sole,
+    ]);
+    bootPanel(toeStatic, COL_GRIP_PAD, .44, [
+      sole, [-.146, .055, 0, .028], [-.158, .047, 0, .03], [-.169, .024, .009, .04],
+    ]);
+    // Instep straps wrap the upper. The bright rand and heel pull distinguish
+    // left/right foot contact at a distance in chase view.
+    bootPanel(rearStatic, COL_WEBBING, .78, [
+      [-.052, .052, .041, .118], [-.066, .054, .035, .108],
+    ]);
+    bootPanel(rearStatic, COL_LEATHER, .78, [
+      [-.078, .057, .032, .102], [-.092, .058, .03, .094],
+    ]);
+    bootPanel(rearStatic, accentHex, .48, [
+      [.087, .032, .028, .037], [.074, .05, .028, .037], [.04, .054, .029, .039],
+      [-.016, .052, .032, .042], [-.038, .049, .035, .04],
+    ]);
+    addColoredPart(rearStatic, new THREE.CylinderGeometry(.055, .061, .082, 14),
+      COL_LEATHER, 0, .016, .004, 0, 0, 0, 1, 1, 1.07, true);
+    addColoredPart(rearStatic, new THREE.CylinderGeometry(.059, .059, .012, 14),
+      COL_BRASS, 0, .052, .004, 0, 0, 0, 1, 1, 1.07, true);
+    addColoredPart(rearStatic, new THREE.BoxGeometry(.028, .077, .012), COL_RESCUE,
+      0, -.004, .077, -.34, 0, 0, 1, 1, 1, true);
 
     const tmpRearOwned = new Set<THREE.BufferGeometry>();
     const tmpToeOwned = new Set<THREE.BufferGeometry>();
@@ -1905,6 +2120,48 @@ export function createPilot3DModel(
     bakeCreviceOnSubtree(l.shinGroup, 0.4, 0.12, 0.48);
     bakeCreviceOnSubtree(l.bootGroup, 0.46, 0.24, 0.44, true);
   }
+
+  // One shadow-only mesh follows the helmet, calves and arms. The main
+  // boot and thigh casts used to leave a 31 cm hole at each shin. Rigid
+  // weights let the shadow use the same live IK frames in both views.
+  const shadowParts: THREE.BufferGeometry[] = [];
+  const shadowBones: THREE.Bone[] = [];
+  function addCast(joint: THREE.Object3D, shape: THREE.BufferGeometry) {
+    const bone = new THREE.Bone();
+    joint.add(bone);
+    const n = shape.getAttribute('position').count;
+    const indices = new Uint16Array(n * 4);
+    const weights = new Float32Array(n * 4);
+    for (let v = 0; v < n * 4; v += 4) {
+      indices[v] = shadowBones.length;
+      weights[v] = 1;
+    }
+    shape.setAttribute('skinIndex', new THREE.BufferAttribute(indices, 4));
+    shape.setAttribute('skinWeight', new THREE.BufferAttribute(weights, 4));
+    shadowParts.push(shape);
+    shadowBones.push(bone);
+  }
+  function segmentCast(joint: THREE.Object3D, len: number, near: number, far: number) {
+    addCast(joint, new THREE.CylinderGeometry(near, far, len + .036, 8).translate(0, -len / 2, 0));
+  }
+  addCast(headPivot, new THREE.SphereGeometry(.132, 16, 12)
+    .scale(.96, 1.04, 1.1).translate(0, helmetCenterY, helmetCenterZ));
+  for (const l of legRigs) segmentCast(l.shinGroup, SHIN_LEN, .073, .055);
+  for (const a of [leftArm, rightArm]) {
+    segmentCast(a.upperGroup, UPPER_ARM_LEN, .069, .051);
+    segmentCast(a.foreGroup, FORE_ARM_LEN, .056, .045);
+    segmentCast(a.handGroup, .115, .044, .034);
+  }
+  const castSkin = new THREE.Skeleton(shadowBones, shadowBones.map(() => new THREE.Matrix4()));
+  ownedSkeletons.add(castSkin);
+  const headShadowProxy = new THREE.SkinnedMesh(trackGeo(mergeGeometries(shadowParts)), headShadowProxyMat);
+  for (const geo of shadowParts) geo.dispose();
+  headShadowProxy.name = 'pilot3d_head_shadow_proxy';
+  headShadowProxy.castShadow = true;
+  headShadowProxy.frustumCulled = false;
+  headShadowProxy.userData.isShadowProxy = true;
+  headShadowProxy.bind(castSkin, new THREE.Matrix4());
+  headPivot.add(headShadowProxy);
 
   // Dispose temporary un-merged build geometries that are no longer referenced anywhere
   const liveAfterBatch = new Set<THREE.BufferGeometry>();
@@ -2248,6 +2505,12 @@ export function createPilot3DModel(
   let relWeightL = 0;
   let relWeightR = 0;
   let prevPoseKind: Pilot3DPoseKind | null = null;
+  let riderTrim = 0;
+  const slideSettleTime = 0.20;
+  let slideAge = slideSettleTime;
+  const swimReachTime = .207;
+  let swimReachAge = swimReachTime;
+  let slideStartY: number = NOMINAL_PELVIS_Y;
   let vineEyeBlend = 0;
   const prevPelvisYDefault = NOMINAL_PELVIS_Y;
   let prevPelvisY: number = prevPelvisYDefault;
@@ -2263,6 +2526,7 @@ export function createPilot3DModel(
   // Zero-GC swing-twist wrist & FK-preserving leg/ankle slew limiter state
   const MAX_WRIST_SLEW_RAD_S = 18.0;
   const MAX_LEG_SLEW_RAD_S = 22.25;
+  const SLIDE_LEG_SLEW_RAD_S = 23.2;
   const MAX_ARM_SLEW_RAD_S = 23.2;
   const tmpQuatTwist = new THREE.Quaternion();
   const tmpQuatTwistInv = new THREE.Quaternion();
@@ -2290,6 +2554,8 @@ export function createPilot3DModel(
   const prevArmUpperQR = new THREE.Quaternion();
   const prevArmForeQL = new THREE.Quaternion();
   const prevArmForeQR = new THREE.Quaternion();
+  const prevPlantSpine = new THREE.Quaternion();
+  const plantTransport = new THREE.Quaternion();
   let prevElbowFlexL = 0;
   let prevElbowFlexR = 0;
   let prevArmSlewValidL = false;
@@ -2473,7 +2739,10 @@ export function createPilot3DModel(
     }
   }
 
-  function applyGaitArmsToPose(gFrame: GaitFrame, side: -1 | 1, dstHandPos: THREE.Vector3, dstHandRot: THREE.Vector3): void {
+  function applyGaitArmsToPose(
+    gFrame: GaitFrame, side: -1 | 1, dstHandPos: THREE.Vector3, dstHandRot: THREE.Vector3,
+    elbowPole?: THREE.Vector3,
+  ): void {
     const arm = side < 0 ? gFrame.leftArm : gFrame.rightArm;
     const shX = side * SHOULDER_OFFSET_X;
     const shY = SHOULDER_OFFSET_Y;
@@ -2490,7 +2759,10 @@ export function createPilot3DModel(
     const uz = uz0;
 
     // Forearm bends forward by elbowFlexRad
-    const fF = fU + arm.elbowFlexRad;
+    // Leave space between the leading fist and the visor in a full sprint.
+    // Taper elbow flex through the top of its arc instead of reversing the wrist.
+    const arc = fU + arm.elbowFlexRad;
+    const fF = arc > 1.72 ? 1.72 + .39 * Math.tanh((arc - 1.72) / .39) : arc;
     const fx0 = 0;
     const fy0 = -Math.cos(fF);
     const fz0 = -Math.sin(fF);
@@ -2498,13 +2770,21 @@ export function createPilot3DModel(
     const fy = fx0 * sinA + fy0 * cosA;
     const fz = fz0;
 
+    // Keep the bend in the plane of the arm swing. Bias it slightly outward
+    // for the suit and behind the torso when the elbow is nearly straight.
+    if (elbowPole) {
+      // In the visor leave the inside wrist clear of the lens, ready to
+      // open into a high grip. In chase view let the arm tuck by the ribs.
+      if (firstPersonMode) elbowPole.set(side * .62, -.45, .64);
+      else elbowPole.set(side * .15, .6 * (uy - fy) - .19, .6 * (uz - fz) + .44);
+    }
     dstHandPos.set(
       shX + ux * UPPER_ARM_LEN + fx * FORE_ARM_LEN,
       shY + uy * UPPER_ARM_LEN + fy * FORE_ARM_LEN,
       uz * UPPER_ARM_LEN + fz * FORE_ARM_LEN
     );
     // Neutral medial inward grip (palms facing thighs/torso, thumbs forward & up along swinging forearm)
-    dstHandRot.set(0.08, side * 1.38, side * clamp(fF + arm.wristPitchRad, -0.35, 1.45));
+    dstHandRot.set(0.08, side * 1.38, side * clamp(fF + arm.wristPitchRad, -0.35, 1.24));
   }
 
   function computeTargetPose(
@@ -2616,27 +2896,29 @@ export function createPilot3DModel(
 
       case 'hoverboard_stance': {
         const effCrouch = params.airborne ? Math.max(0.62, crouch) : crouch;
-        const pelvisY = params.airborne ? 0.72 : 0.74 - effCrouch * 0.17;
+        const tucked = params.airborne && !params.boardBound;
+        const drive = clamp((armReach - .15) * 4, 0, 1);
+        const pelvisY = tucked ? .72 : .74 - effCrouch * .17 - drive * .04;
         const pelvisYaw = -1.05;
-        const spineYaw = 0.16 - leanX * 0.12;
+        const spineYaw = .22 + drive * .13 - leanX * .12;
 
         targetPose.pelvisPos.set(leanX * 0.16, pelvisY + breath * 0.004, leanZ * 0.11);
         targetPose.pelvisRot.set(leanZ * 0.22, pelvisYaw, -leanX * 0.26);
         targetPose.spineRot.set(
-          (params.airborne ? -0.32 : -0.14 - effCrouch * 0.15) + leanZ * 0.22,
+          (params.airborne ? -.32 : -.14 - effCrouch * .15 - drive * .085) + leanZ * .22,
           spineYaw,
-          -leanX * 0.25
+          -leanX * .25 - drive * .105
         );
         targetPose.headRot.set(
           params.airborne ? 0.24 : 0.1 + effCrouch * 0.08,
           -(pelvisYaw + spineYaw) + leanX * 0.18,
           leanX * 0.12
         );
-        if (params.airborne) {
+        if (tucked) {
           targetPose.leftFootPos.set(-0.04, 0.36, -0.22);
-          targetPose.rightFootPos.set(0.04, 0.34, 0.26);
+          targetPose.rightFootPos.set(0.025, ANKLE_HEIGHT, 0.285);
           targetPose.leftFootRot.set(-0.22, -1.05, 0.12);
-          targetPose.rightFootRot.set(0.18, -1.35, -0.14);
+          targetPose.rightFootRot.set(0, -1.35, 0);
           targetPose.leftHandPos.set(-0.56, 0.38, -0.06);
           targetPose.rightHandPos.set(0.28, -0.14, -0.22);
           targetPose.leftHandRot.set(0.42, -0.65, -1.1);
@@ -2648,15 +2930,27 @@ export function createPilot3DModel(
           targetPose.rightFootPos.set(0.025, ANKLE_HEIGHT, 0.285);
           targetPose.leftFootRot.set(0, -1.05, 0);
           targetPose.rightFootRot.set(0, -1.35, 0);
-          targetPose.leftHandPos.set(-0.52, 0.15 - effCrouch * 0.06 + leanX * 0.08, -0.18 - armReach * 0.05);
-          targetPose.rightHandPos.set(0.54, 0.21 + Math.abs(leanX) * 0.1 - leanX * 0.06, 0.12);
-          targetPose.leftHandRot.set(0.32, -0.5, -0.82);
-          targetPose.rightHandRot.set(0.22, 0.35, 0.92);
-          targetPose.fingerCurlL = agsm ? 0.95 : 0.35;
-          targetPose.fingerCurlR = agsm ? 0.95 : 0.32;
+          // Open the lead shoulder towards the nose. The trailing arm
+          // counters the roll, the low inside wrist follows the rail.
+          const bank = Math.abs(leanX);
+          targetPose.leftHandPos.set(-.4 - .17 * drive - .074 * bank,
+            .01 + .15 * drive + .17 * leanX + breath * .012, -.22 - .166 * drive);
+          targetPose.rightHandPos.set(.46 + .14 * drive + .10 * bank,
+            -.052 + .16 * drive - .175 * leanX - breath * .016, .14 + .115 * drive);
+          targetPose.leftHandRot.set(-.82, -2.44, -.16 + .14*leanX);
+          targetPose.rightHandRot.set(-.76, 1.14, .13 + .14*leanX);
+          targetPose.fingerCurlL = agsm ? .95 : .57 - .18*bank;
+          targetPose.fingerCurlR = agsm ? .95 : .64 - .25*bank;
         }
-        targetPose.leftElbowPole.set(-0.35, -0.78, 0.52);
-        targetPose.rightElbowPole.set(0.35, -0.78, 0.52);
+        // Keep the high balancing arm outside the helmet opening during
+        // a counter-steer. A soft elbow leaves room for the shoulder socket.
+        if (firstPersonMode) {
+          targetPose.leftHandPos.x += .066;
+          targetPose.leftHandPos.y -= .069;
+          targetPose.leftHandPos.z += tucked ? 0 : .062;
+        }
+        targetPose.leftElbowPole.set(-.39, -.68, .66);
+        targetPose.rightElbowPole.set(.53, -.49, .73);
         targetPose.leftKneePole.set(0.75, 0.05, -0.65);
         targetPose.rightKneePole.set(0.88, 0.05, 0.45);
         break;
@@ -2754,6 +3048,31 @@ export function createPilot3DModel(
         targetPose.rightKneePole.set(sideSign * 0.94, 0.06, 0.32);
         targetPose.fingerCurlL = 0.98;
         targetPose.fingerCurlR = 0.98;
+        if (hasBoomTargets && params.tackTrim !== undefined && Math.abs(params.tackTrim) < 1) {
+          // As the clew crosses the bow, stand over the centreline with
+          // shoulders facing forwards. Direct wrist IK runs after blending.
+          const trim = params.tackTrim;
+          const step = smoothstep01((1 - Math.abs(trim)) / .5);
+          const squat = 1 - trim*trim;
+          const stance = trim * (1.5 - .5*trim*trim);
+          targetPose.pelvisPos.x = lerp(targetPose.pelvisPos.x, -.045*trim, step);
+          targetPose.pelvisPos.y -= .073*squat;
+          targetPose.pelvisPos.z = lerp(targetPose.pelvisPos.z, -.018, step);
+          targetPose.pelvisRot.multiplyScalar(1 - step);
+          targetPose.spineRot.multiplyScalar(1 - step);
+          targetPose.spineRot.x -= .127*step;
+          targetPose.headRot.multiplyScalar(1 - step);
+          targetPose.headRot.x += .09*step;
+          // Pivot on one planted boot while the other steps across.
+          targetPose.leftFootPos.set(-stance*.06 - .145*squat,
+            ANKLE_HEIGHT + .105*Math.max(0, -Math.sin(Math.PI*trim)), -.32*stance);
+          targetPose.rightFootPos.set(-stance*.06 + .145*squat,
+            ANKLE_HEIGHT + .105*Math.max(0, Math.sin(Math.PI*trim)), .32*stance);
+          targetPose.leftFootRot.y = -1.35*stance;
+          targetPose.rightFootRot.y = -1.55*stance;
+          targetPose.leftKneePole.set(.94*stance-.21*squat, .06, -.32-.67*squat);
+          targetPose.rightKneePole.set(.94*stance+.21*squat, .06, .32-1.31*squat);
+        }
         break;
       }
 
@@ -2763,7 +3082,8 @@ export function createPilot3DModel(
       case 'crouching':
       case 'wading': {
         const regime = mapPoseToGaitRegime(pose, locState.surfaceGravity, params.airborne);
-        getGaitRegimeParams(regime, locState.surfaceGravity, gaitParams);
+        const speedMps = Math.hypot(locState.forwardSpeedMps, locState.lateralSpeedMps);
+        getGaitRegimeParams(regime, locState.surfaceGravity, gaitParams, speedMps);
         evaluateGaitFrame(gaitFrame, gaitParams, safePhase);
         gaitFrameValid = true;
 
@@ -2787,14 +3107,25 @@ export function createPilot3DModel(
         const sprintHeelDeg = pose === 'sprinting' ? 0 : 14;
         applyGaitFootToPose(targetPose.leftFootPos, targetPose.leftFootRot, gaitFrame.leftFoot, -0.132, strideScale, toeRollL, true, sprintHeelDeg);
         applyGaitFootToPose(targetPose.rightFootPos, targetPose.rightFootRot, gaitFrame.rightFoot, 0.132, strideScale, toeRollR, true, sprintHeelDeg);
-        applyGaitArmsToPose(gaitFrame, -1, targetPose.leftHandPos, targetPose.leftHandRot);
-        applyGaitArmsToPose(gaitFrame, 1, targetPose.rightHandPos, targetPose.rightHandRot);
+        applyGaitArmsToPose(gaitFrame, -1, targetPose.leftHandPos, targetPose.leftHandRot, targetPose.leftElbowPole);
+        applyGaitArmsToPose(gaitFrame, 1, targetPose.rightHandPos, targetPose.rightHandRot, targetPose.rightElbowPole);
         if (pose === 'sprinting') {
-          targetPose.leftHandPos.y -= 0.048;
-          targetPose.rightHandPos.y -= 0.048;
+          const drive = smoothstep01((locState.forwardSpeedMps - 4.6) / 3.2);
+          const reachL = drive * smoothstep01((gaitFrame.leftArm.shoulderSwingRad + .23) / 1.23);
+          const reachR = drive * smoothstep01((gaitFrame.rightArm.shoulderSwingRad + .23) / 1.23);
+          const rise = firstPersonMode ? .095 : .19;
+          targetPose.leftHandPos.y += rise * reachL - .048;
+          targetPose.rightHandPos.y += rise * reachR - .048;
+          targetPose.leftHandPos.z += .055 * reachL;
+          targetPose.rightHandPos.z += .055 * reachR;
+          // Draw the free arm back before planting the other palm on a rail.
+          if (locState.hasHandTargetL && !locState.hasHandTargetR) {
+            const ready = smoothstep01((locState.handLockL - .1) / .55);
+            targetPose.rightHandPos.z = lerp(targetPose.rightHandPos.z, .07, ready);
+            targetPose.rightHandPos.x += ready * .11;
+          }
         }
         if (pose === 'crouching') {
-          const speedMps = Math.hypot(locState.forwardSpeedMps, locState.lateralSpeedMps);
           if (speedMps < 0.15) {
             const symBlend = 1 - smoothstep01(speedMps / 0.15);
             targetPose.pelvisPos.x = lerp(targetPose.pelvisPos.x, leanX * 0.04, symBlend);
@@ -2827,8 +3158,6 @@ export function createPilot3DModel(
           }
         }
 
-        targetPose.leftElbowPole.set(-0.62, -0.45, 0.64);
-        targetPose.rightElbowPole.set(0.62, -0.45, 0.64);
         targetPose.leftKneePole.set(-0.14, 0.08, -0.98);
         targetPose.rightKneePole.set(0.14, 0.08, -0.98);
         targetPose.fingerCurlL = pose === 'sprinting' ? 0.72 : 0.38;
@@ -2846,7 +3175,7 @@ export function createPilot3DModel(
         targetPose.leftFootPos.set(-0.30, 0.48, -0.86);
         targetPose.rightFootPos.set(0.17, ANKLE_HEIGHT, -0.32);
         targetPose.leftFootRot.set(0.42, 0.14, 0.05);
-        targetPose.rightFootRot.set(-0.05, -0.35, 0);
+        targetPose.rightFootRot.set(0, -0.35, 0);
         targetPose.leftHandPos.set(-0.42, 0.02 + s * 0.03, 0.12);
         targetPose.rightHandPos.set(0.44, 0.16 - s * 0.03, -0.26);
         targetPose.leftHandRot.set(-0.2, 0.3, -0.5);
@@ -2954,6 +3283,35 @@ export function createPilot3DModel(
         targetPose.rightKneePole.set(0.2, 0.35, -0.92);
         targetPose.fingerCurlL = 0.08;
         targetPose.fingerCurlR = 0.90;
+        if (params.vaultPhase !== undefined && params.vaultTop !== undefined) {
+          // Plant on the near edge, fold over the deck and lead out into the
+          // running stride. The physics origin can stay below a narrow rail.
+          const t = clamp(params.vaultPhase, 0, 1);
+          const kong = params.vaultStyle === 'kong_vault';
+          const top = clamp(params.vaultTop, -0.5, 1.35);
+          const lead = smoothstep01((t - (kong ? .43 : .50)) / .40);
+          const out = smoothstep01((t - (kong ? .71 : .81)) / (kong ? .27 : .19));
+          const brace = 1 - smoothstep01((t - (kong ? .46 : .20)) / (kong ? .25 : .49));
+          const sweep = kong ? 0 : Math.sin(Math.PI * Math.min(1, t * .83 + .10));
+          // Give the chest room to rise before folding into a high edge.
+          const rise = smoothstep01((top - .65) / .3) * (1 - smoothstep01((t - .16) / .25));
+          const pitch = brace * (1 - .88 * rise);
+          const hipY = kong ? Math.max(.48, top + .486 + .052 * lead) : Math.max(.52, top + .21 + .07 * lead);
+          const bootY = Math.max(.23, top + (kong ? .18 : .29));
+          targetPose.pelvisPos.set(.20 * sweep, lerp(hipY, .81, out), (kong ? .20 : .10) * brace);
+          targetPose.pelvisRot.set(-.13 - (kong ? .76 + .39 * smoothstep01(t / .23) : .53) * pitch, .18 * sweep, .56 * sweep);
+          targetPose.spineRot.set(-.08 - (kong ? .31 : .30) * pitch, -.16 * sweep, .12 * sweep);
+          targetPose.headRot.set(.18 + (kong ? .72 : .54) * pitch, 0, -.39 * sweep);
+          targetPose.leftFootPos.set(-.13 + .62 * sweep, lerp(bootY, .24, out), (kong ? .23 : .37) - (kong ? .14 : .10) * lead);
+          targetPose.rightFootPos.set(.13 + .60 * sweep, lerp(bootY + (kong ? 0 : .04), .34, out), (kong ? .23 : .34) - (kong ? .50 : .57) * lead);
+          targetPose.leftFootRot.set(-.31, .02, .23 * sweep);
+          targetPose.rightFootRot.set(-.25 + lead * .32, -.05, .24 * sweep);
+          targetPose.leftKneePole.set(-.12 + sweep * .8, kong ? -.42 : .75, -.9);
+          targetPose.rightKneePole.set(.12 + sweep * .8, kong ? -.42 : .72, -.9);
+          targetPose.leftHandPos.set(-.34, -.038 + .19 * sweep, .14 - .32 * lead);
+          targetPose.rightHandPos.set(.33 + .34 * sweep, .025 + .16 * sweep, .08 + .17 * lead);
+          targetPose.fingerCurlR = kong ? .08 : .43;
+        }
         break;
       }
 
@@ -2976,6 +3334,36 @@ export function createPilot3DModel(
         targetPose.rightKneePole.set(0.18, 0.15, -0.97);
         targetPose.fingerCurlL = 0.88;
         targetPose.fingerCurlR = 0.88;
+        if (params.mantlePhase !== undefined && params.mantleTop !== undefined) {
+          const t = params.mantlePhase;
+          const top = clamp(params.mantleTop, -.1, 1.58);
+          const fold = 1 - smoothstep01((top - .27) / .91);
+          const drive = smoothstep01((t - .43) / .56);
+          const low = fold * (1 - drive);
+          const knee = smoothstep01((t - .1) / .43);
+          // Hang close to the wall. Move the shoulders over the hands
+          // before bringing the lead knee onto the deck, then drive up.
+          targetPose.pelvisPos.set(-.046 * low, .81 - .39 * low, .02 + .14 * low);
+          let turn = 0;
+          if (locState.hasHandTargetL && locState.hasHandTargetR) {
+            const dx = locState.handTargetR.x - locState.handTargetL.x;
+            const dz = locState.handTargetR.z - locState.handTargetL.z;
+            const yaw = Math.atan2(-dz, dx) - locState.yawRad;
+            turn = clamp(Math.atan2(Math.sin(yaw), Math.cos(yaw)), -.68, .68) * (1 - drive);
+          }
+          targetPose.pelvisRot.set(-.15 - .96 * low, .17 * low + turn, .07 * low);
+          targetPose.spineRot.set(-.19 - .12 * low, -.12 * low, .02 * low);
+          targetPose.headRot.set(.19 + .67 * low, 0, 0);
+          const footY = Math.min(.68, Math.max(.15, top + .16));
+          targetPose.leftFootPos.set(-.20, lerp(.28 + .17 * knee, footY, knee), .084 - .35 * drive);
+          targetPose.rightFootPos.set(.16, .08 + .23 * knee, .30 + .13 * low);
+          targetPose.leftKneePole.set(-.63, .42, -.6);
+          targetPose.rightKneePole.set(.33, .26, -.91);
+          targetPose.leftHandPos.set(-.34, .03, .14 - .42 * drive);
+          targetPose.rightHandPos.set(.34, .03, .14 + .10 * drive);
+          targetPose.fingerCurlL = targetPose.fingerCurlR = .07 + .39 * drive;
+          targetPose.indexCurlL = targetPose.indexCurlR = .06 + .23 * drive;
+        }
         break;
       }
 
@@ -3109,8 +3497,16 @@ export function createPilot3DModel(
         targetPose.rightHandPos.set(0.48, 0.36 - s * 0.05, -0.16);
         targetPose.leftHandRot.set(0.15, 0.45, -0.7);
         targetPose.rightHandRot.set(0.15, -0.45, 0.7);
-        targetPose.leftElbowPole.set(-0.55, -0.65, 0.52);
-        targetPose.rightElbowPole.set(0.55, -0.65, 0.52);
+        // Open the chest and bring the shoulders under the hands as
+        // the approaching rope takes the weight of the jump.
+        const reach = Math.max(vineReachWeight(), vineEyeBlend * vineEyeBlend);
+        targetPose.spineRot.x = lerp(targetPose.spineRot.x, .075, reach);
+        targetPose.pelvisPos.z = .05 * reach;
+        const elbowX = lerp(.55, .74, reach);
+        const elbowY = lerp(-.65, -.84, reach);
+        const elbowZ = lerp(.52, .06, reach);
+        targetPose.leftElbowPole.set(-elbowX, elbowY, elbowZ);
+        targetPose.rightElbowPole.set(elbowX, elbowY, elbowZ);
         targetPose.leftKneePole.set(-0.26, 0.18, -0.95);
         targetPose.rightKneePole.set(0.26, 0.18, -0.95);
         targetPose.fingerCurlL = 0.26;
@@ -3300,11 +3696,21 @@ export function createPilot3DModel(
       sideHand.z = lerp(sideHand.z, expressiveOut.slopeBraceHandTargetSpine.z, w);
     }
 
-    if (expressiveOut.visorShieldActive && pose !== 'windsurf_stance') {
+    // Shield the outer edge of the visor while moving through ash.
+    // Keep the lead hand free for grabs, tools, swimming and vaults.
+    if (expressiveOut.visorShieldActive &&
+        (pose === 'standing_idle' || pose === 'walking' || pose === 'jogging' ||
+         pose === 'sprinting' || pose === 'crouching' || pose === 'wading')) {
       const w = expressiveOut.visorShieldWeight;
       targetPose.leftHandPos.x = lerp(targetPose.leftHandPos.x, expressiveOut.visorShieldHandTargetSpine.x, w);
       targetPose.leftHandPos.y = lerp(targetPose.leftHandPos.y, expressiveOut.visorShieldHandTargetSpine.y, w);
       targetPose.leftHandPos.z = lerp(targetPose.leftHandPos.z, expressiveOut.visorShieldHandTargetSpine.z, w);
+      targetPose.leftElbowPole.x = lerp(targetPose.leftElbowPole.x, -.94, w);
+      targetPose.leftElbowPole.y = lerp(targetPose.leftElbowPole.y, -.32, w);
+      targetPose.leftElbowPole.z = lerp(targetPose.leftElbowPole.z, .18, w);
+      targetPose.leftHandRot.x = lerp(targetPose.leftHandRot.x, 1.96, w);
+      targetPose.leftHandRot.y = lerp(targetPose.leftHandRot.y, -.72, w);
+      targetPose.leftHandRot.z = lerp(targetPose.leftHandRot.z, .21, w);
     }
   }
 
@@ -3716,8 +4122,8 @@ export function createPilot3DModel(
     const swingW = locState.active
       ? smoothstep01((0.5 - footLock) / 0.35)
       : smoothstep01((0.5 - footGait.stanceWeight) / 0.35);
-    const duty = clamp(gaitParams.dutyFactor, 0.15, 0.8);
-    const fkEnd = Math.max(duty + 0.08, 0.82);
+    const duty = clamp(gaitParams.dutyFactor, 0.12, 0.8);
+    const fkEnd = Math.max(duty + 0.08, pose === 'sprinting' ? .888 : .82);
     if (swingW <= 0.001 || footGait.cycleU <= duty || footGait.cycleU >= fkEnd) return;
     const swingU = clamp((footGait.cycleU - duty) / Math.max(0.08, fkEnd - duty), 0, 1);
     const swingArc = Math.sin(Math.PI * swingU);
@@ -3726,11 +4132,16 @@ export function createPilot3DModel(
     sHipPosIk.x = hipV.x;
     sHipPosIk.y = hipV.y;
     sHipPosIk.z = hipV.z;
-    sHipAngles.flexionRad = lerp(-0.3 * strideGain, 0.46 * strideGain, swingEase);
+    // Bring the heel up behind the runner, then drive the knee through.
+    // Ease back to the ordinary swing before the foot takes weight.
+    const drive = pose === 'sprinting' && locState.active
+      ? smoothstep01((locState.forwardSpeedMps - 4.6) / 3.2)
+      : 0;
+    sHipAngles.flexionRad = lerp(-0.3 * strideGain, 0.46 * strideGain + .99 * drive, swingEase + .15 * swingArc * swingArc * drive);
     sHipAngles.abductionRad = 0.025;
     sHipAngles.axialRotRad = 0;
     const peakKnee = 0.28 + 0.62 * clamp(gaitParams.strideHeightM / 0.32, 0.2, 1.0);
-    const kneeFlex = peakKnee * swingArc;
+    const kneeFlex = (peakKnee + 1.40 * drive) * swingArc;
     solveHipDrivenLegFK(
       fkOut,
       sHipPosIk,
@@ -3742,7 +4153,7 @@ export function createPilot3DModel(
       SHIN_LEN
     );
     const fkAmp = locState.surfaceGravity < 8.5 ? 0.34 : 0.50;
-    const blendAmt = swingW * swingArc * swingArc * fkAmp;
+    const blendAmt = swingW * swingArc * swingArc * lerp(fkAmp, .84, drive);
     const floorY = Math.min(dstFootPos.y, ANKLE_HEIGHT);
     dstFootPos.x = lerp(dstFootPos.x, fkOut.anklePos.x, blendAmt);
     dstFootPos.y = Math.max(floorY, lerp(dstFootPos.y, fkOut.anklePos.y, blendAmt));
@@ -3769,9 +4180,24 @@ export function createPilot3DModel(
     isPinned: boolean,
     dt: number
   ): void {
-    const canSlew = dt > 0 && !contactResetJustHappened && prevValid && (!isPinned || poseChangedThisFrame);
+    // A fast plant can cross the contact threshold in one step. Keep
+    // the hinge continuous through that last fraction of the reach.
+    const maxKneeStep = 22.4 * dt;
+    const fastPlant = Math.abs(ikOut.midFlexionRad - prevKneeFlex) > maxKneeStep;
+    const canSlew = dt > 0 && !contactResetJustHappened && prevValid &&
+      (!isPinned || poseChangedThisFrame || fastPlant);
     if (canSlew) {
-      const maxStep = MAX_LEG_SLEW_RAD_S * dt;
+      const targetFlex = clamp(ikOut.midFlexionRad, 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
+      const clampedFlex = clamp(targetFlex, prevKneeFlex - maxKneeStep, prevKneeFlex + maxKneeStep);
+      if (fastPlant && isPinned) {
+        // Preserve the direction from hip to planted ankle as the knee
+        // takes up the final bend. The remaining error is only radial.
+        const target = Math.atan2(SHIN_LEN * Math.sin(targetFlex), THIGH_LEN + SHIN_LEN * Math.cos(targetFlex));
+        const solved = Math.atan2(SHIN_LEN * Math.sin(clampedFlex), THIGH_LEN + SHIN_LEN * Math.cos(clampedFlex));
+        tmpQuatKneeRel.setFromAxisAngle(UNIT_X, solved - target);
+        thighObj.quaternion.multiply(tmpQuatKneeRel);
+      }
+      const maxStep = (slideAge < slideSettleTime ? SLIDE_LEG_SLEW_RAD_S : MAX_LEG_SLEW_RAD_S) * dt;
       const dotT = clamp(Math.abs(prevThighQ.dot(thighObj.quaternion)), 0, 1);
       const angT = 2 * Math.acos(dotT);
       if (angT > maxStep && angT > 1e-6) {
@@ -3782,9 +4208,6 @@ export function createPilot3DModel(
         thighObj.quaternion.copy(prevThighQ).slerp(tmpQuatSlew, maxStep / angT);
       }
       // Derive clamped knee hinge flexion in thigh plane so zero hyperextension & exact bone lengths hold
-      const targetFlex = clamp(ikOut.midFlexionRad, 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
-      const maxKneeStep = 22.4 * dt;
-      const clampedFlex = clamp(targetFlex, prevKneeFlex - maxKneeStep, prevKneeFlex + maxKneeStep);
       tmpQuatKneeRel.setFromAxisAngle(UNIT_X, -clampedFlex);
       shinObj.quaternion.multiplyQuaternions(thighObj.quaternion, tmpQuatKneeRel);
       // Re-check shin world-in-pelvis angular delta too
@@ -4041,29 +4464,32 @@ export function createPilot3DModel(
     sArmSlewOut.forePron = nextPron;
   }
 
-  function enforceWallPlaneArmExclusion(
+  function enforceArmContactPlane(
     upperObj: THREE.Group,
     elbowObj: THREE.Group,
     foreObj: THREE.Group,
     prevUpperQ: THREE.Quaternion,
     prevForeQ: THREE.Quaternion,
     shoulderSpinePos: THREE.Vector3,
-    ikOut: LimitedTwoBoneIKResult
+    ikOut: LimitedTwoBoneIKResult,
+    deckY?: number
   ): number {
-    const nx = locState.wallNormalX;
-    const nz = locState.wallNormalZ;
+    const nx = deckY === undefined ? locState.wallNormalX : 0;
+    const ny = deckY === undefined ? 0 : 1;
+    const nz = deckY === undefined ? locState.wallNormalZ : 0;
+    const fy = deckY ?? 0;
     const fx = locState.wallFaceX;
     const fz = locState.wallFaceZ;
     const minElbowDist = 0.072;
-    const minHandDist = 0.027;
+    const minHandDist = deckY === undefined ? .027 : .029;
     tmpSpineWorldPos.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
     tmpWallSh.copy(shoulderSpinePos).applyQuaternion(tmpWorldSpineQuat).add(tmpSpineWorldPos);
     tmpWallEl.set(ikOut.midPos.x, ikOut.midPos.y, ikOut.midPos.z).applyQuaternion(tmpWorldSpineQuat).add(tmpSpineWorldPos);
     tmpWallHa.set(ikOut.endPos.x, ikOut.endPos.y, ikOut.endPos.z).applyQuaternion(tmpWorldSpineQuat).add(tmpSpineWorldPos);
 
-    const dSh = (tmpWallSh.x - fx) * nx + (tmpWallSh.z - fz) * nz;
-    const dEl = (tmpWallEl.x - fx) * nx + (tmpWallEl.z - fz) * nz;
-    const dHa = (tmpWallHa.x - fx) * nx + (tmpWallHa.z - fz) * nz;
+    const dSh = (tmpWallSh.x - fx) * nx + (tmpWallSh.y - fy) * ny + (tmpWallSh.z - fz) * nz;
+    const dEl = (tmpWallEl.x - fx) * nx + (tmpWallEl.y - fy) * ny + (tmpWallEl.z - fz) * nz;
+    const dHa = (tmpWallHa.x - fx) * nx + (tmpWallHa.y - fy) * ny + (tmpWallHa.z - fz) * nz;
     if (dEl >= minElbowDist && dHa >= minHandDist) {
       return ikOut.midFlexionRad;
     }
@@ -4078,22 +4504,24 @@ export function createPilot3DModel(
     if (dEl < minElbowDist) {
       tmpWallU1.subVectors(tmpWallEl, tmpWallSh);
       const reqUn = clamp(minElbowDist - dSh, -UPPER_ARM_LEN, UPPER_ARM_LEN);
-      const u1n = tmpWallU1.x * nx + tmpWallU1.z * nz;
+      const u1n = tmpWallU1.x * nx + tmpWallU1.y * ny + tmpWallU1.z * nz;
       tmpWallU1.x -= nx * u1n;
+      tmpWallU1.y -= ny * u1n;
       tmpWallU1.z -= nz * u1n;
       const tangSq = tmpWallU1.lengthSq();
       const tangGoal = Math.sqrt(Math.max(0, UPPER_ARM_LEN * UPPER_ARM_LEN - reqUn * reqUn));
       if (tangSq > 1e-10) {
         tmpWallU1.multiplyScalar(tangGoal / Math.sqrt(tangSq));
       } else {
-        tmpWallU1.set(-nz * tangGoal, 0, nx * tangGoal);
+        tmpWallU1.set(-nz * tangGoal, 0, (nx + ny) * tangGoal);
       }
       tmpWallU1.x += nx * reqUn;
+      tmpWallU1.y += ny * reqUn;
       tmpWallU1.z += nz * reqUn;
       tmpWallEl.copy(tmpWallSh).add(tmpWallU1);
     }
 
-    const dElNew = (tmpWallEl.x - fx) * nx + (tmpWallEl.z - fz) * nz;
+    const dElNew = (tmpWallEl.x - fx) * nx + (tmpWallEl.y - fy) * ny + (tmpWallEl.z - fz) * nz;
     const elMoved =
       Math.abs(tmpWallEl.x - oldElX) > 1e-7 ||
       Math.abs(tmpWallEl.y - oldElY) > 1e-7 ||
@@ -4106,19 +4534,21 @@ export function createPilot3DModel(
       } else {
         tmpWallU2.set(0, -FORE_ARM_LEN, 0);
       }
-      const u2n = tmpWallU2.x * nx + tmpWallU2.z * nz;
+      const u2n = tmpWallU2.x * nx + tmpWallU2.y * ny + tmpWallU2.z * nz;
       const reqU2n = clamp(minHandDist - dElNew, -FORE_ARM_LEN, FORE_ARM_LEN);
       if (u2n < reqU2n) {
         tmpWallU2.x -= nx * u2n;
+        tmpWallU2.y -= ny * u2n;
         tmpWallU2.z -= nz * u2n;
         const tangSq2 = tmpWallU2.lengthSq();
         const tangGoal2 = Math.sqrt(Math.max(0, FORE_ARM_LEN * FORE_ARM_LEN - reqU2n * reqU2n));
         if (tangSq2 > 1e-10) {
           tmpWallU2.multiplyScalar(tangGoal2 / Math.sqrt(tangSq2));
         } else {
-          tmpWallU2.set(-nz * tangGoal2, 0, nx * tangGoal2);
+          tmpWallU2.set(-nz * tangGoal2, 0, (nx + ny) * tangGoal2);
         }
         tmpWallU2.x += nx * reqU2n;
+        tmpWallU2.y += ny * reqU2n;
         tmpWallU2.z += nz * reqU2n;
       }
       tmpWallHa.copy(tmpWallEl).add(tmpWallU2);
@@ -4230,7 +4660,8 @@ export function createPilot3DModel(
     useWorldPalmDown: boolean,
     vineGripSide: -1 | 0 | 1,
     dt: number,
-    useWallPlane: boolean
+    useWallPlane: boolean,
+    palmPressure: number
   ): boolean {
     handGroup.position.set(handPos.x, handPos.y, handPos.z);
     if (useWorldWallOrient) {
@@ -4307,6 +4738,7 @@ export function createPilot3DModel(
       ikBasisMat.makeBasis(tmpWallBasisX, tmpWallBasisY, tmpWallBasisZ);
       tmpQuatWorldHand.setFromRotationMatrix(ikBasisMat);
       tmpQuatTargetH.multiplyQuaternions(tmpWorldSpineInvQuat, tmpQuatWorldHand);
+      tmpQuatWallGoal.copy(tmpQuatTargetH);
     } else {
       tmpEuler.set(handRot.x, handRot.y, handRot.z, 'YXZ');
       tmpQuatTargetH.setFromEuler(tmpEuler);
@@ -4352,6 +4784,9 @@ export function createPilot3DModel(
         }
       }
     }
+    // Transfer load to the flat of the glove as the palm meets the deck.
+    // The palm plane takes precedence over the free wrist swing during contact.
+    if (useWorldPalmDown && palmPressure > 0) tmpQuatTargetH.slerp(tmpQuatWallGoal, palmPressure);
     if (useWorldWallOrient && useWallPlane) {
       const wnx = locState.wallNormalX;
       const wnz = locState.wallNormalZ;
@@ -4386,6 +4821,16 @@ export function createPilot3DModel(
     return true;
   }
 
+  // Rope catches stack the hands vertically. Flat vaults and ledge
+  // reaches keep their own body angle, even when airborne.
+  function vineReachWeight(): number {
+    if (!locState.active || locState.grounded ||
+        !locState.hasHandTargetL || !locState.hasHandTargetR ||
+        locState.handTargetR.y - locState.handTargetL.y < .08) return 0;
+    // Start opening the chest just before the hand IK takes over at .05.
+    return smoothstep01(Math.min(locState.handLockL, locState.handLockR) / .044);
+  }
+
   function applyFirstPersonShoulderPullback(
     sh: THREE.Vector3,
     side: -1 | 1,
@@ -4397,10 +4842,12 @@ export function createPilot3DModel(
     let dx: number;
     let dy: number;
     let dz: number;
+    const gripX = side * .048;
+    const gripY = -(.134 + .04 * recess);
     if (pose === 'vine_swing') {
-      dx = side * 0.048;
-      dy = -(0.134 + 0.04 * recess);
-      dz = 0.0;
+      dx = gripX;
+      dy = gripY;
+      dz = 0;
     } else if (pose === 'vaulting') {
       const fwdReach = clamp(-handTarget.z / 0.45, 0, 1);
       dx = side * (0.018 + 0.016 * Math.max(recess, fwdReach)) * recess;
@@ -4419,6 +4866,11 @@ export function createPilot3DModel(
       dz = 0.078 + 0.024 * Math.max(recess, fwdReach);
     }
 
+    if (pose === 'airborne_fall') {
+      dx = lerp(firstPersonMode ? dx : 0, gripX, vineEyeBlend);
+      dy = lerp(firstPersonMode ? dy : 0, gripY, vineEyeBlend);
+      dz *= firstPersonMode ? 1 - vineEyeBlend : 0;
+    }
     // Clamp scale t ∈ [0, 1] along (dx, dy, dz) so dist(sh + t * d, handTarget) <= 0.96 * (L1 + L2)
     const vx = sh.x - handTarget.x;
     const vy = sh.y - handTarget.y;
@@ -4436,6 +4888,8 @@ export function createPilot3DModel(
   }
 
   function applyPoseAndKinematics(pose: Pilot3DPoseKind, params: Pilot3DPoseParams, dt: number): void {
+    const mantle = pose === 'mantling' && params.mantlePhase !== undefined;
+    const plant = pose === 'vaulting' || mantle;
     // True 2-segment lumbar + thoracic spine split (zero per-frame alloc)
     sSpineAngles.pitch = currentPose.spineRot.x;
     sSpineAngles.yaw = currentPose.spineRot.y;
@@ -4501,7 +4955,7 @@ export function createPilot3DModel(
       pose !== 'vine_swing' &&
       pose !== 'sliding' &&
       pose !== 'skill_roll' &&
-      pose !== 'vaulting';
+      !plant;
     const basePelvisY = slopeHasDrop
       ? Math.min(currentPose.pelvisPos.y, slopePelvisY)
       : currentPose.pelvisPos.y;
@@ -4660,7 +5114,9 @@ export function createPilot3DModel(
     }
 
     let reachYOffset = targetReachYOffset;
-    if (dt > 0) {
+    // An airborne vault already limits the pelvis in world space. A second
+    // slow release of the prior foot pin would pull the hip through the rail.
+    if (dt > 0 && !(pose === 'vaulting' && params.vaultPhase !== undefined)) {
       const maxReachYStep = (isCyclic ? 0.65 : 0.90) * dt;
       reachYOffset = clamp(
         targetReachYOffset,
@@ -4738,7 +5194,7 @@ export function createPilot3DModel(
       pose === 'standing_idle' ||
       pose === 'airborne_fall' ||
       pose === 'crouching' ||
-      pose === 'vaulting';
+      plant;
     if (
       dt > 0 &&
       !contactResetJustHappened &&
@@ -4746,6 +5202,11 @@ export function createPilot3DModel(
       isPelvisExitClamped
     ) {
       if (pose === 'sliding') {
+        // Let the lead knee clear the planted leg before dropping the hips.
+        // This starts at the rendered height, including the last stride's bob.
+        if (slideAge <= 0.10) {
+          finalPelY = lerp(slideStartY, 0.22, smoothstep01((slideAge - 0.023) / 0.077));
+        }
         const maxHorizStep = 2.4 * dt;
         const dX = finalPelX - prevFinalPelvisPos.x;
         const dZ = finalPelZ - prevFinalPelvisPos.z;
@@ -4755,8 +5216,9 @@ export function createPilot3DModel(
           finalPelX = prevFinalPelvisPos.x + dX * scale;
           finalPelZ = prevFinalPelvisPos.z + dZ * scale;
         }
-      } else if (pose === 'vaulting') {
-        const maxPel3DStep = 2.25 * dt;
+      } else if (plant) {
+        const maxPel3DStep = (mantle ? 5.5 : params.vaultPhase !== undefined
+          ? (params.vaultStyle === 'kong_vault' ? 7.2 : 4.25) : 2.25) * dt;
         const targetWorldY = finalPelY + group.position.y;
         tmpPelvisDelta.set(
           finalPelX - prevFinalPelvisPos.x,
@@ -4863,8 +5325,26 @@ export function createPilot3DModel(
 
     tmpVecA.copy(currentPose.leftFootPos);
     tmpVecB.copy(currentPose.rightFootPos);
+    if (slideAge < slideSettleTime) {
+      // Drive the lead knee up and forward relative to the moving hip, then
+      // extend the boot. A ground-relative lerp can bury the leg mid-stride.
+      const drive = 1 - smoothstep01((slideAge - 0.09) / (slideSettleTime - 0.09));
+      tmpVecA.x = lerp(tmpVecA.x, tmpHipL.x - 0.072, drive);
+      tmpVecA.y = lerp(tmpVecA.y, tmpHipL.y + 0.35, drive);
+      tmpVecA.z = lerp(tmpVecA.z, tmpHipL.z - 0.665, drive);
+      tmpVecB.y += 0.046 * Math.sin(Math.PI * Math.min(slideAge / 0.11, 1));
+    }
     blendSwingFK(pose, -1, tmpHipL, gaitFrame.leftFoot, locState.footLockL, pinFootL.isPinned, tmpVecA, fkLegL, sHipAnglesL);
     blendSwingFK(pose, 1, tmpHipR, gaitFrame.rightFoot, locState.footLockR, pinFootR.isPinned, tmpVecB, fkLegR, sHipAnglesR);
+
+    // Shorten only the final swing as both hands reach out for a block.
+    // Leave a supporting foot pinned until its normal toe-off.
+    if (isGroundGait && locState.active && locState.hasHandTargetL && locState.hasHandTargetR) {
+      const ready = smoothstep01((Math.min(locState.handLockL, locState.handLockR) - .22) / .55);
+      const limit = -.5 + .40 * ready;
+      if (!pinFootL.isPinned) tmpVecA.z = Math.max(tmpVecA.z, limit);
+      if (!pinFootR.isPinned) tmpVecB.z = Math.max(tmpVecB.z, limit);
+    }
 
     // Project unpinned swing feet onto local slope plane using C1 touchdown ramp so ramp height is never double-added onto contactWorld or lastPinnedAnkle
     if (isGroundGait && locState.active && !pinFootL.isPinned && locState.hasFootNormalL && sLocalNormalL.y > 0.35) {
@@ -4999,6 +5479,21 @@ export function createPilot3DModel(
     prevLegSlewValidR = sLegSlewOut.slewValid;
     prevBootQuatValidR = sLegSlewOut.bootValid;
 
+    // Angular limits can leave the trailing sole below its IK goal as the
+    // pelvis drops. Raise the whole chain together, preserving bone lengths.
+    if (slideAge < slideSettleTime) {
+      const lift = Math.max(soleDepth(leftLeg.bootGroup), soleDepth(rightLeg.bootGroup));
+      if (lift > 0) {
+        liftLeg(leftLeg, lift);
+        liftLeg(rightLeg, lift);
+        pelvisPivot.position.y += lift;
+        prevFinalPelvisPos.y += lift;
+        prevFinalPelvisWorldY += lift;
+        prevPelvisY += lift;
+        prevReachYOffset += lift;
+      }
+    }
+
     // Rate-limited MTP toe hinges (<= 16 rad/s)
     let leftToeExt = toeRollActiveL
       ? clamp(toeExtTargetL, 0, Math.PI / 3)
@@ -5074,7 +5569,7 @@ export function createPilot3DModel(
         pose === 'vine_swing' ||
         pose === 'wall_run_left' ||
         pose === 'wall_run_right' ||
-        pose === 'vaulting' ||
+        plant ||
         pose === 'wall_climb';
       const followMovingL = followMoving || locState.handLockL < 0.99;
       const followMovingR = followMoving || locState.handLockR < 0.99;
@@ -5130,6 +5625,14 @@ export function createPilot3DModel(
         stepContactPinning(pinHandR, pinHandR.worldPos, false, dt, false);
       }
 
+      if (swimReachAge < swimReachTime) {
+        // Finish the swim stroke outside the shoulders. Once both
+        // elbows have passed the visor, reach in to grip the lip.
+        const spread = .40 * smoothstep01(swimReachAge / .077)
+          * (1 - smoothstep01((swimReachAge - .131) / .073));
+        currentPose.leftHandPos.x = Math.min(-spread, currentPose.leftHandPos.x);
+        currentPose.rightHandPos.x = Math.max(spread, currentPose.rightHandPos.x);
+      }
       if (applyToolAimR) {
         const w = clamp(locState.ikAimWeight, 0, 1);
         tmpVecB.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
@@ -5217,7 +5720,8 @@ export function createPilot3DModel(
       tmpShR.y += expressiveOut.shoulderElevationOffsetM;
     }
 
-    if (firstPersonMode || pose === 'vine_swing') {
+    const ropeReach = pose === 'airborne_fall' && vineEyeBlend > 0.01;
+    if (firstPersonMode || pose === 'vine_swing' || ropeReach) {
       // Pull IK shoulder sockets smoothly rearward (+Z), down (-Y), and outward (±X)
       // following lookdown recess and forward/overhead arm reach, clamped so dist(sh, hand) <= 0.96/0.97 * (L1 + L2).
       // Applying the base offset in 3P vine_swing too keeps 1P/3P circumferential grip geometry identical.
@@ -5248,7 +5752,7 @@ export function createPilot3DModel(
       pose === 'wall_run_right' ||
       pose === 'vine_swing' ||
       pose === 'wall_climb' ||
-      pose === 'mantling' ||
+      (pose === 'mantling' && !mantle) ||
       vinePronActive;
     const vaultPalmOrientL =
       locState.active &&
@@ -5293,6 +5797,25 @@ export function createPilot3DModel(
       true
     );
 
+    // While a hand bears weight, measure its angular budget against the
+    // ledge. Rapid torso pitch must not drag a planted wrist under the deck.
+    if (pose === 'vaulting' && params.vaultPhase !== undefined && !contactResetJustHappened &&
+        (pinHandActiveL || pinHandActiveR)) {
+      plantTransport.multiplyQuaternions(tmpWorldSpineInvQuat, prevPlantSpine);
+      // On a two-hand plant the skimming palms still travel forward with
+      // the shoulders. Share the advance between the chest and the deck.
+      if (params.vaultStyle === 'kong_vault') plantTransport.slerp(tmpQuatSlew.identity(), .48);
+      if (pinHandActiveL && prevArmSlewValidL) {
+        prevArmUpperQL.premultiply(plantTransport);
+        prevArmForeQL.premultiply(plantTransport);
+        tmpQuatPrevHandL.premultiply(plantTransport);
+      }
+      if (pinHandActiveR && prevArmSlewValidR) {
+        prevArmUpperQR.premultiply(plantTransport);
+        prevArmForeQR.premultiply(plantTransport);
+        tmpQuatPrevHandR.premultiply(plantTransport);
+      }
+    }
     const allowArmSlew = !applyBoomTargets;
     applyArmSlew(
       leftArm.upperGroup, leftArm.elbowGroup, leftArm.foreGroup,
@@ -5310,55 +5833,64 @@ export function createPilot3DModel(
     prevElbowFlexR = sArmSlewOut.elbowFlex;
     prevArmSlewValidR = sArmSlewOut.slewValid;
     prevForePronationR = sArmSlewOut.forePron;
-    if (useWallPlane) {
-      if (pose === 'wall_run_left') {
-        prevElbowFlexL = enforceWallPlaneArmExclusion(
-          leftArm.upperGroup, leftArm.elbowGroup, leftArm.foreGroup,
-          prevArmUpperQL, prevArmForeQL, tmpShL, ikOutArmL
-        );
-        prevForePronationL = 0;
-      } else {
-        prevElbowFlexR = enforceWallPlaneArmExclusion(
-          rightArm.upperGroup, rightArm.elbowGroup, rightArm.foreGroup,
-          prevArmUpperQR, prevArmForeQR, tmpShR, ikOutArmR
-        );
-        prevForePronationR = 0;
-      }
+    // A planted hand can be driven below a support while the shoulders
+    // catch up. Project the two segments without stretching either bone.
+    const top = mantle ? params.mantleTop : pose === 'vaulting' ? params.vaultTop : undefined;
+    const deckY = top !== undefined ? group.position.y + top : undefined;
+    if ((useWallPlane && pose === 'wall_run_left') || (deckY !== undefined && vaultPalmOrientL)) {
+      prevElbowFlexL = enforceArmContactPlane(
+        leftArm.upperGroup, leftArm.elbowGroup, leftArm.foreGroup,
+        prevArmUpperQL, prevArmForeQL, tmpShL, ikOutArmL, deckY
+      );
+      prevForePronationL = 0;
+    }
+    if ((useWallPlane && pose === 'wall_run_right') || (deckY !== undefined && vaultPalmOrientR)) {
+      prevElbowFlexR = enforceArmContactPlane(
+        rightArm.upperGroup, rightArm.elbowGroup, rightArm.foreGroup,
+        prevArmUpperQR, prevArmForeQR, tmpShR, ikOutArmR, deckY
+      );
+      prevForePronationR = 0;
     }
 
     const useVineGrip = pose === 'vine_swing';
-    prevHandValidL = applyClampedWrist(leftArm.handGroup, leftArm.foreGroup, ikOutArmL.endPos, currentPose.leftHandRot, tmpQuatPrevHandL, tmpQuatPrevHandRelL, prevHandValidL, useWallOrient && pose === 'wall_run_left', vaultPalmOrientL, useVineGrip ? -1 : 0, dt, useWallPlane);
+    const bracing = vaultPalmOrientL && (plant || (vaultPalmOrientR && pose === 'airborne_fall'));
+    const palmPressure = bracing
+      ? params.vaultPhase !== undefined
+        ? 1 - smoothstep01((params.vaultPhase - .56) / .06)
+        : smoothstep01((Math.min(locState.handLockL, locState.handLockR) - .15) / .73)
+      : 0;
+    prevHandValidL = applyClampedWrist(leftArm.handGroup, leftArm.foreGroup, ikOutArmL.endPos, currentPose.leftHandRot, tmpQuatPrevHandL, tmpQuatPrevHandRelL, prevHandValidL, useWallOrient && pose === 'wall_run_left', vaultPalmOrientL, useVineGrip ? -1 : 0, dt, useWallPlane, palmPressure);
     const fingerCurlScale = 1.15;
-    const pipCurlL = pose === 'wall_run_left' || pose === 'vaulting'
+    const pipCurlL = pose === 'wall_run_left' || plant
       ? 0
       : useVineGrip
         ? currentPose.fingerCurlL * 1.25
         : currentPose.fingerCurlL * 0.72;
-    const indexPipCurlL = pose === 'wall_run_left' || pose === 'vaulting'
+    const indexPipCurlL = pose === 'wall_run_left' || plant
       ? 0
       : useVineGrip
         ? currentPose.indexCurlL * 1.25
         : currentPose.indexCurlL * 0.72;
     leftArm.fingerBlockPivot.rotation.x =
-      pose === 'wall_run_left' || pose === 'vaulting' ? 0 : currentPose.fingerCurlL * fingerCurlScale;
+      pose === 'wall_run_left' || plant ? 0 : currentPose.fingerCurlL * fingerCurlScale;
     leftArm.fingerPipBone.rotation.x = pipCurlL;
     leftArm.indexFingerPivot.rotation.x =
-      pose === 'wall_run_left' || pose === 'vaulting' ? 0 : currentPose.indexCurlL * fingerCurlScale;
+      pose === 'wall_run_left' || plant ? 0 : currentPose.indexCurlL * fingerCurlScale;
     leftArm.indexPipBone.rotation.x = indexPipCurlL;
     leftArm.thumbPivot.rotation.z = useVineGrip
       ? 0.26
-      : pose === 'vaulting' && vaultPalmOrientL
+      : plant && vaultPalmOrientL
         ? -0.34
         : -0.58;
     leftArm.thumbPivot.rotation.x = useVineGrip
       ? 1.05
       : pose === 'wall_run_left'
         ? -0.08
-        : pose === 'vaulting'
+        : plant
           ? -0.35
           : 0.2 + currentPose.fingerCurlL * 0.45;
 
-    prevHandValidR = applyClampedWrist(rightArm.handGroup, rightArm.foreGroup, ikOutArmR.endPos, currentPose.rightHandRot, tmpQuatPrevHandR, tmpQuatPrevHandRelR, prevHandValidR, useWallOrient && pose === 'wall_run_right', vaultPalmOrientR, useVineGrip ? 1 : 0, dt, useWallPlane);
+    prevHandValidR = applyClampedWrist(rightArm.handGroup, rightArm.foreGroup, ikOutArmR.endPos, currentPose.rightHandRot, tmpQuatPrevHandR, tmpQuatPrevHandRelR, prevHandValidR, useWallOrient && pose === 'wall_run_right', vaultPalmOrientR, useVineGrip ? 1 : 0, dt, useWallPlane, palmPressure);
     const pipCurlR = pose === 'wall_run_right' || vaultPalmOrientR
       ? 0
       : useVineGrip
@@ -5377,7 +5909,7 @@ export function createPilot3DModel(
     rightArm.indexPipBone.rotation.x = indexPipCurlR;
     rightArm.thumbPivot.rotation.z = useVineGrip
       ? -0.26
-      : pose === 'vaulting' && vaultPalmOrientR
+      : plant && vaultPalmOrientR
         ? 0.34
         : 0.58;
     rightArm.thumbPivot.rotation.x = useVineGrip
@@ -5780,6 +6312,7 @@ export function createPilot3DModel(
     tmpWorldSpineQuat.multiplyQuaternions(group.quaternion, tmpSpineWorldQuat);
     tmpWorldSpineInvQuat.copy(tmpWorldSpineQuat).invert();
 
+    prevPlantSpine.copy(tmpWorldSpineQuat);
     sWorldVec.set(0, 1, 0).applyQuaternion(tmpWorldSpineInvQuat);
     secUp.x = sWorldVec.x; secUp.y = sWorldVec.y; secUp.z = sWorldVec.z;
     sWorldVec.set(0, 0, -1).applyQuaternion(tmpWorldSpineInvQuat);
@@ -5908,6 +6441,11 @@ export function createPilot3DModel(
     // Keep continuous upper arms & elbow pads visible in 1P; 1P IK shoulder socket pulls smoothly rearward/down.
     leftArm.upperGroup.visible = true;
     rightArm.upperGroup.visible = true;
+    // Compress the shoulder shell in the eye view, including the raised insignia.
+    // Local Y is the bone axis. Keep its length and both elbow sockets unchanged.
+    const sleeveRadius = firstPersonMode ? 0.61 : 1;
+    leftArm.upperGroup.scale.set(sleeveRadius, 1, sleeveRadius);
+    rightArm.upperGroup.scale.set(sleeveRadius, 1, sleeveRadius);
     chestGroup.visible = true;
     if (!firstPersonMode) {
       current1PRecess = 0;
@@ -6068,13 +6606,16 @@ export function createPilot3DModel(
         ? clamp((speederStartRad - safePitch) / (speederEndRad + speederStartRad), 0, 1)
         : 0;
     const speederDownSmooth = speederDownT * speederDownT * (3 - 2 * speederDownT);
+    // Follow the high shoulder when looking down into the boom. Bringing
+    // the head up and out clears both the harness and the sheeting arm.
+    const leanOut = isWindsurfPose ? smoothstep01((-safePitch - .02) / .72) : 0;
     const speederEyeLift = isWindsurfPose
-      ? 0.104 + speederDownSmooth * 0.056
+      ? .228 + speederDownSmooth * .041 + leanOut * .080
       : isSpeederPose
-        ? 0.196 + speederDownSmooth * 0.024
+        ? .202 + speederDownSmooth * .051
         : 0;
     const speederEyeAft = isWindsurfPose
-      ? 0.096 + speederDownSmooth * 0.032
+      ? .181 + speederDownSmooth * .025 + leanOut * .026
       : isSpeederPose
         ? 0.098 + speederDownSmooth * 0.020
         : 0;
@@ -6088,7 +6629,9 @@ export function createPilot3DModel(
     // Smooth-blended cranial eye 2 cm aft of skull center (prevents behind-skull pop and nose/rope clip)
     tmpEyeOffset
       .set(
-        FP_EYE_OFFSET_X,
+        // Look over the windward shoulder while sheeting in. Follow the
+        // signed cross-step so the lens never switches sides in one tick.
+        FP_EYE_OFFSET_X - (.252 + .020 * leanOut - .045 * riderTrim * riderTrim) * riderTrim,
         lerp(baseEyeY, 0.224, vineEyeBlend),
         lerp(baseEyeZ, 0.02, vineEyeBlend)
       )
@@ -6139,12 +6682,27 @@ export function createPilot3DModel(
     const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.25);
     const safeTime = Number.isFinite(simTime) ? simTime : 0;
 
+    if (pose === 'sliding' && !firstUpdate && prevFinalPelvisValid) {
+      if (prevPoseKind !== 'sliding') {
+        slideAge = 0;
+        slideStartY = prevFinalPelvisPos.y;
+      }
+      slideAge = Math.min(slideSettleTime, slideAge + safeDt);
+    } else {
+      slideAge = slideSettleTime;
+    }
+    if (pose === 'mantling' && params.mantlePhase !== undefined && !firstUpdate) {
+      if (prevPoseKind === 'swimming') swimReachAge = 0;
+    } else {
+      swimReachAge = swimReachTime;
+    }
     computeTargetPose(pose, params, safeTime);
     applyExpressiveOverlays(pose, safeDt, safeTime);
 
     const isWindsurfTackFlip =
       pose === 'windsurf_stance' &&
       hasFiniteBoomTargets(params) &&
+      Math.abs(params.tackTrim ?? 1) === 1 &&
       lastWindsurfSide !== 0 &&
       (params.sailSide < 0 ? -1 : 1) !== lastWindsurfSide;
     if (pose === 'windsurf_stance') {
@@ -6165,12 +6723,26 @@ export function createPilot3DModel(
       firstUpdate = false;
     } else {
       const blendRate =
-        pose === 'sliding'
-          ? -42.0
-          : pose === 'vaulting' || pose === 'skill_roll'
-            ? -24.0
-            : -9.0;
-      const alpha = 1 - Math.exp(blendRate * safeDt);
+        pose === 'vaulting' && params.vaultPhase !== undefined
+          ? -46
+          : pose === 'mantling' && params.mantlePhase !== undefined
+          ? (params.mantlePhase > 0 ? -32 : -15)
+          : pose === 'windsurf_stance' && params.tackTrim !== undefined
+          ? -32 // Follow the rig's eased cross-step without trailing a full stride.
+          : pose === 'sliding'
+            ? -42.0
+            : pose === 'vaulting' || pose === 'skill_roll'
+              ? -24.0
+              : -9.0;
+      let alpha = 1 - Math.exp(blendRate * safeDt);
+      if (swimReachAge < swimReachTime) {
+        // Roll out of the last swim stroke before loading the palms.
+        // Integrate the portion of the remaining ease for this frame.
+        const start = smoothstep01(swimReachAge / swimReachTime);
+        swimReachAge = Math.min(swimReachTime, swimReachAge + safeDt);
+        const end = smoothstep01(swimReachAge / swimReachTime);
+        alpha = (end - start) / Math.max(1e-8, 1 - start);
+      }
       const prevHeadX = currentPose.headRot.x;
       const prevHeadY = currentPose.headRot.y;
       const prevHeadZ = currentPose.headRot.z;
@@ -6200,17 +6772,32 @@ export function createPilot3DModel(
           lerp(prevHeadZ, targetPose.headRot.z, headAlpha)
         );
       }
+      if (pose === 'sprinting' && locState.active) {
+        // Keep the counter-swing synchronized with fast footsteps.
+        const armAlpha = 1 - Math.exp(-16 * safeDt);
+        lerpVec3(currentPose.leftHandPos, targetPose.leftHandPos, armAlpha);
+        lerpVec3(currentPose.rightHandPos, targetPose.rightHandPos, armAlpha);
+        lerpVec3(currentPose.leftElbowPole, targetPose.leftElbowPole, armAlpha);
+        lerpVec3(currentPose.rightElbowPole, targetPose.rightElbowPole, armAlpha);
+      }
       if (isCyclicGaitPose(pose)) {
         const footAlpha = pose === prevPoseKind ? 1.0 : 1 - Math.exp(-32.0 * safeDt);
         lerpVec3(currentPose.leftFootPos, targetPose.leftFootPos, footAlpha);
         lerpVec3(currentPose.rightFootPos, targetPose.rightFootPos, footAlpha);
       }
       currentComBobY = lerp(currentComBobY, targetComBobY, alpha);
-      const vineEyeTarget = pose === 'vine_swing' ? 1 : 0;
-      vineEyeBlend = lerp(vineEyeBlend, vineEyeTarget, 1 - Math.exp(-14.0 * safeDt));
+      // Tuck the chin while reaching for a rope, before both elbows
+      // swing above the lower edge of the visor. Follow the hand locks
+      // continuously into the loaded swing.
+      const vineEyeTarget = pose === 'vine_swing' ? 1
+        : pose === 'airborne_fall' ? vineReachWeight() : 0;
+      // On release, keep the head back until the fingertips have cleared.
+      const tuckRate = pose === 'airborne_fall' ? (vineEyeTarget > vineEyeBlend ? 32 : 3.5) : 14;
+      vineEyeBlend = lerp(vineEyeBlend, vineEyeTarget, 1 - Math.exp(-tuckRate * safeDt));
     }
     poseChangedThisFrame = prevPoseKind !== null && prevPoseKind !== pose;
     prevPoseKind = pose;
+    riderTrim = pose === 'windsurf_stance' ? (params.tackTrim ?? 0) : 0;
 
     // Compute smooth continuous 1P lookdown recess (-8° -> -34°) before IK so shoulder pullback matches torso recess
     let recess = 0;

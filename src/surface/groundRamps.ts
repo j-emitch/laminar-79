@@ -1,3 +1,4 @@
+import { receiveSurfaceLighting, type SurfaceLighting } from '../render/surface/surfaceLighting';
 import * as THREE from 'three';
 import type { ClimateConfig } from '../sim/climate';
 import { clamp, lerp, smoothstep } from '../sim/math';
@@ -148,6 +149,8 @@ interface GeometryBuilderArrays {
   colors: number[];
   uvs: number[];
   indices: number[];
+  launch: number[];
+  guide: number[];
 }
 
 function createArrays(): GeometryBuilderArrays {
@@ -157,6 +160,8 @@ function createArrays(): GeometryBuilderArrays {
     colors: [],
     uvs: [],
     indices: [],
+    launch: [],
+    guide: [],
   };
 }
 
@@ -169,6 +174,10 @@ function finalizeGeometry(arr: GeometryBuilderArrays): THREE.BufferGeometry | nu
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(arr.normals, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(arr.colors, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(arr.uvs, 2));
+  if (arr.launch.length) {
+    geo.setAttribute('aLaunch', new THREE.Float32BufferAttribute(arr.launch, 4));
+    geo.setAttribute('aGuide', new THREE.Uint8BufferAttribute(arr.guide, 4, true));
+  }
   geo.setIndex(arr.indices);
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
@@ -275,6 +284,22 @@ function buildRampDetailTexture(
   return { map, bumpMap };
 }
 
+// Match the lip and lateral breaks in evaluateRampLocal. Put a grid line
+// on each change of slope without adding triangles or moving the footprint.
+const launchProfiles = {
+  kicker:   { lip: 0.80, shoulder: 0.66 },
+  ice_jump: { lip: 0.84, shoulder: 0.74 },
+  rim_lip:  { lip: 0.86, shoulder: 0.60 },
+};
+
+// The short, steep flanks need more samples per metre than the broad approach.
+function pinnedFraction(i: number, count: number, fraction: number, flankSegments: number): number {
+  const seam = count - flankSegments;
+  return i <= seam
+    ? fraction * i / seam
+    : fraction + (1 - fraction) * (i - seam) / (count - seam);
+}
+
 function appendRampSurface(
   cr: CompiledRamp,
   terrain: TerrainField,
@@ -287,10 +312,17 @@ function appendRampSurface(
   const segsZ = def.length >= 80 ? 32 : 24;
   const cols = segsX + 1;
   const rows = segsZ + 1;
+  const profile = def.kind === 'kicker' || def.kind === 'ice_jump' || def.kind === 'rim_lip'
+    ? launchProfiles[def.kind] : undefined;
+  const lip = profile ? lerp(-halfL, halfL, profile.lip) : 0;
+  const shoulder = profile ? profile.shoulder * halfW * (def.hasFissureStrip ? -1 : 1) : 0;
 
   // Color setup — specialize desert salt-playa ramps using live terrain salt-playa mask
   const isPlayaTable = terrain.saltPlayaMaskAt(def.x, def.z) > 0.45;
   const qTint = def.accentBiome ? QUADRANT_TINTS[def.accentBiome] : null;
+  const ink = new THREE.Color(qTint ? qTint.trim : palette.trimHex).multiplyScalar(255);
+  // Linear guide colour and lane width in quarter metres share four bytes.
+  const guide = [Math.round(ink.r), Math.round(ink.g), Math.round(ink.b), Math.round(halfW * 8)];
 
   const baseColor = new THREE.Color(isPlayaTable ? '#d2cbbd' : qTint ? qTint.deck : palette.baseHex);
   const deckColor = new THREE.Color(isPlayaTable ? '#dfd8ca' : qTint ? qTint.deck : palette.deckHex);
@@ -316,11 +348,13 @@ function appendRampSurface(
   const gridWz = new Float32Array(cols * rows);
 
   for (let iz = 0; iz < rows; iz++) {
-    const vNorm = iz / segsZ;
+    const vNorm = profile ? pinnedFraction(iz, segsZ, profile.lip, 7) : iz / segsZ;
     const localZ = lerp(-halfL, halfL, vNorm);
     for (let ix = 0; ix < cols; ix++) {
-      const uNorm = ix / segsX;
-      const localX = lerp(-halfW, halfW, uNorm);
+      const offset = ix - segsX / 2;
+      const localX = profile
+        ? Math.sign(offset) * halfW * pinnedFraction(Math.abs(offset), segsX / 2, profile.shoulder, 5)
+        : lerp(-halfW, halfW, ix / segsX);
 
       const wx = def.x + localX * rx + localZ * fx;
       const wz = def.z + localX * rz + localZ * fz;
@@ -366,6 +400,10 @@ function appendRampSurface(
 
       // Rich procedural vertex shading: height crest, entry trough, skirt shadow, mineral grain
       const hFrac = clamp(evalOut.heightAdd / peakH, 0, 1);
+      // Local metres across the face and from the lip, signed shoulder
+      // width (negative on a hot fissure), and the actual sampled rise.
+      target.launch.push(localX, localZ - lip, shoulder, hFrac);
+      target.guide.push(...guide);
       const lat = Math.abs(localX / halfW);
       const skirtBlend = smoothstep(0.68, 1.0, lat);
       const grain = surfaceGrain(wx, wz) * 0.03;
@@ -388,7 +426,7 @@ function appendRampSurface(
     }
   }
 
-  // Upward-facing winding (+Y normal): check determinant of (rx,rz) x (fx,fz) = -1, so wind accordingly
+  // The ramp's local +Z points toward its lip.
   for (let iz = 0; iz < segsZ; iz++) {
     for (let ix = 0; ix < segsX; ix++) {
       const a = baseVertexOffset + iz * cols + ix;
@@ -420,11 +458,15 @@ function appendRampSurface(
       prevWz = wz;
       const uEdge = edgeDist * RAMP_DETAIL_UV_SCALE;
       target.positions.push(wx, wy, wz);
+      target.launch.push(0, 0, 0, 0);
+      target.guide.push(0, 0, 0, 0);
       target.normals.push(outwardNx, 0.15, outwardNz);
       target.uvs.push(uEdge, wy * RAMP_DETAIL_UV_SCALE);
       target.colors.push(skirtColor.r * 0.85, skirtColor.g * 0.85, skirtColor.b * 0.85);
 
       target.positions.push(wx, wy - skirtDepth, wz);
+      target.launch.push(0, 0, 0, 0);
+      target.guide.push(0, 0, 0, 0);
       target.normals.push(outwardNx, 0.15, outwardNz);
       target.uvs.push(uEdge, (wy - skirtDepth) * RAMP_DETAIL_UV_SCALE);
       target.colors.push(skirtColor.r * 0.62, skirtColor.g * 0.62, skirtColor.b * 0.62);
@@ -458,8 +500,7 @@ function appendRampSurface(
 }
 
 /**
- * Append a thin flush ribbon strip (+liftY above exact surface) for launch affordance lines,
- * halfpipe coping rails, tabletop takeoff bands, or subtle glowing volcanic basalt fissures.
+ * Append a trim strip above the halfpipe, berm or tabletop surface.
  */
 function appendSurfaceRibbon(
   cr: CompiledRamp,
@@ -584,22 +625,10 @@ function appendRampTrim(
   switch (def.kind) {
     case 'kicker':
     case 'ice_jump':
-    case 'rim_lip': {
-      const lipT = def.kind === 'rim_lip' ? 0.85 : def.kind === 'ice_jump' ? 0.83 : 0.79;
-      const lipZ = lerp(-halfL, halfL, lipT);
-      const railOffset = halfW * 0.56;
-      const railW = def.hasFissureStrip ? 0.55 : 0.42;
-      // Subtle longitudinal edge guide lines / fissure channels
-      appendSurfaceRibbon(cr, terrain, -railOffset, -halfL * 0.78, lipZ, railW, 14, trimColor, liftY, target);
-      appendSurfaceRibbon(cr, terrain, railOffset, -halfL * 0.78, lipZ, railW, 14, trimColor, liftY, target);
-      // Center fissure strip for volcanic basalt wedges & rim lips
-      if (def.hasFissureStrip) {
-        appendSurfaceRibbon(cr, terrain, 0, -halfL * 0.72, lipZ, 0.78, 16, trimColor, liftY + 0.02, target);
-      }
-      // Transverse lip bar framing takeoff crest
-      appendTransverseRibbon(cr, terrain, lipZ, -railOffset, railOffset, 0.52, 10, trimColor, liftY + 0.02, target);
-      break;
-    }
+    case 'rim_lip':
+      // On steep terrain separate ribbons can float above or cut through
+      // the approach. These guides are painted directly in finishLaunchEdges.
+      return;
 
     case 'halfpipe': {
       const copingX = halfW * 0.78;
@@ -630,6 +659,100 @@ function appendRampTrim(
   }
 }
 
+// The pilot frequently approaches a jump from behind. Show the retaining
+// panels and warning tape on the steep return. All paint shares the actual
+// tessellated surface, including where the approach crosses rolling ground.
+function finishLaunchEdges(material: THREE.MeshStandardMaterial): void {
+  material.customProgramCacheKey = () => 'launch_edge_panels';
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', /* glsl */ `#include <common>
+        attribute vec4 aLaunch;
+        attribute vec4 aGuide;
+        varying vec4 vLaunch;
+        varying vec4 vGuide;
+      `)
+      .replace('#include <begin_vertex>', /* glsl */ `#include <begin_vertex>
+        vLaunch = aLaunch;
+        vGuide = aGuide;
+      `);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', /* glsl */ `#include <common>
+        varying vec4 vLaunch;
+        varying vec4 vGuide;
+        // Fade to the average paint coverage as individual ribs turn subpixel.
+        float rampRepeat(float x, float pitch, float width, float footprint) {
+          float d = abs(mod(x + 0.5 * pitch, pitch) - 0.5 * pitch);
+          float ink = 1.0 - smoothstep(width * 0.5 - footprint, width * 0.5 + footprint, d);
+          return mix(ink, width / pitch, smoothstep(pitch * 0.12, pitch * 0.46, footprint));
+        }
+      `)
+      .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+        vec3 launchPixel = max(fwidth(vLaunch.xyw) * 0.65, vec3(0.001));
+        float shoulder = abs(vLaunch.z);
+        if (shoulder > 0.0) {
+          float x = abs(vLaunch.x);
+          float aft = vLaunch.y;
+          float rise = vLaunch.w;
+          float side = smoothstep(shoulder - 0.22, shoulder + 0.44, x);
+          float back = smoothstep(-0.12, 0.48, aft);
+          float face = max(side, back) * smoothstep(0.065, 0.28, rise);
+          bool hot = vLaunch.z < 0.0;
+          if (aft < launchPixel.y) {
+            float width = vGuide.w * (255.0 * 0.25);
+            float rail = 0.28 * width;
+            float halfLine = hot ? 0.55 : 0.42;
+            float line = 1.0 - smoothstep(halfLine - launchPixel.x, halfLine + launchPixel.x, abs(x - rail));
+            if (hot) line = max(line, 1.0 - smoothstep(0.78 - launchPixel.x, 0.78 + launchPixel.x, x));
+            line *= min(1.0, halfLine / launchPixel.x);
+            float end = smoothstep(-launchPixel.y, launchPixel.y, aft);
+            float bar = smoothstep(-1.04 - launchPixel.y, -1.04 + launchPixel.y, aft) - end;
+            bar *= 1.0 - smoothstep(rail - launchPixel.x, rail + launchPixel.x, x);
+            float guide = max(line * (1.0 - end), bar) * smoothstep(0.006, 0.038, rise);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vGuide.rgb, guide);
+            if (hot) totalEmissiveRadiance += vGuide.rgb * guide;
+          }
+          if (face > 0.0) {
+            float lip = smoothstep(0.73, 0.75, rise) * (1.0 - smoothstep(0.87, 0.89, rise));
+            float seam = rampRepeat(x, 2.62, 0.14, launchPixel.x);
+            float bevel = rampRepeat(x - 0.14, 2.62, 0.13, launchPixel.x);
+            float pocket = rampRepeat(x, 2.62, 0.58, launchPixel.x);
+            float rib = rampRepeat(aft, 3.5, 0.22, launchPixel.y);
+            vec3 alloy = hot ? vec3(0.24, 0.13, 0.09) : vec3(0.18, 0.23, 0.28);
+            vec3 enamel = hot ? vec3(0.94, 0.40, 0.085) : vec3(0.98, 0.70, 0.27);
+            vec3 metal = mix(diffuseColor.rgb, alloy, 0.68);
+            metal *= 0.78 + back * (0.18 * pocket - 0.41 * seam + 0.48 * bevel);
+            metal *= 1.0 - side * rib * 0.46;
+            float ledge = 1.0 - smoothstep(0.008, 0.024 + launchPixel.z, abs(rise - 0.36));
+            metal *= 1.0 - 0.38 * ledge;
+            float stud = rampRepeat(x - 0.22, 2.62, 0.095, launchPixel.x);
+            metal += vec3(0.32) * stud * ledge * back;
+            float hatch = rampRepeat(x + rise * 3.8, 1.78, 0.88, launchPixel.x + 3.8 * launchPixel.z);
+            float tape = lip * smoothstep(1.41 - launchPixel.x, 1.54 + launchPixel.x, x);
+            vec3 stripe = mix(vec3(0.034, 0.039, 0.042), enamel, hatch);
+            metal = mix(metal, stripe, 0.94 * tape);
+            float trim = 1.0 - smoothstep(0.011, 0.041 + launchPixel.z, abs(rise - 0.94));
+            metal = mix(metal, enamel, trim * 0.89);
+            diffuseColor.rgb = mix(diffuseColor.rgb, metal, face);
+            totalEmissiveRadiance += enamel * face * (0.115 * tape * hatch + trim * (hot ? 0.42 : 0.075));
+          } else if (aft > -12.0 && aft < -3.5 && x < 3.8) {
+            // Two arrows run up the approach, leaving the hot centre rail
+            // exposed. They sit inside the boost zone of the shortest kicker.
+            float along = aft + 0.64 * x;
+            float distanceToInk = min(abs(along + 5.2), abs(along + 8.4));
+            float aa = launchPixel.y + 0.64 * launchPixel.x;
+            float arrow = 1.0 - smoothstep(0.26 - aa, 0.26 + aa, distanceToInk);
+            arrow *= 1.0 - smoothstep(2.41 - launchPixel.x, 2.61 + launchPixel.x, x);
+            arrow *= (1.0 - smoothstep(0.45, 1.15, aa)) * (hot ? smoothstep(1.02, 1.15, x) : 1.0);
+            vec3 arrowInk = diffuseColor.g > 0.28 ? vec3(0.04, 0.14, 0.20) : vec3(0.87, 0.79, 0.57);
+            diffuseColor.rgb = mix(diffuseColor.rgb, arrowInk, 0.78 * arrow);
+            totalEmissiveRadiance += arrowInk * (hot ? 0.26 : 0.09) * arrow;
+          }
+        }
+      `);
+  };
+}
+
 /**
  * Build batched 3D meshes for all ground carve ramps & launch features in `biome`.
  * Every interior vertex matches `terrain.heightAt(x, z) + sampleGroundRamp(biome, x, z).heightAdd`
@@ -639,7 +762,8 @@ export function buildGroundRampsMesh(
   biome: TerrainBiomeId,
   terrain: TerrainField,
   climate: ClimateConfig,
-  disposables: Array<{ dispose(): void }>
+  disposables: Array<{ dispose(): void }>,
+  lighting?: SurfaceLighting,
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = `ground_ramps_${biome}`;
@@ -674,6 +798,8 @@ export function buildGroundRampsMesh(
       flatShading: false,
       side: THREE.FrontSide,
     });
+    finishLaunchEdges(surfaceMat);
+    receiveSurfaceLighting(surfaceMat, lighting);
     const surfaceMesh = new THREE.Mesh(surfaceGeo, surfaceMat);
     surfaceMesh.name = `ground_ramps_surface_${biome}`;
     surfaceMesh.castShadow = false;

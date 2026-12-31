@@ -197,6 +197,7 @@ describe('R17 HUD clip/clearance, Mach vapor collar, kinetic streaks & near-shad
       lastAlertTopPct: number;
       lastDirVis: boolean;
       lastDirStage: string;
+      lastDirCat: string;
       lastDirSuppressed: boolean;
       isAlertStackVisible: () => boolean;
     };
@@ -240,10 +241,19 @@ describe('R17 HUD clip/clearance, Mach vapor collar, kinetic streaks & near-shad
     expect(internal.lastAlertTopPct).toBe(38.2);
     expect(Number(clipRect.getAttribute('y'))).toBe(Math.round(720 * ((38.2 + 6.8) / 100)));
 
-    // stage-hero banner alone also keeps clip rect below alertClipY
+    // A left-aligned arrival card leaves the central ladder visible.
     internal.isAlertStackVisible = () => false;
     internal.lastDirVis = true;
     internal.lastDirStage = 'hero';
+    internal.lastDirCat = 'WORLD ENTRY';
+    internal.lastDirSuppressed = false;
+    hud.update(sim, makeFakeRenderer(98), signals, dossier, FAKE_JEV, FIXED_DT);
+    expect(Number(clipRect.getAttribute('y'))).toBe(188);
+
+    // A centered hero banner alone still keeps the clip below alertClipY.
+    internal.lastDirVis = true;
+    internal.lastDirStage = 'hero';
+    internal.lastDirCat = 'HAZARD';
     internal.lastDirSuppressed = false;
     hud.update(
       sim,
@@ -258,6 +268,25 @@ describe('R17 HUD clip/clearance, Mach vapor collar, kinetic streaks & near-shad
     const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/hud.ts'), 'utf8');
     expect(hudSrc).toContain('Math.max(346, Math.round(h * ((this.lastAlertTopPct + 17.5) / 100)))');
     expect(hudSrc).toContain('Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))');
+  });
+
+  it('keeps the board sightline clear on both sides of a transfer and restores chase instruments', () => {
+    vi.stubGlobal('window', { innerWidth: 1280, innerHeight: 720 });
+    const { root, elements } = createStubHudRoot();
+    const hud = new FlightHud(root as unknown as HTMLElement);
+    const strip = elements.get('#hud-speeder-strip')!;
+    const data = {
+      cameraMode: 'first_person', surfaceKind: 'water', speedMs: 30,
+      clearanceM: 1, boostCharge: 0.9, boostLevel: 0,
+    } as const;
+    hud.updateSpeederHud({ ...data, mode: 'hoverboard' });
+    expect(strip.classList.contains('visor-split')).toBe(true);
+    hud.updateSpeederHud({ ...data, mode: 'boarding', transitionActive: true });
+    expect(strip.classList.contains('visor-split')).toBe(false);
+    hud.updateSpeederHud({ ...data, mode: 'windsurf' });
+    expect(strip.classList.contains('visor-split')).toBe(true);
+    hud.updateSpeederHud({ ...data, mode: 'windsurf', cameraMode: 'chase' });
+    expect(strip.classList.contains('visor-split')).toBe(false);
   });
 
   it('clears hidden speederCamEl and speederSurfaceEl text and resets caches on hide and on-foot switch', () => {

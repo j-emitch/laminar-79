@@ -372,6 +372,7 @@ export function* outerSteps(
   const shz = sdz / sHoriz;
   const sunSlope = sdy / sHoriz;
 
+  const weights = { alpine: 0, jungle: 0, desert: 0, ocean: 0 };
   let cursor = 0;
   for (let row = 1; row <= totalRows; row++) {
     yield;
@@ -443,7 +444,7 @@ export function* outerSteps(
         flowDirArr![k2] = dx * invLen;
         flowDirArr![k2 + 1] = 24 * invLen;
       } else {
-        const b = field.biomeWeightsAt(x, z);
+        const b = field.biomeWeightsAt(x, z, weights);
         const k4 = k * 4;
         biomeArr![k4] = b.alpine;
         biomeArr![k4 + 1] = b.jungle;

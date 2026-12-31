@@ -35,6 +35,13 @@ const css = readAsset(style[1]);
 if (/@import|url\s*\(|<\/style/i.test(css)) throw new Error(`Unsupported CSS in ${style[1]}`);
 
 let js = readAsset(entry[1]);
+// Only inline Vite's hashed local surface maps. Unknown dependencies still
+// fail the layout check below, including any external worker dependencies.
+js = js.replace(/"\/(assets\/[\w.-]+-[\w-]+\.webp)"/g, (_, name: string) => {
+  const path = join('dist', name);
+  included.add(path);
+  return JSON.stringify('data:image/webp;base64,' + readFileSync(path).toString('base64'));
+});
 const worker = js.match(/new Worker\(new URL\("\/(assets\/region\.worker-[\w-]+\.js)",\s*import\.meta\.url\),\s*\{type:"module"\}\)/);
 if (worker) {
   // Chrome rejects module blob workers on file origins. Vite bundles this

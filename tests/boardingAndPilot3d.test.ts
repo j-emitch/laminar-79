@@ -556,6 +556,52 @@ describe('individual craft mount factories', () => {
 });
 
 describe('createPilot3DModel', () => {
+  it('keeps both boots on the airborne deck until a one-foot grab', () => {
+    const pilot = createPilot3DModel();
+    const heights = (airborne: boolean, boardBound: boolean) => {
+      pilot.update('hoverboard_stance', makeBasePilotParams({
+        airborne, boardBound, crouch: .27, armReach: .36,
+      }), 0, 1.13);
+      pilot.group.updateMatrixWorld(true);
+      return ['l', 'r'].map(side => new THREE.Box3()
+        .setFromObject(pilot.group.getObjectByName('pilot3d_boot_' + side)!).min.y);
+    };
+    const ground = heights(false, true), air = heights(true, true), grab = heights(true, false);
+    for (let i = 0; i < air.length; i++) expect(air[i]).toBeCloseTo(ground[i], 3);
+    expect(grab[0]).toBeGreaterThan(air[0] + .12);
+    expect(grab[1]).toBeCloseTo(ground[1], 3);
+    pilot.dispose();
+  });
+
+  it('fills in the shin and arm shadows with the live joint positions in both cameras', () => {
+    const pilot = createPilot3DModel();
+    const shadow = pilot.group.getObjectByName('pilot3d_head_shadow_proxy') as THREE.SkinnedMesh;
+    const point = new THREE.Vector3();
+    for (const firstPerson of [false, true]) {
+      pilot.setFirstPersonMode(firstPerson);
+      pilot.update(firstPerson ? 'hoverboard_stance' : 'standing_idle',
+        makeBasePilotParams({ leanX: .31, crouch: .56 }), 0, 2.36);
+      pilot.group.updateMatrixWorld(true);
+      expect(shadow.visible && shadow.castShadow).toBe(true);
+      expect(pilot.getDrawableStats().shadowCasters).toBeLessThanOrEqual(8);
+      // Every ankle, knee, elbow and wrist should be within the radius of
+      // an overlapping cast. Measure deformed vertices in world space.
+      for (const segment of ['boot', 'shin', 'arm_fore', 'hand']) {
+        for (const side of ['l', 'r']) {
+          const joint = pilot.group.getObjectByName('pilot3d_' + segment + '_' + side)!;
+          const at = joint.getWorldPosition(new THREE.Vector3());
+          let nearest = Infinity;
+          for (let i = 0; i < shadow.geometry.getAttribute('position').count; i++) {
+            shadow.getVertexPosition(i, point).applyMatrix4(shadow.matrixWorld);
+            nearest = Math.min(nearest, point.distanceTo(at));
+          }
+          expect(nearest, joint.name).toBeLessThan(.09);
+        }
+      }
+    }
+    pilot.dispose();
+  });
+
   it('supports all 5 poses, airborne/windward/agsmActive variants, tier accents, ~1.79 m standing height, PBR discipline, and idempotent dispose()', () => {
     const pilot = createPilot3DModel(0x42ffd2);
     expect(pilot.group).toBeInstanceOf(THREE.Group);

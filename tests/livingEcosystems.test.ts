@@ -13,6 +13,8 @@ import {
   ECOSYSTEM_MAX_DRAWABLES,
   createLivingEcosystems,
 } from '../src/render/livingEcosystems';
+import { getBiomeRoute } from '../src/render/courseClearance';
+import { getWorldLandingDocks } from '../src/sim/surface/shoreDocksData';
 import { REFLECTION_LAYER } from '../src/render/planarReflection';
 import {
   MICRO_DETAIL_CULL_AGL_M,
@@ -285,6 +287,12 @@ describe('livingEcosystems', () => {
           expect(eco.counts.marine, `${biome} marine silhouettes`).toBeGreaterThan(0);
           expect(eco.marineMesh).not.toBeNull();
         }
+        if (biome === 'hyperion_trench' || biome === 'orrery_lab') {
+          const roots = eco.floraMesh!.geometry.getAttribute('aFlora');
+          for (let i = 0; i < roots.count; i++) {
+            expect(terrain.saltPlayaMaskAt(roots.getX(i), roots.getZ(i))).toBeLessThanOrEqual(0.181);
+          }
+        }
         if (biome === 'hyperion_trench' || biome === 'obsidian_caldera' || biome === 'aurelia_mesa') {
           expect(eco.counts.marine, `${biome} dry marine count`).toBe(0);
           expect(eco.marineMesh).toBeNull();
@@ -306,6 +314,93 @@ describe('livingEcosystems', () => {
       } finally {
         eco.dispose();
       }
+    }
+  });
+
+  it('covers Pelagia’s lower bank with low fans while leaving the launch and runway open', () => {
+    const biome = 'saturnia_spires';
+    const { terrain, climate } = makeWorldFixtures(biome);
+    const docks = getWorldLandingDocks(biome, terrain, climate);
+    const { pieces: parkourPieces, startPos } = getBiomeRoute(terrain)!;
+    const eco = createLivingEcosystems({ biome, terrain, climate, docks, parkourPieces });
+    try {
+      const geo = eco.floraMesh!.geometry;
+      const roots = geo.getAttribute('aFlora');
+      const pos = geo.getAttribute('position');
+      expect(roots.count * pos.count / 3).toBeLessThanOrEqual(214 * 16);
+
+      // A common taper lets the shader interpolate a leaf continuously
+      // across the two triangles even when the individual fans vary in size.
+      const span = (a: number, b: number) =>
+        Math.hypot(pos.getX(a) - pos.getX(b), pos.getZ(a) - pos.getZ(b));
+      const taper = span(2, 4) / span(0, 1);
+      expect(taper).toBeGreaterThan(1);
+      for (let i = 0; i < pos.count; i += 6) {
+        expect(span(i + 2, i + 4) / span(i, i + 1)).toBeCloseTo(taper, 5);
+        expect(pos.getY(i + 2)).toBe(pos.getY(i + 4));
+      }
+      const decks = [
+        ...docks.map(d => ({ x: d.pos.x, z: d.pos.z, w: d.widthM, l: d.lengthM, yaw: d.yawRad })),
+        ...parkourPieces.map(p => ({ x: p.x, z: p.z, w: p.width, l: p.depth, yaw: p.yaw })),
+      ];
+      const bank = [0, 53];
+      let low = 0, clearance = Infinity;
+      for (let i = 0; i < roots.count; i++) {
+        const x = roots.getX(i), z = roots.getZ(i);
+        for (const d of decks) {
+          const dx = x - d.x, dz = z - d.z;
+          const c = Math.cos(d.yaw), s = Math.sin(d.yaw);
+          const across = Math.abs(c * dx - s * dz) - d.w / 2;
+          const along = Math.abs(s * dx + c * dz) - d.l / 2;
+          clearance = Math.min(clearance, Math.max(across, along) / roots.getW(i));
+        }
+        const ahead = startPos.z - z;
+        if (ahead < 0 || ahead > 53 || x < startPos.x || x > startPos.x + 10) continue;
+        bank.push(ahead);
+        if (roots.getY(i) < climate.waterLevel + 3) low++;
+      }
+      expect(clearance, 'room for the leaves to lean and sway').toBeGreaterThan(2);
+      expect(low).toBeGreaterThanOrEqual(12);
+      bank.sort((a, b) => a - b);
+      expect(Math.max(...bank.slice(1).map((v, i) => v - bank[i]))).toBeLessThan(10);
+    } finally {
+      eco.dispose();
+    }
+  });
+
+  it('seats foliage on both terrain triangles before any visible indices are selected', () => {
+    const biome = 'aurelia_mesa';
+    const { terrain, climate } = makeWorldFixtures(biome);
+    const eco = createLivingEcosystems({ biome, terrain, climate });
+    const grid = new THREE.BufferGeometry();
+    grid.setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 1, 0,  8, 3, 0,
+      0, 2, 4,  8, 6, 4,
+    ], 3));
+    grid.setAttribute('aSunVis', new THREE.Float32BufferAttribute([1, 0.5, 0.5, 0], 1));
+    grid.setIndex([]);
+    try {
+      const mesh = eco.floraMesh!;
+      const roots = mesh.geometry.getAttribute('aFlora');
+      const slope = mesh.geometry.getAttribute('aSlope');
+      const untouchedY = roots.getY(2);
+      roots.setXYZ(0, 2, 10, 1);
+      roots.setXYZ(1, 6, 10, 3);
+      roots.setX(2, -5);
+      eco.setGroundGeometry(grid);
+      for (const [i, y, dx, dz] of [[0, 1.75, 0.25, 0.25], [1, 4.25, 0.5, 0.75]]) {
+        expect(roots.getY(i)).toBeCloseTo(y - 0.032, 5);
+        expect(mesh.instanceMatrix.array[16 * i + 13]).toBe(roots.getY(i));
+        expect(slope.getX(i)).toBeCloseTo(dx, 6);
+        expect(slope.getY(i)).toBeCloseTo(dz, 6);
+        expect(slope.getZ(i)).toBeCloseTo(i === 0 ? 0.75 : 0.25, 6);
+      }
+      expect(roots.getY(2)).toBe(untouchedY);
+      expect(mesh.geometry.getAttribute('aSprig').count).toBe(mesh.geometry.getAttribute('position').count);
+      expect(grid.index!.count).toBe(0);
+    } finally {
+      eco.dispose();
+      grid.dispose();
     }
   });
 
