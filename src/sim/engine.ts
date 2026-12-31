@@ -5069,13 +5069,12 @@ export class FluidSimEngine {
           const powerFactor = prop.boostActive
             ? 1
             : smoothstep(0.05, 0.55, craft.controls.throttle);
-          const isSteepCorridor =
+          const isDiveOrReentryRegime =
             this._highAltMachOut.regime === 'STEEP_REENTRY' ||
-            (this._highAltMachOut.regime === 'CHRONOS_DIVE' &&
-              evaluateEntryCorridor(craft.vel.y, preSpeed, prevHeat) === 'STEEP');
+            this._highAltMachOut.regime === 'CHRONOS_DIVE';
           const reentryHeatTaper = prop.boostActive
             ? 1
-            : isSteepCorridor
+            : isDiveOrReentryRegime
               ? 1 - smoothstep(0.15, 0.35, prevHeat)
               : 1;
           const assistGate = powerFactor * reentryHeatTaper;

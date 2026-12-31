@@ -2255,6 +2255,11 @@ export function createPilot3DModel(
   let prevPelvisZOffset = 0;
   let prevSlopePelvisPitch = 0;
   let prevSlopePelvisRoll = 0;
+  const prevFinalPelvisPos = new THREE.Vector3(0, NOMINAL_PELVIS_Y, 0);
+  let prevFinalPelvisWorldY = NOMINAL_PELVIS_Y;
+  const prevFinalPelvisQ = new THREE.Quaternion();
+  let prevFinalPelvisValid = false;
+  const tmpPelvisDelta = new THREE.Vector3();
   // Zero-GC swing-twist wrist & FK-preserving leg/ankle slew limiter state
   const MAX_WRIST_SLEW_RAD_S = 18.0;
   const MAX_LEG_SLEW_RAD_S = 22.25;
@@ -4401,6 +4406,11 @@ export function createPilot3DModel(
       dx = side * (0.018 + 0.016 * Math.max(recess, fwdReach)) * recess;
       dy = -(0.028 + 0.026 * recess) * recess;
       dz = (0.055 + 0.024 * Math.max(recess, fwdReach)) * recess;
+    } else if (pose === 'hoverboard_stance') {
+      const fwdReach = clamp(-handTarget.z / 0.45, 0, 1);
+      dx = side * (0.014 + 0.012 * Math.max(recess, fwdReach));
+      dy = -(0.088 + 0.032 * recess);
+      dz = 0.136 + 0.028 * Math.max(recess, fwdReach);
     } else {
       // Base rearward pullback (+0.078..+0.102m) + lookdown recess & forward reach bias
       const fwdReach = clamp(-handTarget.z / 0.45, 0, 1);
@@ -4464,6 +4474,20 @@ export function createPilot3DModel(
     );
     tmpEuler.set(pelvisPivot.rotation.x, pelvisPivot.rotation.y, pelvisPivot.rotation.z, 'YXZ');
     tmpQuatPelvis.setFromEuler(tmpEuler);
+    if (dt > 0 && !contactResetJustHappened && prevFinalPelvisValid && pose !== 'skill_roll') {
+      const maxPelAngStep = 22.0 * dt;
+      const dotP = clamp(Math.abs(prevFinalPelvisQ.dot(tmpQuatPelvis)), 0, 1);
+      const angP = 2 * Math.acos(dotP);
+      if (angP > maxPelAngStep && angP > 1e-6) {
+        if (prevFinalPelvisQ.dot(tmpQuatPelvis) < 0) {
+          tmpQuatPelvis.set(-tmpQuatPelvis.x, -tmpQuatPelvis.y, -tmpQuatPelvis.z, -tmpQuatPelvis.w);
+        }
+        tmpQuatSlew.copy(tmpQuatPelvis);
+        tmpQuatPelvis.copy(prevFinalPelvisQ).slerp(tmpQuatSlew, maxPelAngStep / angP);
+        pelvisPivot.quaternion.copy(tmpQuatPelvis);
+        pelvisPivot.rotation.setFromQuaternion(tmpQuatPelvis, 'YXZ');
+      }
+    }
 
     // Reach-triangle pelvis lowering & downhill Z shift stored as post-blend offsets so cyclic-gait
     // exits (e.g. -20°/0° sprint -> standing_idle/sliding/airborne_fall) never snap pelvis position.
@@ -4533,9 +4557,26 @@ export function createPilot3DModel(
         const invNorm = 1 / Math.hypot(avgNy, avgNz);
         const downhillSin = clamp(-avgNz * invNorm, 0, 0.55);
         const lowGLeadGain = 1.12 + lowGFactor * sprintRamp * 0.39;
-        targetPelvisZOffset =
+        const basePelZ =
           -downhillSin * Math.max(0, rawCyclicPelvisY) * lowGLeadGain -
           currentPose.pelvisPos.z * lowGFactor * slopeNorm * sprintRamp;
+        // Subtle stance-phase slope-parallel hip compliance balances touchdown shin & toe-off knee at ~9.8 m/s downhill low-g sprints
+        let wSum = 0;
+        let zSum = 0;
+        if (locState.hasFootContactL && locState.footLockL > 0.01) {
+          const wL = smoothstep01((locState.footLockL - 0.01) / 0.44);
+          wSum += wL;
+          zSum += wL * clamp(currentPose.leftFootPos.z - basePelZ, -0.36, 0.36);
+        }
+        if (locState.hasFootContactR && locState.footLockR > 0.01) {
+          const wR = smoothstep01((locState.footLockR - 0.01) / 0.44);
+          wSum += wR;
+          zSum += wR * clamp(currentPose.rightFootPos.z - basePelZ, -0.36, 0.36);
+        }
+        const stanceFollowZ =
+          wSum > 1e-4 ? (zSum / wSum) * Math.min(1, wSum) * (0.12 * slopeNorm * sprintRamp) : 0;
+        targetPelvisZOffset = basePelZ + stanceFollowZ;
+        rawCyclicPelvisY = Math.max(0.45, rawCyclicPelvisY - stanceFollowZ * downhillGrade);
       } else if (uphillGrade > 0) {
         // Shift pelvis subtly aft on uphill low-g gaits (incl. sprint ramp-up) so wide toe-off strides stay bent well clear of straight-leg knee whip
         const invNorm = 1 / Math.hypot(avgNy, avgNz);
@@ -4545,9 +4586,11 @@ export function createPilot3DModel(
       }
     }
 
+    const isRunningGait =
+      pose === 'walking' || pose === 'jogging' || pose === 'sprinting' || pose === 'wading';
     let pelvisZOffset = targetPelvisZOffset;
     if (dt > 0) {
-      const maxPelZStep = 1.8 * dt;
+      const maxPelZStep = (isRunningGait ? 1.8 : 0.90) * dt;
       pelvisZOffset = clamp(
         targetPelvisZOffset,
         prevPelvisZOffset - maxPelZStep,
@@ -4618,13 +4661,13 @@ export function createPilot3DModel(
 
     let reachYOffset = targetReachYOffset;
     if (dt > 0) {
-      const maxReachYStep = (isCyclic ? 0.65 : 1.8) * dt;
+      const maxReachYStep = (isCyclic ? 0.65 : 0.90) * dt;
       reachYOffset = clamp(
         targetReachYOffset,
         prevReachYOffset - maxReachYStep,
         prevReachYOffset + maxReachYStep
       );
-      const max2DStep = 2.0 * dt;
+      const max2DStep = (isRunningGait ? 2.0 : 1.15) * dt;
       const dY = reachYOffset - prevReachYOffset;
       const dZ = pelvisZOffset - prevPelvisZOffset;
       const stepNorm = Math.hypot(dY, dZ);
@@ -4687,15 +4730,72 @@ export function createPilot3DModel(
       solvedPelvisY = 0.22;
       reachYOffset = solvedPelvisY - currentPose.pelvisPos.y;
     }
-    prevPelvisY = solvedPelvisY;
-    prevReachYOffset = reachYOffset;
-    prevPelvisZOffset = pelvisZOffset;
+    let finalPelX = currentPose.pelvisPos.x;
+    let finalPelY = solvedPelvisY;
+    let finalPelZ = solvedPelvisZ;
+    const isPelvisExitClamped =
+      pose === 'sliding' ||
+      pose === 'standing_idle' ||
+      pose === 'airborne_fall' ||
+      pose === 'crouching' ||
+      pose === 'vaulting';
+    if (
+      dt > 0 &&
+      !contactResetJustHappened &&
+      prevFinalPelvisValid &&
+      isPelvisExitClamped
+    ) {
+      if (pose === 'sliding') {
+        const maxHorizStep = 2.4 * dt;
+        const dX = finalPelX - prevFinalPelvisPos.x;
+        const dZ = finalPelZ - prevFinalPelvisPos.z;
+        const hDist = Math.hypot(dX, dZ);
+        if (hDist > maxHorizStep && hDist > 1e-8) {
+          const scale = maxHorizStep / hDist;
+          finalPelX = prevFinalPelvisPos.x + dX * scale;
+          finalPelZ = prevFinalPelvisPos.z + dZ * scale;
+        }
+      } else if (pose === 'vaulting') {
+        const maxPel3DStep = 2.25 * dt;
+        const targetWorldY = finalPelY + group.position.y;
+        tmpPelvisDelta.set(
+          finalPelX - prevFinalPelvisPos.x,
+          targetWorldY - prevFinalPelvisWorldY,
+          finalPelZ - prevFinalPelvisPos.z
+        );
+        const pelDist = tmpPelvisDelta.length();
+        if (pelDist > maxPel3DStep && pelDist > 1e-8) {
+          const scale = maxPel3DStep / pelDist;
+          finalPelX = prevFinalPelvisPos.x + tmpPelvisDelta.x * scale;
+          finalPelY = prevFinalPelvisWorldY + tmpPelvisDelta.y * scale - group.position.y;
+          finalPelZ = prevFinalPelvisPos.z + tmpPelvisDelta.z * scale;
+        }
+        if (finalPelY < 0.25) finalPelY = 0.25;
+      } else {
+        const maxPel3DStep = 2.4 * dt;
+        tmpPelvisDelta.set(
+          finalPelX - prevFinalPelvisPos.x,
+          finalPelY - prevFinalPelvisPos.y,
+          finalPelZ - prevFinalPelvisPos.z
+        );
+        const pelDist = tmpPelvisDelta.length();
+        if (pelDist > maxPel3DStep && pelDist > 1e-8) {
+          const scale = maxPel3DStep / pelDist;
+          finalPelX = prevFinalPelvisPos.x + tmpPelvisDelta.x * scale;
+          finalPelY = prevFinalPelvisPos.y + tmpPelvisDelta.y * scale;
+          finalPelZ = prevFinalPelvisPos.z + tmpPelvisDelta.z * scale;
+        }
+      }
+    }
+    prevPelvisY = finalPelY;
+    prevReachYOffset = finalPelY - currentPose.pelvisPos.y;
+    prevPelvisZOffset = finalPelZ - currentPose.pelvisPos.z;
 
-    pelvisPivot.position.set(
-      currentPose.pelvisPos.x,
-      solvedPelvisY,
-      solvedPelvisZ
-    );
+    pelvisPivot.position.set(finalPelX, finalPelY, finalPelZ);
+    prevFinalPelvisPos.set(finalPelX, finalPelY, finalPelZ);
+    prevFinalPelvisWorldY = finalPelY + group.position.y;
+    prevFinalPelvisQ.copy(tmpQuatPelvis);
+    prevFinalPelvisValid = true;
 
     lumbarPivot.rotation.order = 'YXZ';
     thoracicPivot.rotation.order = 'YXZ';
@@ -5782,6 +5882,7 @@ export function createPilot3DModel(
     prevPelvisZOffset = 0;
     prevSlopePelvisPitch = 0;
     prevSlopePelvisRoll = 0;
+    prevFinalPelvisValid = false;
     prevHandValidL = false;
     prevHandValidR = false;
     prevLegSlewValidL = false;
@@ -5970,12 +6071,12 @@ export function createPilot3DModel(
     const speederEyeLift = isWindsurfPose
       ? 0.104 + speederDownSmooth * 0.056
       : isSpeederPose
-        ? 0.044 + speederDownSmooth * 0.072
+        ? 0.196 + speederDownSmooth * 0.024
         : 0;
     const speederEyeAft = isWindsurfPose
       ? 0.096 + speederDownSmooth * 0.032
       : isSpeederPose
-        ? 0.024 + speederDownSmooth * 0.044
+        ? 0.098 + speederDownSmooth * 0.020
         : 0;
     const baseEyeY = FP_EYE_OFFSET_Y + speederEyeLift - down * FP_EYE_DOWN_DROP_M;
     const baseEyeZ =
@@ -6057,6 +6158,7 @@ export function createPilot3DModel(
       copyPoseState(currentPose, targetPose);
       currentComBobY = targetComBobY;
       vineEyeBlend = pose === 'vine_swing' ? 1 : 0;
+      prevFinalPelvisValid = false;
       if (firstUpdate) {
         resetContactPinState();
       }
@@ -6122,9 +6224,9 @@ export function createPilot3DModel(
         );
         recess = rT * rT * (3 - 2 * rT);
       }
-      const hbLookdownRecess =
-        pose === 'hoverboard_stance' && locState.eyePitchRad < 0
-          ? smoothstep01(-locState.eyePitchRad / 0.244) * 0.38
+      const speederRecess =
+        pose === 'hoverboard_stance' || pose === 'windsurf_stance'
+          ? 0.54 + smoothstep01(-locState.eyePitchRad / 0.244) * 0.22
           : 0;
       const poseRecessFloor =
         pose === 'sliding' || pose === 'skill_roll'
@@ -6133,7 +6235,7 @@ export function createPilot3DModel(
             ? 0.35
             : pose === 'vine_swing'
               ? 0.35
-              : hbLookdownRecess;
+              : speederRecess;
       if (poseRecessFloor > recess) recess = poseRecessFloor;
     }
     current1PRecess = recess;

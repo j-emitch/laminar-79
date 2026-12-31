@@ -256,7 +256,7 @@ describe('R17 HUD clip/clearance, Mach vapor collar, kinetic streaks & near-shad
     expect(Number(clipRect.getAttribute('y'))).toBe(Math.round(720 * ((38.2 + 6.8) / 100)));
 
     const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/hud.ts'), 'utf8');
-    expect(hudSrc).toContain('Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))');
+    expect(hudSrc).toContain('Math.max(346, Math.round(h * ((this.lastAlertTopPct + 17.5) / 100)))');
     expect(hudSrc).toContain('Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))');
   });
 
@@ -342,9 +342,12 @@ describe('R17 HUD clip/clearance, Mach vapor collar, kinetic streaks & near-shad
       expect(coneMat).not.toBeNull();
       expect(coneMat!.blending).toBe(THREE.NormalBlending);
       expect(coneMat!.fragmentShader).toContain(
-        'vec3 shadowCore = mix(vec3(0.80, 0.91, 0.98), uSunTint * 0.95, 0.14);'
+        'vec3 shadowCore = mix(vec3(0.62, 0.86, 0.98), uSunTint * 0.92, 0.10);'
       );
-      expect(coneMat!.fragmentShader).toContain('clamp(alpha, 0.0, 0.66)');
+      expect(coneMat!.fragmentShader).toContain(
+        'vec3 shockLip = mix(vec3(0.88, 0.98, 1.0), uShockTint, 0.48 + 0.20 * lipCore + 0.14 * lipRimEdge);'
+      );
+      expect(coneMat!.fragmentShader).toContain('clamp(alpha, 0.0, 0.72)');
       expect(coneMat!.fragmentShader).not.toMatch(/#if\s+defined\s*\(\s*NUM_[A-Z_]*LIGHTS\s*\)/);
     } finally {
       aero.dispose();

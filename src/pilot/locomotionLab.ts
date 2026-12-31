@@ -694,6 +694,9 @@ export interface RealRigChecksSummary {
   eyeClearancePitchCount?: number;
   nearPlaneStraddlingTris?: number;
   frustumPoseCount?: number;
+  liveSpeederFrustumPassed?: boolean;
+  liveSpeederFrustumMinZM?: number;
+  liveSpeederFrustumStraddlingTris?: number;
   chestContinuousRecessPassed?: boolean;
   shaderMacrosValid: boolean;
   independentIndexPivots: boolean;
@@ -749,6 +752,7 @@ export interface RealRigChecksSummary {
   liveTransitionsPassed?: boolean;
   liveTransitionsMaxJointAngVelRadS?: number;
   liveTransitionsMaxPelvisStepM?: number;
+  liveTransitionsMaxEyeStepM?: number;
   liveTransitionsWorstJoint?: string;
   liveTransitionsRomViolations?: number;
   idleYawTurnPassed: boolean;
@@ -2795,6 +2799,16 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         `realRig frustumPoseCount ${rrc.frustumPoseCount} < 22`
       );
     }
+    if (rrc.liveSpeederFrustumPassed !== undefined) {
+      recordRealRig(
+        'liveSpeederFrustum',
+        rrc.liveSpeederFrustumPassed,
+        rrc.liveSpeederFrustumMinZM ?? 0,
+        0.175,
+        'm',
+        `realRig mounted speeder 1P frustum failed (minZ=${rrc.liveSpeederFrustumMinZM}, strad=${rrc.liveSpeederFrustumStraddlingTris})`
+      );
+    }
     if (rrc.liveMaxJointAngVelRadS !== undefined) {
       recordRealRig(
         'liveJointAngVel',
@@ -3162,7 +3176,17 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         rrc.liveTransitionsPassed ? 1 : 0,
         1,
         'bool',
-        `realRig live transitions failed (maxW=${rrc.liveTransitionsMaxJointAngVelRadS}, maxPelStep=${rrc.liveTransitionsMaxPelvisStepM}, worst=${rrc.liveTransitionsWorstJoint}, romViol=${rrc.liveTransitionsRomViolations})`
+        `realRig live transitions failed (maxW=${rrc.liveTransitionsMaxJointAngVelRadS}, maxPelStep=${rrc.liveTransitionsMaxPelvisStepM}, maxEyeStep=${rrc.liveTransitionsMaxEyeStepM}, worst=${rrc.liveTransitionsWorstJoint}, romViol=${rrc.liveTransitionsRomViolations})`
+      );
+    }
+    if (rrc.liveTransitionsMaxEyeStepM !== undefined) {
+      recordRealRig(
+        'liveTransitionsEyeStep',
+        rrc.liveTransitionsMaxEyeStepM <= 0.03,
+        rrc.liveTransitionsMaxEyeStepM,
+        0.03,
+        'm',
+        `realRig liveTransitionsMaxEyeStepM ${rrc.liveTransitionsMaxEyeStepM} > 0.03m`
       );
     }
     if (rrc.handChiralityValid !== undefined) {
@@ -3371,11 +3395,28 @@ export { RAD_TO_DEG };
 
 /** Runs live Three.js pilot rig validation checks against the real sim/render constants. */
 export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
-  const [pilotMod, threeMod, ikHandsMod, parkourMeshesMod] = await Promise.all([
+  const [
+    pilotMod,
+    threeMod,
+    ikHandsMod,
+    parkourMeshesMod,
+    speederSceneMod,
+    encountersMod,
+    regionTerrainMod,
+    hbDynMod,
+    wsDynMod,
+    vehModeMod,
+  ] = await Promise.all([
     import('./pilot3dModel'),
     import('three'),
     import('../cockpit/ikHands'),
     import('../render/surface/parkourMeshes'),
+    import('../render/speederScene'),
+    import('../campaign/encounters'),
+    import('../sim/regionTerrain'),
+    import('../speeders/hoverboardDynamics'),
+    import('../speeders/windsurfDynamics'),
+    import('../sim/vehicleMode'),
   ]);
   const VINE_ROPE_TAIL_EXT_M = parkourMeshesMod.VINE_ROPE_TAIL_EXT_M;
   const VINE_ROPE_RADIUS_M = parkourMeshesMod.VINE_ROPE_RADIUS_M;
@@ -3792,9 +3833,220 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             }
           }
         }
+        // Live mounted createSpeederScene() 1P frustum sweep across real board pitch/roll/carve/heel with main.ts +roll*0.45 / +heel*0.45 camera roll
+        let liveSpeederFrustumMinZM = Infinity;
+        let liveSpeederFrustumStraddlingTris = 0;
+        let mountedSpeederPoseCount = 0;
+        const speederEnc = encountersMod.ENCOUNTERS.find((e) => e.id === 'calibration') ?? encountersMod.ENCOUNTERS[0];
+        const speederTerrain = new regionTerrainMod.RegionTerrain(speederEnc.terrainConfig);
+        const speederScene = speederSceneMod.createSpeederScene();
+        try {
+          speederScene.syncWorld(speederEnc.terrainConfig.biome, speederTerrain, speederEnc.climateConfig, []);
+          const speederGroundY = speederTerrain.heightAt(0, 0);
+          const spTrans = vehModeMod.createEmptyBoardingState();
+          const spCamOut = { active: false, pos: { x: 0, y: 0, z: 0 }, lookAt: { x: 0, y: 0, z: 0 }, fovDeg: 94 };
+          const spEyePos = new threeMod.Vector3();
+          const spCamEuler = new threeMod.Euler(0, 0, 0, 'YXZ');
+          const spCamQuat = new threeMod.Quaternion();
+          const spInvCamQ = new threeMod.Quaternion();
+          const spV0 = new threeMod.Vector3();
+          const spV1 = new threeMod.Vector3();
+          const spV2 = new threeMod.Vector3();
+          const spC0 = new threeMod.Vector3();
+          const spC1 = new threeMod.Vector3();
+          const spC2 = new threeMod.Vector3();
+          let spPilotGroup: typeof model.group | null = null;
+          speederScene.root.traverse((o) => {
+            if (o.name === 'pilot3d_pelvis' && o.parent) {
+              spPilotGroup = o.parent as typeof model.group;
+            }
+          });
+          const spEyePitchesDeg = [-82, -65, -50, -35, -25, -16, -8, -4, 0, 8, 20];
+          const spFovs = [94, 100];
+          const spToCam = (src: typeof spV0, dst: typeof spC0) => {
+            dst.copy(src).sub(spEyePos).applyQuaternion(spInvCamQ);
+            dst.z = -dst.z;
+            return dst;
+          };
+          const scanMountedSpeeder = (
+            isHb: boolean,
+            hbSt: ReturnType<typeof hbDynMod.createHoverboardState>,
+            wsSt: ReturnType<typeof wsDynMod.createWindsurfState>,
+            rollRad: number
+          ) => {
+            mountedSpeederPoseCount++;
+            for (let i = 0; i < 24; i++) {
+              speederScene.update(
+                {
+                  mode: isHb ? 'hoverboard' : 'windsurf',
+                  transition: spTrans,
+                  hoverboard: hbSt,
+                  windsurf: wsSt,
+                  hoverDeployAlpha: isHb ? 1 : 0,
+                  windsurfRigRaiseAlpha: isHb ? 0 : 1,
+                  tierAccentHex: 0x38bdf8,
+                  biome: speederEnc.terrainConfig.biome,
+                  terrain: speederTerrain,
+                  climate: speederEnc.climateConfig,
+                  docks: [],
+                  cameraMode: 'chase',
+                  firstPerson: true,
+                  eyePitchRad: 0,
+                  dt,
+                  simTime: 1 + i * dt,
+                },
+                spCamOut
+              );
+            }
+            for (const pd of spEyePitchesDeg) {
+              const pRad = pd * DEG_TO_RAD;
+              speederScene.update(
+                {
+                  mode: isHb ? 'hoverboard' : 'windsurf',
+                  transition: spTrans,
+                  hoverboard: hbSt,
+                  windsurf: wsSt,
+                  hoverDeployAlpha: isHb ? 1 : 0,
+                  windsurfRigRaiseAlpha: isHb ? 0 : 1,
+                  tierAccentHex: 0x38bdf8,
+                  biome: speederEnc.terrainConfig.biome,
+                  terrain: speederTerrain,
+                  climate: speederEnc.climateConfig,
+                  docks: [],
+                  cameraMode: 'chase',
+                  firstPerson: true,
+                  eyePitchRad: pRad,
+                  dt,
+                  simTime: 2 + Math.abs(pRad),
+                },
+                spCamOut
+              );
+              speederScene.root.updateMatrixWorld(true);
+              speederScene.getFirstPersonEyeWorldPos(spEyePos, pRad);
+              spCamEuler.set(pRad, 0, rollRad * 0.45, 'YXZ');
+              spCamQuat.setFromEuler(spCamEuler);
+              spInvCamQ.copy(spCamQuat).invert();
+              if (!spPilotGroup) {
+                liveSpeederFrustumMinZM = 0;
+                continue;
+              }
+              for (const fovDeg of spFovs) {
+                const tanHalfV = Math.tan(fovDeg * 0.5 * DEG_TO_RAD);
+                const tanHalfH = tanHalfV * (16 / 9);
+                spPilotGroup.traverse((obj) => {
+                  const mesh = obj as {
+                    isMesh?: boolean;
+                    isSkinnedMesh?: boolean;
+                    getVertexPosition?: (idx: number, dst: typeof spV0) => typeof spV0;
+                    visible: boolean;
+                    parent: { visible: boolean; parent: unknown } | null;
+                    name: string;
+                    geometry?: {
+                      getAttribute: (n: string) => { count: number; getX: (i: number) => number; getY: (i: number) => number; getZ: (i: number) => number } | undefined;
+                      index: { count: number; getX: (i: number) => number } | null;
+                    };
+                    matrixWorld: typeof obj.matrixWorld;
+                  };
+                  if (!mesh.isMesh || mesh.name === 'pilot3d_head_shadow_proxy' || mesh.name === 'tool_vfx' || !mesh.geometry) {
+                    return;
+                  }
+                  let p: { visible: boolean; parent: unknown } | null = mesh;
+                  while (p) {
+                    if (!p.visible) return;
+                    p = p.parent as { visible: boolean; parent: unknown } | null;
+                  }
+                  const pa = mesh.geometry.getAttribute('position');
+                  if (!pa) return;
+                  const readV = (idx: number, dst: typeof spV0) => {
+                    if (mesh.isSkinnedMesh && typeof mesh.getVertexPosition === 'function') {
+                      mesh.getVertexPosition(idx, dst).applyMatrix4(mesh.matrixWorld);
+                    } else {
+                      dst.set(pa.getX(idx), pa.getY(idx), pa.getZ(idx)).applyMatrix4(mesh.matrixWorld);
+                    }
+                  };
+                  for (let k = 0; k < pa.count; k++) {
+                    readV(k, spV0);
+                    spToCam(spV0, spC0);
+                    if (spC0.z > 0 && Math.abs(spC0.x) <= spC0.z * tanHalfH && Math.abs(spC0.y) <= spC0.z * tanHalfV && spC0.z < liveSpeederFrustumMinZM) {
+                      liveSpeederFrustumMinZM = spC0.z;
+                    }
+                  }
+                  const ix = mesh.geometry.index;
+                  const triCount = ix ? Math.floor(ix.count / 3) : Math.floor(pa.count / 3);
+                  for (let t = 0; t < triCount; t++) {
+                    readV(ix ? ix.getX(t * 3) : t * 3, spV0);
+                    readV(ix ? ix.getX(t * 3 + 1) : t * 3 + 1, spV1);
+                    readV(ix ? ix.getX(t * 3 + 2) : t * 3 + 2, spV2);
+                    spToCam(spV0, spC0);
+                    spToCam(spV1, spC1);
+                    spToCam(spV2, spC2);
+                    if (Math.min(spC0.z, spC1.z, spC2.z) < nearPlane && Math.max(spC0.z, spC1.z, spC2.z) > nearPlane) {
+                      for (const [a, b] of [
+                        [spC0, spC1],
+                        [spC1, spC2],
+                        [spC2, spC0],
+                      ] as const) {
+                        if ((a.z < nearPlane && b.z >= nearPlane) || (b.z < nearPlane && a.z >= nearPlane)) {
+                          const f = (nearPlane - a.z) / (b.z - a.z);
+                          if (
+                            Math.abs(a.x + (b.x - a.x) * f) <= nearPlane * tanHalfH &&
+                            Math.abs(a.y + (b.y - a.y) * f) <= nearPlane * tanHalfV
+                          ) {
+                            liveSpeederFrustumStraddlingTris++;
+                            break;
+                          }
+                        }
+                      }
+                    }
+                  }
+                });
+              }
+            }
+          };
+          const idleWs = wsDynMod.createWindsurfState({ x: 0, y: speederGroundY + 1, z: 0 }, 0);
+          const idleHb = hbDynMod.createHoverboardState({ x: 0, y: speederGroundY + 1, z: 0 }, 0);
+          for (const pitch of [-0.25, 0.0, 0.35, 0.60]) {
+            for (const roll of [-0.55, 0.55]) {
+              const carve = roll < 0 ? 1 : -1;
+              const hbSt = hbDynMod.createHoverboardState({ x: 0, y: speederGroundY + 1, z: 0 }, 0);
+              hbSt.active = true;
+              hbSt.pitch = pitch;
+              hbSt.roll = roll;
+              hbSt.carveAngle = carve;
+              hbSt.boostLevel = 1.0;
+              hbSt.charge = 1.0;
+              hbSt.vel = { x: 0, y: 0, z: -30 };
+              scanMountedSpeeder(true, hbSt, idleWs, roll);
+            }
+          }
+          for (const sailAngle of [-0.6, 0.6]) {
+            for (const pitch of [-0.20, 0.25]) {
+              for (const heel of [-0.55, 0.55]) {
+                const wsSt = wsDynMod.createWindsurfState({ x: 0, y: speederGroundY + 1, z: 0 }, 0);
+                wsSt.active = true;
+                wsSt.foiling = true;
+                wsSt.isOverWater = true;
+                wsSt.foilHeightM = 0.6;
+                wsSt.sailAngleRad = sailAngle;
+                wsSt.pitchRad = pitch;
+                wsSt.heelRad = heel;
+                wsSt.apparentWindSpeed = 24;
+                wsSt.vel = { x: 0, y: 0, z: -26 };
+                scanMountedSpeeder(false, idleHb, wsSt, heel);
+              }
+            }
+          }
+        } finally {
+          speederScene.dispose();
+        }
+        const liveSpeederFrustumPassed =
+          liveSpeederFrustumMinZM >= 0.175 && liveSpeederFrustumStraddlingTris === 0;
         const eyeClearancePitchCount = sweepPitchesDeg.length;
         const frustumPoseCount =
-          frustumPoses.length + loadedSpeederConfigs.length + toolFrustumKinds.length * toolAimTargets.length;
+          frustumPoses.length +
+          loadedSpeederConfigs.length +
+          mountedSpeederPoseCount +
+          toolFrustumKinds.length * toolAimTargets.length;
 
         // Smooth continuous chest recess (-8° -> -34°): stays visible with monotonic position.z / scale.z
         let chestContinuousRecessPassed = true;
@@ -5770,6 +6022,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
         let liveTransitionsPassed = true;
         let liveTransitionsMaxJointAngVelRadS = 0;
         let liveTransitionsMaxPelvisStepM = 0;
+        let liveTransitionsMaxEyeStepM = 0;
         let liveTransitionsWorstJoint = 'none';
         let liveTransitionsRomViolations = 0;
         const trRig = pilotMod.createPilot3DModel();
@@ -6192,133 +6445,150 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             trV.subVectors(trVC, trVB).normalize();
             return Math.acos(clamp(trU.dot(trV), -1, 1));
           };
-          for (const slopeDeg of [0, -20] as const) {
-            for (const exitPose of ['standing_idle', 'sliding', 'airborne_fall'] as const) {
-              const exitRig = pilotMod.createPilot3DModel();
-              try {
-                const eOfs = createEmptyOnFootState();
-                eOfs.grounded = true;
-                const eAux = createOnFootLocomotionAux();
-                const eCtrl = createEmptyOnFootControl();
-                eCtrl.forward = true;
-                eCtrl.sprint = true;
-                const sRadE = slopeDeg * DEG_TO_RAD;
-                const surfNE = { x: 0, y: Math.cos(sRadE), z: Math.sin(sRadE) };
-                const gAtE = (z: number) => (slopeDeg === 0 ? 0 : -z * Math.tan(sRadE));
-                for (let i = 0; i < 180; i++) {
-                  stepOnFootLocomotion(
-                    eOfs,
-                    eAux,
-                    eCtrl,
-                    {
-                      kind: 'dock',
-                      friction: 1.0,
-                      dragCoeff: 0,
-                      tempC: 18,
-                      groundHeight: gAtE(eOfs.pos.z),
-                      waterHeight: -500,
-                      normal: surfNE,
-                    },
-                    9.81,
-                    trDt
-                  );
-                  exitRig.group.position.set(eOfs.pos.x, eOfs.pos.y, eOfs.pos.z);
-                  exitRig.group.rotation.y = eOfs.yaw;
-                  exitRig.setLocomotionContext({
-                    surfaceGravity: 9.81,
-                    grounded: true,
-                    slopeDeg,
-                    forwardSpeedMps: Math.hypot(eOfs.vel.x, eOfs.vel.z),
-                    footContactL: eOfs.footLockL > 0 ? eOfs.footContactL : null,
-                    footContactR: eOfs.footLockR > 0 ? eOfs.footContactR : null,
-                    footLockL: eOfs.footLockL,
-                    footLockR: eOfs.footLockR,
-                    footNormalL: eOfs.lastSurfaceNormal,
-                    footNormalR: eOfs.lastSurfaceNormal,
-                  });
-                  exitRig.update(eAux.poseKind, { ...baseParams, walkPhase: eOfs.walkPhase }, trDt, i * trDt);
-                }
-                exitRig.group.updateMatrixWorld(true);
-                const ePel = exitRig.group.getObjectByName('pilot3d_pelvis')!;
-                exitPrevPel.copy(ePel.position);
-                exitPrevQ.clear();
-                for (const jN of trJoints) {
-                  exitPrevQ.set(jN, exitRig.group.getObjectByName(jN)!.quaternion.clone());
-                }
-                exitPrevK = [
-                  exitHinge(exitRig.group, 'pilot3d_thigh_l', 'pilot3d_knee_l', 'pilot3d_boot_l'),
-                  exitHinge(exitRig.group, 'pilot3d_thigh_r', 'pilot3d_knee_r', 'pilot3d_boot_r'),
-                  exitHinge(exitRig.group, 'pilot3d_arm_upper_l', 'pilot3d_elbow_l', 'pilot3d_hand_l'),
-                  exitHinge(exitRig.group, 'pilot3d_arm_upper_r', 'pilot3d_elbow_r', 'pilot3d_hand_r'),
-                ];
-                for (let i = 0; i < 60; i++) {
-                  exitRig.setLocomotionContext({
-                    surfaceGravity: 9.81,
-                    grounded: exitPose !== 'airborne_fall',
-                    slopeDeg: exitPose === 'airborne_fall' ? 0 : slopeDeg,
-                    forwardSpeedMps: exitPose === 'standing_idle' ? 0 : 6.0,
-                    footLockL: 0,
-                    footLockR: 0,
-                    footContactL: null,
-                    footContactR: null,
-                  });
-                  exitRig.update(
-                    exitPose,
-                    {
-                      ...baseParams,
-                      crouch: exitPose === 'sliding' ? 0.8 : 0,
-                      airborne: exitPose === 'airborne_fall',
-                    },
-                    trDt,
-                    2 + i * trDt
-                  );
-                  exitRig.group.updateMatrixWorld(true);
-                  const pelStep =
-                    exitPose === 'sliding'
-                      ? Math.hypot(ePel.position.x - exitPrevPel.x, ePel.position.z - exitPrevPel.z)
-                      : ePel.position.distanceTo(exitPrevPel);
-                  if (!Number.isFinite(pelStep)) liveTransitionsPassed = false;
-                  else if (pelStep > liveTransitionsMaxPelvisStepM) liveTransitionsMaxPelvisStepM = pelStep;
-                  exitPrevPel.copy(ePel.position);
-                  const ks = [
-                    exitHinge(exitRig.group, 'pilot3d_thigh_l', 'pilot3d_knee_l', 'pilot3d_boot_l'),
-                    exitHinge(exitRig.group, 'pilot3d_thigh_r', 'pilot3d_knee_r', 'pilot3d_boot_r'),
-                    exitHinge(exitRig.group, 'pilot3d_arm_upper_l', 'pilot3d_elbow_l', 'pilot3d_hand_l'),
-                    exitHinge(exitRig.group, 'pilot3d_arm_upper_r', 'pilot3d_elbow_r', 'pilot3d_hand_r'),
-                  ];
-                  trCheckRom(ks[0], 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
-                  trCheckRom(ks[1], 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
-                  trCheckRom(ks[2], 0, ANATOMICAL_ROM_RAD.elbowFlexMax);
-                  trCheckRom(ks[3], 0, ANATOMICAL_ROM_RAD.elbowFlexMax);
-                  const kNames = ['pilot3d_knee_l', 'pilot3d_knee_r', 'pilot3d_elbow_l', 'pilot3d_elbow_r'] as const;
-                  if (exitPrevK) {
-                    for (let m = 0; m < 4; m++) trRecW(kNames[m], Math.abs(ks[m] - exitPrevK[m]) / trDt);
+          const exitEyeScratch = new threeMod.Vector3();
+          const exitPrevEye = new threeMod.Vector3();
+          for (const warmupTicks of [150, 165, 180, 195] as const) {
+            for (const slopeDeg of [-20, 0, 20] as const) {
+              for (const entryMode of ['walk', 'sprint'] as const) {
+                for (const exitPose of ['standing_idle', 'sliding', 'airborne_fall', 'crouching', 'vaulting'] as const) {
+                  const exitRig = pilotMod.createPilot3DModel();
+                  try {
+                    const eOfs = createEmptyOnFootState();
+                    eOfs.grounded = true;
+                    const eAux = createOnFootLocomotionAux();
+                    const eCtrl = createEmptyOnFootControl();
+                    eCtrl.forward = true;
+                    eCtrl.sprint = entryMode === 'sprint';
+                    if (entryMode === 'walk') eCtrl.moveZ = 0.5;
+                    const sRadE = slopeDeg * DEG_TO_RAD;
+                    const surfNE = { x: 0, y: Math.cos(sRadE), z: Math.sin(sRadE) };
+                    const gAtE = (z: number) => (slopeDeg === 0 ? 0 : -z * Math.tan(sRadE));
+                    for (let i = 0; i < warmupTicks; i++) {
+                      stepOnFootLocomotion(
+                        eOfs,
+                        eAux,
+                        eCtrl,
+                        {
+                          kind: 'dock',
+                          friction: 1.0,
+                          dragCoeff: 0,
+                          tempC: 18,
+                          groundHeight: gAtE(eOfs.pos.z),
+                          waterHeight: -500,
+                          normal: surfNE,
+                        },
+                        9.81,
+                        trDt
+                      );
+                      exitRig.group.position.set(eOfs.pos.x, eOfs.pos.y, eOfs.pos.z);
+                      exitRig.group.rotation.y = eOfs.yaw;
+                      exitRig.setLocomotionContext({
+                        surfaceGravity: 9.81,
+                        grounded: true,
+                        slopeDeg,
+                        forwardSpeedMps: Math.hypot(eOfs.vel.x, eOfs.vel.z),
+                        footContactL: eOfs.footLockL > 0 ? eOfs.footContactL : null,
+                        footContactR: eOfs.footLockR > 0 ? eOfs.footContactR : null,
+                        footLockL: eOfs.footLockL,
+                        footLockR: eOfs.footLockR,
+                        footNormalL: eOfs.lastSurfaceNormal,
+                        footNormalR: eOfs.lastSurfaceNormal,
+                      });
+                      exitRig.update(eAux.poseKind, { ...baseParams, walkPhase: eOfs.walkPhase }, trDt, i * trDt);
+                    }
+                    exitRig.setFirstPersonMode(true);
+                    exitRig.group.updateMatrixWorld(true);
+                    const ePel = exitRig.group.getObjectByName('pilot3d_pelvis')!;
+                    exitPrevPel.copy(ePel.position);
+                    exitRig.getFirstPersonEyeWorldPos(exitPrevEye, 0).sub(exitRig.group.position);
+                    exitPrevQ.clear();
+                    for (const jN of trJoints) {
+                      exitPrevQ.set(jN, exitRig.group.getObjectByName(jN)!.quaternion.clone());
+                    }
+                    exitPrevK = [
+                      exitHinge(exitRig.group, 'pilot3d_thigh_l', 'pilot3d_knee_l', 'pilot3d_boot_l'),
+                      exitHinge(exitRig.group, 'pilot3d_thigh_r', 'pilot3d_knee_r', 'pilot3d_boot_r'),
+                      exitHinge(exitRig.group, 'pilot3d_arm_upper_l', 'pilot3d_elbow_l', 'pilot3d_hand_l'),
+                      exitHinge(exitRig.group, 'pilot3d_arm_upper_r', 'pilot3d_elbow_r', 'pilot3d_hand_r'),
+                    ];
+                    for (let i = 0; i < 60; i++) {
+                      exitRig.setLocomotionContext({
+                        surfaceGravity: 9.81,
+                        grounded: exitPose !== 'airborne_fall' && exitPose !== 'vaulting',
+                        slopeDeg: exitPose === 'airborne_fall' ? 0 : slopeDeg,
+                        forwardSpeedMps: exitPose === 'standing_idle' ? 0 : 6.0,
+                        footLockL: 0,
+                        footLockR: 0,
+                        footContactL: null,
+                        footContactR: null,
+                      });
+                      exitRig.update(
+                        exitPose,
+                        {
+                          ...baseParams,
+                          crouch: exitPose === 'sliding' ? 0.8 : exitPose === 'crouching' ? 0.55 : 0,
+                          airborne: exitPose === 'airborne_fall' || exitPose === 'vaulting',
+                        },
+                        trDt,
+                        2 + i * trDt
+                      );
+                      exitRig.group.updateMatrixWorld(true);
+                      const pelStep =
+                        exitPose === 'sliding'
+                          ? Math.hypot(ePel.position.x - exitPrevPel.x, ePel.position.z - exitPrevPel.z)
+                          : ePel.position.distanceTo(exitPrevPel);
+                      if (!Number.isFinite(pelStep)) liveTransitionsPassed = false;
+                      else if (pelStep > liveTransitionsMaxPelvisStepM) liveTransitionsMaxPelvisStepM = pelStep;
+                      exitPrevPel.copy(ePel.position);
+                      exitRig.getFirstPersonEyeWorldPos(exitEyeScratch, 0).sub(exitRig.group.position);
+                      if (exitPose !== 'sliding') {
+                        const eyeStep = exitEyeScratch.distanceTo(exitPrevEye);
+                        if (!Number.isFinite(eyeStep)) liveTransitionsPassed = false;
+                        else if (eyeStep > liveTransitionsMaxEyeStepM) liveTransitionsMaxEyeStepM = eyeStep;
+                      }
+                      exitPrevEye.copy(exitEyeScratch);
+                      const ks = [
+                        exitHinge(exitRig.group, 'pilot3d_thigh_l', 'pilot3d_knee_l', 'pilot3d_boot_l'),
+                        exitHinge(exitRig.group, 'pilot3d_thigh_r', 'pilot3d_knee_r', 'pilot3d_boot_r'),
+                        exitHinge(exitRig.group, 'pilot3d_arm_upper_l', 'pilot3d_elbow_l', 'pilot3d_hand_l'),
+                        exitHinge(exitRig.group, 'pilot3d_arm_upper_r', 'pilot3d_elbow_r', 'pilot3d_hand_r'),
+                      ];
+                      trCheckRom(ks[0], 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
+                      trCheckRom(ks[1], 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
+                      trCheckRom(ks[2], 0, ANATOMICAL_ROM_RAD.elbowFlexMax);
+                      trCheckRom(ks[3], 0, ANATOMICAL_ROM_RAD.elbowFlexMax);
+                      const kNames = ['pilot3d_knee_l', 'pilot3d_knee_r', 'pilot3d_elbow_l', 'pilot3d_elbow_r'] as const;
+                      if (exitPrevK) {
+                        for (let m = 0; m < 4; m++) trRecW(kNames[m], Math.abs(ks[m] - exitPrevK[m]) / trDt);
+                      }
+                      exitPrevK = ks;
+                      for (const jN of trJoints) {
+                        const q = exitRig.group.getObjectByName(jN)!.quaternion;
+                        const prev = exitPrevQ.get(jN)!;
+                        trRecW(jN, (2 * Math.acos(clamp(Math.abs(q.dot(prev)), 0, 1))) / trDt);
+                        prev.copy(q);
+                      }
+                      const lum = exitRig.group.getObjectByName('pilot3d_lumbar')!;
+                      const tho = exitRig.group.getObjectByName('pilot3d_thoracic')!;
+                      trCheckRom(lum.rotation.x, -ANATOMICAL_ROM_RAD.lumbarFlexMax, ANATOMICAL_ROM_RAD.lumbarExtMax);
+                      trCheckRom(lum.rotation.y, -ANATOMICAL_ROM_RAD.lumbarYawMax, ANATOMICAL_ROM_RAD.lumbarYawMax);
+                      trCheckRom(lum.rotation.z, -ANATOMICAL_ROM_RAD.lumbarLateralMax, ANATOMICAL_ROM_RAD.lumbarLateralMax);
+                      trCheckRom(tho.rotation.x, -ANATOMICAL_ROM_RAD.thoracicFlexMax, ANATOMICAL_ROM_RAD.thoracicExtMax);
+                      trCheckRom(tho.rotation.y, -ANATOMICAL_ROM_RAD.thoracicYawMax, ANATOMICAL_ROM_RAD.thoracicYawMax);
+                      trCheckRom(tho.rotation.z, -ANATOMICAL_ROM_RAD.thoracicLateralMax, ANATOMICAL_ROM_RAD.thoracicLateralMax);
+                    }
+                  } finally {
+                    exitRig.dispose();
                   }
-                  exitPrevK = ks;
-                  for (const jN of trJoints) {
-                    const q = exitRig.group.getObjectByName(jN)!.quaternion;
-                    const prev = exitPrevQ.get(jN)!;
-                    trRecW(jN, (2 * Math.acos(clamp(Math.abs(q.dot(prev)), 0, 1))) / trDt);
-                    prev.copy(q);
-                  }
-                  const lum = exitRig.group.getObjectByName('pilot3d_lumbar')!;
-                  const tho = exitRig.group.getObjectByName('pilot3d_thoracic')!;
-                  trCheckRom(lum.rotation.x, -ANATOMICAL_ROM_RAD.lumbarFlexMax, ANATOMICAL_ROM_RAD.lumbarExtMax);
-                  trCheckRom(lum.rotation.y, -ANATOMICAL_ROM_RAD.lumbarYawMax, ANATOMICAL_ROM_RAD.lumbarYawMax);
-                  trCheckRom(lum.rotation.z, -ANATOMICAL_ROM_RAD.lumbarLateralMax, ANATOMICAL_ROM_RAD.lumbarLateralMax);
-                  trCheckRom(tho.rotation.x, -ANATOMICAL_ROM_RAD.thoracicFlexMax, ANATOMICAL_ROM_RAD.thoracicExtMax);
-                  trCheckRom(tho.rotation.y, -ANATOMICAL_ROM_RAD.thoracicYawMax, ANATOMICAL_ROM_RAD.thoracicYawMax);
-                  trCheckRom(tho.rotation.z, -ANATOMICAL_ROM_RAD.thoracicLateralMax, ANATOMICAL_ROM_RAD.thoracicLateralMax);
                 }
-              } finally {
-                exitRig.dispose();
               }
             }
           }
           if (
             liveTransitionsMaxJointAngVelRadS > 24.0 ||
             liveTransitionsRomViolations > 0 ||
-            liveTransitionsMaxPelvisStepM > 0.025
+            liveTransitionsMaxPelvisStepM > 0.025 ||
+            liveTransitionsMaxEyeStepM > 0.03
           ) {
             liveTransitionsPassed = false;
           }
@@ -6410,6 +6680,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
             minEyeClearanceM >= 0.175 &&
             nearPlaneStraddlingTris === 0 &&
             frustumPoseCount >= 22 &&
+            liveSpeederFrustumPassed &&
             chestContinuousRecessPassed &&
             shaderMacrosValid &&
             independentIndexPivots &&
@@ -6502,6 +6773,9 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           eyeClearancePitchCount,
           nearPlaneStraddlingTris,
           frustumPoseCount,
+          liveSpeederFrustumPassed,
+          liveSpeederFrustumMinZM: roundMetric(liveSpeederFrustumMinZM),
+          liveSpeederFrustumStraddlingTris,
           chestContinuousRecessPassed,
           shaderMacrosValid,
           independentIndexPivots,
@@ -6557,6 +6831,7 @@ export async function runRealRigChecks(): Promise<RealRigChecksSummary> {
           liveTransitionsPassed,
           liveTransitionsMaxJointAngVelRadS: roundMetric(liveTransitionsMaxJointAngVelRadS),
           liveTransitionsMaxPelvisStepM: roundMetric(liveTransitionsMaxPelvisStepM),
+          liveTransitionsMaxEyeStepM: roundMetric(liveTransitionsMaxEyeStepM),
           liveTransitionsWorstJoint,
           liveTransitionsRomViolations,
           idleYawTurnPassed,

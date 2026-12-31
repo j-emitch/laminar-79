@@ -991,6 +991,7 @@ export function batchStaticSubtree(
         stillReferenced.add(geo);
       }
     });
+    const disposedSet = new Set<THREE.BufferGeometry>();
     for (const geo of replacedGeometries) {
       if (
         stillReferenced.has(geo) ||
@@ -1000,6 +1001,24 @@ export function batchStaticSubtree(
         continue;
       }
       geo.dispose();
+      disposedSet.add(geo);
+    }
+    if (disposedSet.size > 0 && disposableGeometries) {
+      if (disposableGeometries instanceof Set) {
+        for (const geo of disposedSet) {
+          disposableGeometries.delete(geo);
+        }
+      } else {
+        let write = 0;
+        for (let i = 0; i < disposableGeometries.length; i++) {
+          const item = disposableGeometries[i];
+          if (disposedSet.has(item as THREE.BufferGeometry)) {
+            continue;
+          }
+          disposableGeometries[write++] = item;
+        }
+        disposableGeometries.length = write;
+      }
     }
   }
 

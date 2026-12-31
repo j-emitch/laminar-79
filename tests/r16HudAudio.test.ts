@@ -323,7 +323,7 @@ describe('R16 mirror-clear HUD scaling, compound mode hints, contrast, toast dis
     expect(setPropertySpy).toHaveBeenCalledTimes(1);
 
     // Verify marker exclusion alertSafeY tracks lastAlertTopPct (38.2 + 5.5 = 43.7%;
-    // hero 38.2 + 16.0 = 54.2% + full topExtent 14 = 404 > glareshield 393.3 -> lateral clearance past 0.80*w)
+    // hero 38.2 + 17.5 = 55.7% + full topExtent 14 = 415 > glareshield 393.3 -> lateral clearance past 0.80*w)
     const internal = hud as unknown as {
       lastAlertTopPct: number;
       lastDirVis: boolean;

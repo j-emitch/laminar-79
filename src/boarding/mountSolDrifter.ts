@@ -383,7 +383,7 @@ export function computeSolDrifterKeyframes(
 export function createSolDrifterMount(): CraftMountSequence {
   const pbr = getSafePbrMaps();
   const weatheringUniforms = createCraftWeatheringUniforms();
-  const exterior = createSolExterior({ weatheringUniforms, pbrMaps: pbr });
+  const exterior = createSolExterior({ weatheringUniforms, pbrMaps: pbr ?? undefined });
 
   const exteriorEmissiveMats: THREE.MeshStandardMaterial[] = [];
   enforceMountPbrAndRenderOrder(exterior.group, exteriorEmissiveMats);

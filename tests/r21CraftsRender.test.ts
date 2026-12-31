@@ -151,6 +151,34 @@ describe('Round 21 crafts, snow/cloud clamp, scenic abort, secret climate & Mach
     }
   });
 
+  it('(a2) createSolDrifterMount retains all 3 solTex DataTexture normalMaps in bare Node (no 2D canvas)', () => {
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    if (prevDocument) {
+      delete (globalThis as { document?: unknown }).document;
+    }
+    try {
+      const mount = createSolDrifterMount();
+      const group = mount.visual.group;
+      const mats = collectUniqueMaterials(group);
+      let normalMapCount = 0;
+      for (const m of mats) {
+        if (m instanceof THREE.MeshStandardMaterial && m.normalMap) {
+          expect(m.normalMap).toBeInstanceOf(THREE.DataTexture);
+          expect(m.roughness).toBe(1.0);
+          normalMapCount++;
+        }
+      }
+      expect(normalMapCount).toBe(3);
+
+      mount.visual.dispose();
+      mount.visual.dispose();
+    } finally {
+      if (prevDocument) {
+        Object.defineProperty(globalThis, 'document', prevDocument);
+      }
+    }
+  });
+
   it('(b) mountChronosDart and mountVelvetSaucer hardware share craft-weather-pbr-v1 cache key', () => {
     const chronos = createChronosDartMount();
     const chronosMats = collectUniqueMaterials(chronos.visual.group);

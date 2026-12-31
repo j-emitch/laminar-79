@@ -4621,7 +4621,7 @@ export class FlightHud {
 
   private getAlertFloorBaseY(h: number, heroActive: boolean): number {
     return heroActive
-      ? Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))
+      ? Math.max(346, Math.round(h * ((this.lastAlertTopPct + 17.5) / 100)))
       : Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)));
   }
 

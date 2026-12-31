@@ -253,9 +253,14 @@ describe('Round 17 Wave 17A vine rope tail, 3D forearm clearance, lab parity, sc
     expect(rrc.passed).toBe(true);
     expect(rrc.totalDrawables).toBeLessThanOrEqual(36);
     expect(rrc.minEyeClearanceM).toBeGreaterThanOrEqual(0.175);
-    // Matches locomotionLab.ts <= 24.0 rad/s gate across the expanded 13-regime matrix (incl. Pelagia ±20° & Orion -20° sprints; all 10 prior regimes stay <= 22.803 rad/s).
-    expect(rrc.liveMaxJointAngVelRadS).toBeLessThanOrEqual(24.0);
+    // Matches expanded 13-regime matrix with downhill low-g stance compliance (Pelagia/Orion -20° sprints well under 23.5 rad/s).
+    expect(rrc.liveMaxJointAngVelRadS).toBeLessThanOrEqual(23.5);
     expect(rrc.frustumPoseCount).toBeGreaterThanOrEqual(23);
+    expect(rrc.liveSpeederFrustumPassed).toBe(true);
+    expect(rrc.liveSpeederFrustumMinZM).toBeGreaterThanOrEqual(0.175);
+    expect(rrc.liveSpeederFrustumStraddlingTris).toBe(0);
+    expect(rrc.liveTransitionsMaxPelvisStepM).toBeLessThanOrEqual(0.025);
+    expect(rrc.liveTransitionsMaxEyeStepM).toBeLessThanOrEqual(0.03);
     expect(rrc.nearPlaneStraddlingTris).toBe(0);
     expect(rrc.liveRomViolations).toBe(0);
     expect(rrc.vineHandOverlapCount).toBe(0);
@@ -270,6 +275,8 @@ describe('Round 17 Wave 17A vine rope tail, 3D forearm clearance, lab parity, sc
       realRigChecks: {
         ...rrc,
         frustumPoseCount: 20,
+        liveSpeederFrustumPassed: false,
+        liveTransitionsMaxEyeStepM: 0.045,
         vineMinHandToOppForeM: 0.012,
         vineMinHandToOppForeSurfaceM: 0.004,
         scarfRootVisibilityPassed: false,
@@ -280,13 +287,15 @@ describe('Round 17 Wave 17A vine rope tail, 3D forearm clearance, lab parity, sc
     expect(badReport.failures.map((f) => f.check)).toEqual(
       expect.arrayContaining([
         'frustumPoseCount',
+        'liveSpeederFrustum',
+        'liveTransitionsEyeStep',
         'vineMinHandToOppForeM',
         'vineMinHandToOppForeSurfaceM',
         'scarfRootVisibility',
         'swimStroke',
       ])
     );
-  }, 45_000);
+  }, 60_000);
 
   it('twists scarf ribbon continuously from root clasp for rear 3P & profile readability with alternating freestyle crawl swim', () => {
     const rig = createPilot3DModel();

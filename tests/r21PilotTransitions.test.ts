@@ -9,10 +9,16 @@ import {
   stepOnFootLocomotion,
 } from '../src/sim/onFootLocomotion';
 import {
+  createEmptyBoardingState,
   createEmptyOnFootControl,
   createEmptyOnFootState,
   type Pilot3DPoseKind,
 } from '../src/sim/vehicleMode';
+import { ENCOUNTERS } from '../src/campaign/encounters';
+import { createSpeederScene, type SpeederSceneCameraOut } from '../src/render/speederScene';
+import { RegionTerrain } from '../src/sim/regionTerrain';
+import { createHoverboardState } from '../src/speeders/hoverboardDynamics';
+import { createWindsurfState } from '../src/speeders/windsurfDynamics';
 
 const DEG_TO_RAD = Math.PI / 180;
 const ROM_EPS = 1e-4;
@@ -261,6 +267,7 @@ function measureGaitExit(
   slopeDeg: number,
   entryMode: 'walk' | 'sprint',
   exitPose: Pilot3DPoseKind,
+  warmupTicks = 180,
 ) {
   const rig = createPilot3DModel();
   const ofs = createEmptyOnFootState();
@@ -297,7 +304,7 @@ function measureGaitExit(
   let romViol = 0;
 
   try {
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < warmupTicks; i++) {
       stepOnFootLocomotion(
         ofs,
         aux,
@@ -520,32 +527,33 @@ function sweepSpeeder1P(
 }
 
 describe('Round 21 pilot gait exits, low-g slopes & real speederScene 1P clearance', () => {
-  it('eliminates cyclic-gait exit pelvis teleport across -20/-15/-10/0 deg sprint & walk exits', () => {
-    for (const slopeDeg of [-20, -15, -10, 0] as const) {
-      for (const exitPose of ['standing_idle', 'sliding', 'airborne_fall', 'crouching'] as const) {
-        const res = measureGaitExit(slopeDeg, 'sprint', exitPose);
-        if (exitPose === 'sliding') {
-          // sliding drops pelvis rapidly (blendRate -42) for 100ms slide framing; horizontal Z/X offset must not teleport
-          expect(res.maxPelHorizStep, `${slopeDeg}deg sprint->sliding horiz step`).toBeLessThanOrEqual(0.025);
-        } else {
-          expect(res.maxPelStep, `${slopeDeg}deg sprint->${exitPose} pel step`).toBeLessThanOrEqual(0.025);
+  it('eliminates cyclic-gait exit pelvis & 1P eye teleports across multi-phase -20/0/+20 deg walk & sprint exits', () => {
+    for (const warmupTicks of [150, 165, 180, 195] as const) {
+      for (const slopeDeg of [-20, 0, 20] as const) {
+        for (const entryMode of ['walk', 'sprint'] as const) {
+          for (const exitPose of ['standing_idle', 'sliding', 'airborne_fall', 'crouching', 'vaulting'] as const) {
+            const res = measureGaitExit(slopeDeg, entryMode, exitPose, warmupTicks);
+            if (exitPose === 'sliding') {
+              // sliding drops/reclines pelvis rapidly for 100ms slide framing; horizontal Z/X offset must not teleport
+              expect(res.maxPelHorizStep, `t=${warmupTicks} ${slopeDeg}deg ${entryMode}->sliding horiz step`).toBeLessThanOrEqual(0.025);
+            } else {
+              expect(res.maxPelStep, `t=${warmupTicks} ${slopeDeg}deg ${entryMode}->${exitPose} pel step`).toBeLessThanOrEqual(0.025);
+              expect(res.maxEyeStep, `t=${warmupTicks} ${slopeDeg}deg ${entryMode}->${exitPose} eye step`).toBeLessThanOrEqual(0.03);
+            }
+            expect(res.maxJointAngVel, `t=${warmupTicks} ${slopeDeg}deg ${entryMode}->${exitPose} w (${res.worstJoint})`).toBeLessThanOrEqual(24.0);
+            expect(res.romViol, `t=${warmupTicks} ${slopeDeg}deg ${entryMode}->${exitPose} rom`).toBe(0);
+          }
         }
-        expect(res.maxJointAngVel, `${slopeDeg}deg sprint->${exitPose} w (${res.worstJoint})`).toBeLessThanOrEqual(24.0);
-        expect(res.romViol, `${slopeDeg}deg sprint->${exitPose} rom`).toBe(0);
       }
-      const walkExit = measureGaitExit(slopeDeg, 'walk', 'standing_idle');
-      expect(walkExit.maxPelStep, `${slopeDeg}deg walk->idle pel step`).toBeLessThanOrEqual(0.025);
-      expect(walkExit.maxJointAngVel, `${slopeDeg}deg walk->idle w (${walkExit.worstJoint})`).toBeLessThanOrEqual(24.0);
-      expect(walkExit.romViol, `${slopeDeg}deg walk->idle rom`).toBe(0);
     }
-  }, 15_000);
+  }, 45_000);
 
-  it('keeps Pelagia (5.60) and Orion (6.67) +/-10..20 deg walk, jog & sprint <= 24.0 rad/s with clean stance contact', () => {
+  it('keeps Pelagia (5.60) and Orion (6.67) +/-10..20 deg walk, jog & sprint <= 23.5 rad/s with clean stance contact', () => {
     for (const [label, g] of [['Pelagia', 5.6], ['Orion', 6.67]] as const) {
       for (const slopeDeg of [-20, -15, -10, 10, 15, 20] as const) {
         for (const mode of ['walk', 'jog', 'sprint'] as const) {
           const res = measureTreadmill(mode, g, slopeDeg);
-          expect(res.maxJointAngVel, `${label} ${slopeDeg}deg ${mode} (${res.worstJoint})`).toBeLessThanOrEqual(24.0);
+          expect(res.maxJointAngVel, `${label} ${slopeDeg}deg ${mode} (${res.worstJoint})`).toBeLessThanOrEqual(23.5);
           expect(res.romViol, `${label} ${slopeDeg}deg ${mode} rom`).toBe(0);
           expect(res.maxSlide, `${label} ${slopeDeg}deg ${mode} slide`).toBeLessThan(0.015);
           expect(res.maxSkate, `${label} ${slopeDeg}deg ${mode} skate`).toBeLessThan(0.35);
@@ -638,4 +646,211 @@ describe('Round 21 pilot gait exits, low-g slopes & real speederScene 1P clearan
       }
     }
   }, 30_000);
+
+  it('keeps live mounted createSpeederScene() 1P clearance >= 0.178 m with 0 straddling tris under real roll/pitch (+roll*0.45 camera)', () => {
+    const enc = ENCOUNTERS.find((e) => e.id === 'calibration')!;
+    const terrain = new RegionTerrain(enc.terrainConfig);
+    const scene = createSpeederScene();
+    scene.syncWorld(enc.terrainConfig.biome, terrain, enc.climateConfig, []);
+    const groundY = terrain.heightAt(0, 0);
+    const trans = createEmptyBoardingState();
+    const camOut: SpeederSceneCameraOut = {
+      active: false,
+      pos: { x: 0, y: 0, z: 0 },
+      lookAt: { x: 0, y: 0, z: 0 },
+      fovDeg: 94,
+    };
+    const eyePos = new THREE.Vector3();
+    const camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    const camQuat = new THREE.Quaternion();
+    const invCamQuat = new THREE.Quaternion();
+    const v0 = new THREE.Vector3();
+    const v1 = new THREE.Vector3();
+    const v2 = new THREE.Vector3();
+    const c0 = new THREE.Vector3();
+    const c1 = new THREE.Vector3();
+    const c2 = new THREE.Vector3();
+    const nearPlane = ON_FOOT_NEAR_PLANE_M;
+    const dt = 1 / 60;
+    let pilotGroup: THREE.Object3D | null = null;
+    scene.root.traverse((o) => {
+      if (o.name === 'pilot3d_pelvis' && o.parent) pilotGroup = o.parent;
+    });
+    expect(pilotGroup).not.toBeNull();
+
+    const toCam = (src: THREE.Vector3, dst: THREE.Vector3) => {
+      dst.copy(src).sub(eyePos).applyQuaternion(invCamQuat);
+      dst.z = -dst.z;
+      return dst;
+    };
+
+    const eyePitchesDeg = [-82, -65, -50, -35, -25, -16, -8, -4, 0, 8, 20];
+    const fovs = [86, 94, 100];
+    const idleWs = createWindsurfState({ x: 0, y: groundY + 1, z: 0 }, 0);
+    const idleHb = createHoverboardState({ x: 0, y: groundY + 1, z: 0 }, 0);
+
+    const checkMounted = (
+      label: string,
+      isHb: boolean,
+      hb: ReturnType<typeof createHoverboardState>,
+      ws: ReturnType<typeof createWindsurfState>,
+      rollRad: number,
+    ) => {
+      for (let i = 0; i < 30; i++) {
+        scene.update(
+          {
+            mode: isHb ? 'hoverboard' : 'windsurf',
+            transition: trans,
+            hoverboard: hb,
+            windsurf: ws,
+            hoverDeployAlpha: isHb ? 1 : 0,
+            windsurfRigRaiseAlpha: isHb ? 0 : 1,
+            tierAccentHex: 0x38bdf8,
+            biome: enc.terrainConfig.biome,
+            terrain,
+            climate: enc.climateConfig,
+            docks: [],
+            cameraMode: 'chase',
+            firstPerson: true,
+            eyePitchRad: 0,
+            dt,
+            simTime: 1 + i * dt,
+          },
+          camOut,
+        );
+      }
+      for (const pd of eyePitchesDeg) {
+        const pRad = pd * DEG_TO_RAD;
+        scene.update(
+          {
+            mode: isHb ? 'hoverboard' : 'windsurf',
+            transition: trans,
+            hoverboard: hb,
+            windsurf: ws,
+            hoverDeployAlpha: isHb ? 1 : 0,
+            windsurfRigRaiseAlpha: isHb ? 0 : 1,
+            tierAccentHex: 0x38bdf8,
+            biome: enc.terrainConfig.biome,
+            terrain,
+            climate: enc.climateConfig,
+            docks: [],
+            cameraMode: 'chase',
+            firstPerson: true,
+            eyePitchRad: pRad,
+            dt,
+            simTime: 2 + Math.abs(pRad),
+          },
+          camOut,
+        );
+        scene.root.updateMatrixWorld(true);
+        scene.getFirstPersonEyeWorldPos(eyePos, pRad);
+        // Matches src/main.ts positive-sign camera roll (+hb.roll * 0.45 / +ws.heelRad * 0.45)
+        camEuler.set(pRad, 0, rollRad * 0.45, 'YXZ');
+        camQuat.setFromEuler(camEuler);
+        invCamQuat.copy(camQuat).invert();
+        for (const fovDeg of fovs) {
+          const tanHalfV = Math.tan(fovDeg * 0.5 * DEG_TO_RAD);
+          const tanHalfH = tanHalfV * (16 / 9);
+          let minZ = Infinity;
+          let strad = 0;
+          pilotGroup!.traverse((obj) => {
+            const mesh = obj as THREE.Mesh & {
+              getVertexPosition?: (idx: number, dst: THREE.Vector3) => THREE.Vector3;
+            };
+            if (!mesh.isMesh || mesh.name === 'pilot3d_head_shadow_proxy' || mesh.name === 'tool_vfx' || !mesh.geometry) {
+              return;
+            }
+            let p: THREE.Object3D | null = mesh;
+            while (p) {
+              if (!p.visible) return;
+              p = p.parent;
+            }
+            const pa = mesh.geometry.getAttribute('position');
+            if (!pa) return;
+            const readV = (idx: number, dst: THREE.Vector3) => {
+              if ((mesh as THREE.SkinnedMesh).isSkinnedMesh && typeof mesh.getVertexPosition === 'function') {
+                mesh.getVertexPosition(idx, dst).applyMatrix4(mesh.matrixWorld);
+              } else {
+                dst.set(pa.getX(idx), pa.getY(idx), pa.getZ(idx)).applyMatrix4(mesh.matrixWorld);
+              }
+            };
+            for (let k = 0; k < pa.count; k++) {
+              readV(k, v0);
+              toCam(v0, c0);
+              if (c0.z > 0 && Math.abs(c0.x) <= c0.z * tanHalfH && Math.abs(c0.y) <= c0.z * tanHalfV && c0.z < minZ) {
+                minZ = c0.z;
+              }
+            }
+            const ix = mesh.geometry.index;
+            const triCount = ix ? Math.floor(ix.count / 3) : Math.floor(pa.count / 3);
+            for (let t = 0; t < triCount; t++) {
+              readV(ix ? ix.getX(t * 3) : t * 3, v0);
+              readV(ix ? ix.getX(t * 3 + 1) : t * 3 + 1, v1);
+              readV(ix ? ix.getX(t * 3 + 2) : t * 3 + 2, v2);
+              toCam(v0, c0);
+              toCam(v1, c1);
+              toCam(v2, c2);
+              if (Math.min(c0.z, c1.z, c2.z) < nearPlane && Math.max(c0.z, c1.z, c2.z) > nearPlane) {
+                for (const [a, b] of [
+                  [c0, c1],
+                  [c1, c2],
+                  [c2, c0],
+                ] as const) {
+                  if ((a.z < nearPlane && b.z >= nearPlane) || (b.z < nearPlane && a.z >= nearPlane)) {
+                    const f = (nearPlane - a.z) / (b.z - a.z);
+                    if (
+                      Math.abs(a.x + (b.x - a.x) * f) <= nearPlane * tanHalfH &&
+                      Math.abs(a.y + (b.y - a.y) * f) <= nearPlane * tanHalfV
+                    ) {
+                      strad++;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+          });
+          expect(minZ, `${label} eyeP=${pd} fov=${fovDeg}`).toBeGreaterThanOrEqual(0.178);
+          expect(strad, `${label} eyeP=${pd} fov=${fovDeg} strad`).toBe(0);
+        }
+      }
+    };
+
+    try {
+      for (const pitch of [-0.25, 0.0, 0.35, 0.60]) {
+        for (const roll of [-0.55, 0.55]) {
+          for (const carve of [-1, 1]) {
+            const hb = createHoverboardState({ x: 0, y: groundY + 1, z: 0 }, 0);
+            hb.active = true;
+            hb.pitch = pitch;
+            hb.roll = roll;
+            hb.carveAngle = carve;
+            hb.boostLevel = 1.0;
+            hb.charge = 1.0;
+            hb.vel = { x: 0, y: 0, z: -30 };
+            checkMounted(`hb p=${pitch} r=${roll} c=${carve}`, true, hb, idleWs, roll);
+          }
+        }
+      }
+      for (const sailAngle of [-0.6, 0.6]) {
+        for (const pitch of [-0.20, 0.25]) {
+          for (const heel of [-0.55, 0.55]) {
+            const ws = createWindsurfState({ x: 0, y: groundY + 1, z: 0 }, 0);
+            ws.active = true;
+            ws.foiling = true;
+            ws.isOverWater = true;
+            ws.foilHeightM = 0.6;
+            ws.sailAngleRad = sailAngle;
+            ws.pitchRad = pitch;
+            ws.heelRad = heel;
+            ws.apparentWindSpeed = 24;
+            ws.vel = { x: 0, y: 0, z: -26 };
+            checkMounted(`ws s=${sailAngle} p=${pitch} h=${heel}`, false, idleHb, ws, heel);
+          }
+        }
+      }
+    } finally {
+      scene.dispose();
+    }
+  }, 60_000);
 });

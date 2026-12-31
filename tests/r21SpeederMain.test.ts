@@ -160,11 +160,20 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
       }
     );
 
-    const makeState = (mode: VehicleMode, camMode: 'first_person' | 'chase', lookPitch: number) => {
+    const makeState = (
+      mode: VehicleMode,
+      camMode: 'first_person' | 'chase',
+      lookPitch: number,
+      hbRoll = 0,
+      wsHeelRad = 0
+    ) => {
       const order: string[] = [];
       let pitchAtUpdate: number | undefined;
       let eyePitchArg: number | undefined;
       const sp: Record<string, unknown> = {};
+      const applyCameraBlendAndOverride = vi.fn();
+      const onFootCamEuler = new THREE.Euler();
+      const speederCamQuatScratch = new THREE.Quaternion();
       const state: Record<string, unknown> = {
         sim: {
           simTime: 2.0,
@@ -173,8 +182,8 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
           encounter: { hudDisabledPureFlow: false },
           getPlayer: () => ({ tier: 1, aero: { agsmActive: false, agl: 0 }, pos: { x: 0, y: 0, z: 0 } }),
           getVehicleMode: () => mode,
-          getHoverboardState: () => ({ pos: { x: 0, y: 1, z: 0 }, vel: { x: 0, y: 0, z: 0 }, yaw: 0, roll: 0 }),
-          getWindsurfState: () => ({ pos: { x: 0, y: 1, z: 0 }, vel: { x: 0, y: 0, z: 0 }, headingRad: 0, heelRad: 0 }),
+          getHoverboardState: () => ({ pos: { x: 0, y: 1, z: 0 }, vel: { x: 0, y: 0, z: 0 }, yaw: 0, roll: hbRoll }),
+          getWindsurfState: () => ({ pos: { x: 0, y: 1, z: 0 }, vel: { x: 0, y: 0, z: 0 }, headingRad: 0, heelRad: wsHeelRad }),
           getSpeederPropRuntime: () => null,
           getLandingDocks: () => [],
           getOnFootState: () => ({ pos: { x: 0, y: 0, z: 0 } }),
@@ -201,8 +210,8 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
         speederEyeScratch: new THREE.Vector3(),
         onFootCamPosScratch: { x: 0, y: 0, z: 0 },
         onFootCamLookAtScratch: { x: 0, y: 0, z: 0 },
-        onFootCamEuler: new THREE.Euler(),
-        speederCamQuatScratch: new THREE.Quaternion(),
+        onFootCamEuler,
+        speederCamQuatScratch,
         visorTelemetryScratch: {},
         camBlendActive: false,
         pendingSpeederFpEnter: false,
@@ -229,11 +238,19 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
         },
         hud: { updateOnFootHud: vi.fn(), updateSpeederHud: vi.fn() },
         audio: { setSlideScrape: vi.fn() },
-        applyCameraBlendAndOverride: vi.fn(),
+        applyCameraBlendAndOverride,
       };
       return {
         state,
-        getResults: () => ({ order, pitchAtUpdate, eyePitchArg, spEyePitch: sp.eyePitchRad }),
+        getResults: () => ({
+          order,
+          pitchAtUpdate,
+          eyePitchArg,
+          spEyePitch: sp.eyePitchRad,
+          rollArg: applyCameraBlendAndOverride.mock.calls[0]?.[3] as number | undefined,
+          eulerZ: onFootCamEuler.z,
+          quat: speederCamQuatScratch,
+        }),
       };
     };
 
@@ -249,6 +266,46 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
     fn.call(wsNeutral.state, 1 / 60, 1);
     expect(wsNeutral.getResults().pitchAtUpdate).toBeCloseTo(-0.12, 6);
     expect(wsNeutral.getResults().eyePitchArg).toBe(wsNeutral.getResults().pitchAtUpdate);
+
+    // Positive-sign 1P camera roll matches hoverboard deckPivot (+roll) and windsurf boardPivot (+heel) Z tilt
+    const hbRollPos = makeState('hoverboard', 'first_person', 0, 0.4, 0);
+    fn.call(hbRollPos.state, 1 / 60, 1);
+    expect(hbRollPos.getResults().rollArg).toBeCloseTo(0.4 * 0.45, 6);
+    expect(hbRollPos.getResults().eulerZ).toBeCloseTo(0.4 * 0.45, 6);
+    const expectedHbQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(-0.14, 0, 0.4 * 0.45, 'YXZ')
+    );
+    expect(hbRollPos.getResults().quat.dot(expectedHbQuat)).toBeCloseTo(1, 6);
+
+    const hbRollNeg = makeState('hoverboard', 'first_person', 0, -0.36, 0);
+    fn.call(hbRollNeg.state, 1 / 60, 1);
+    expect(hbRollNeg.getResults().rollArg).toBeCloseTo(-0.36 * 0.45, 6);
+    expect(hbRollNeg.getResults().eulerZ).toBeCloseTo(-0.36 * 0.45, 6);
+
+    const wsHeelPos = makeState('windsurf', 'first_person', 0, 0, 0.32);
+    fn.call(wsHeelPos.state, 1 / 60, 1);
+    expect(wsHeelPos.getResults().rollArg).toBeCloseTo(0.32 * 0.45, 6);
+    expect(wsHeelPos.getResults().eulerZ).toBeCloseTo(0.32 * 0.45, 6);
+    const expectedWsQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(-0.12, 0, 0.32 * 0.45, 'YXZ')
+    );
+    expect(wsHeelPos.getResults().quat.dot(expectedWsQuat)).toBeCloseTo(1, 6);
+
+    const wsHeelNeg = makeState('windsurf', 'first_person', 0, 0, -0.28);
+    fn.call(wsHeelNeg.state, 1 / 60, 1);
+    expect(wsHeelNeg.getResults().rollArg).toBeCloseTo(-0.28 * 0.45, 6);
+    expect(wsHeelNeg.getResults().eulerZ).toBeCloseTo(-0.28 * 0.45, 6);
+
+    // Source parity guard against opposite-sign camera roll relative to deckPivot/boardPivot +Z
+    const hbModelSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/speeders/hoverboardModel.ts'), 'utf8');
+    const wsModelSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/speeders/windsurfModel.ts'), 'utf8');
+    expect(mainSrc).toContain(
+      "const rollRad = vMode === 'windsurf' ? ws.heelRad * 0.45 : hb.roll * 0.45;"
+    );
+    expect(mainSrc).not.toContain('-ws.heelRad * 0.45');
+    expect(mainSrc).not.toContain('-hb.roll * 0.45');
+    expect(hbModelSrc).toContain('finite(state.roll) + bobRoll + clamp(carve * 0.10, -0.14, 0.14)');
+    expect(wsModelSrc).toContain("boardPivot.rotation.set(pitch, 0, heel, 'YXZ');");
 
     // Hoverboard deep lookdown (-0.55) -> neutral weight 0, clamped to [-0.66, 0.78]
     const hbDown = makeState('hoverboard', 'first_person', -0.55);

@@ -462,8 +462,8 @@ describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder cle
         const start = isWs ? 0.0 : 0.08;
         const t = clamp((start - neutralRad) / (0.244 + start), 0, 1);
         const s = t * t * (3 - 2 * t);
-        const lift = isWs ? 0.104 + s * 0.056 : 0.044 + s * 0.072;
-        const aft = isWs ? 0.096 + s * 0.032 : 0.024 + s * 0.044;
+        const lift = isWs ? 0.104 + s * 0.056 : 0.196 + s * 0.024;
+        const aft = isWs ? 0.096 + s * 0.032 : 0.098 + s * 0.020;
         expect(eyePos.y - headPos.y).toBeCloseTo(FP_EYE_OFFSET_Y + lift - down * FP_EYE_DOWN_DROP_M, 5);
         expect(eyePos.z - headPos.z).toBeCloseTo(FP_EYE_OFFSET_Z + aft - down * FP_EYE_DOWN_FORWARD_SHIFT_M, 5);
       }

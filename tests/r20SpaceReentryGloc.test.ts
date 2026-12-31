@@ -508,4 +508,157 @@ describe('r20SpaceReentryGloc', () => {
     boostSim.step({ player: { ...createEmptyRawKeys(), throttleUp: true, boost: true, pitchDown: true } }, FIXED_DT);
     expect(boostInternal._activeWaveDragScale).toBeLessThan(1.0);
   });
+
+  it('maintains continuous dv/dt and waveDragScale === 1.0 across full 2D (vy × prevHeat) sweep on unboosted Chronos-X', () => {
+    const samplePoint = (vy: number, heat: number) => {
+      const sim = createExpeditionSim('calibration', 'chronos_dart', 0.75, -151, vy);
+      const p = sim.getPlayer()!;
+      const halfPitch = Math.atan2(vy, 151) * 0.5;
+      p.quat = { x: Math.sin(halfPitch), y: 0, z: 0, w: Math.cos(halfPitch) };
+      p.prevQuat = { ...p.quat };
+      p.controls.throttle = 1.0;
+      p.controls.throttleLever = 1.0;
+      flightOf(p).reentryHeat = heat;
+      p.aero.reentryHeatFactor = heat;
+      const internal = sim as unknown as {
+        _activeWaveDragScale: number;
+        _highAltMachOut: { regime: string; extraAccelMs2: number };
+      };
+      const keys: RawKeyState = {
+        ...createEmptyRawKeys(),
+        throttleMode: 'persistent',
+        throttleUp: true,
+        pitchDown: true,
+      };
+      const v0 = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+      sim.step({ player: keys }, FIXED_DT);
+      const v1 = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+      return {
+        vy,
+        heat,
+        dvDt: (v1 - v0) / FIXED_DT,
+        wds: internal._activeWaveDragScale,
+        regime: internal._highAltMachOut.regime,
+        thrustWork: p.aero.energyBudget?.thrust ?? 0,
+      };
+    };
+
+    // 1. vy sweep -20 .. -60 (step -1 m/s) at heat = 0.45
+    const vySweep = [];
+    for (let vy = -20; vy >= -60; vy -= 1) {
+      vySweep.push(samplePoint(vy, 0.45));
+    }
+    let maxVyJump = 0;
+    let maxVyJumpAt = '';
+    for (let i = 0; i < vySweep.length; i++) {
+      expect(vySweep[i].wds, `heat=0.45 vy=${vySweep[i].vy} waveDragScale`).toBe(1.0);
+      if (i > 0) {
+        const jump = Math.abs(vySweep[i].dvDt - vySweep[i - 1].dvDt);
+        if (jump > maxVyJump) {
+          maxVyJump = jump;
+          maxVyJumpAt = `${vySweep[i - 1].vy}->${vySweep[i].vy}`;
+        }
+      }
+    }
+    const vy415 = samplePoint(-41.5, 0.45);
+    const vy425 = samplePoint(-42.5, 0.45);
+    const jump42 = Math.abs(vy425.dvDt - vy415.dvDt);
+    console.log(
+      `[R22_VY_SWEEP:h=0.45] maxJump=${maxVyJump.toFixed(2)}m/s²@${maxVyJumpAt} vy-20=${vySweep[0].dvDt.toFixed(2)} vy-30=${vySweep[10].dvDt.toFixed(2)} vy-41.5=${vy415.dvDt.toFixed(2)}(${vy415.regime},wds=${vy415.wds.toFixed(3)}) vy-42.5=${vy425.dvDt.toFixed(2)}(${vy425.regime},wds=${vy425.wds.toFixed(3)}) jump42=${jump42.toFixed(2)} vy-60=${vySweep[vySweep.length - 1].dvDt.toFixed(2)}`
+    );
+    expect(maxVyJump, 'vy sweep maxStepJump').toBeLessThanOrEqual(25);
+    expect(vy415.dvDt, 'vy=-41.5 decelerating').toBeLessThan(0);
+    expect(vy425.dvDt, 'vy=-42.5 decelerating').toBeLessThan(0);
+    expect(vy415.wds, 'vy=-41.5 waveDragScale').toBe(1.0);
+    expect(vy425.wds, 'vy=-42.5 waveDragScale').toBe(1.0);
+    expect(jump42, 'vy -41.5->-42.5 jump').toBeLessThanOrEqual(25);
+
+    // 2. prevHeat sweep 0.10 .. 0.68 (step 0.02) at vy = -30 AND vy = -58
+    for (const vy of [-30, -58]) {
+      const heatSweep = [];
+      for (let idx = 0; idx <= 29; idx++) {
+        const heat = Number((0.10 + idx * 0.02).toFixed(2));
+        heatSweep.push(samplePoint(vy, heat));
+      }
+      let maxHeatJump = 0;
+      let maxHeatJumpAt = '';
+      for (let i = 0; i < heatSweep.length; i++) {
+        if (heatSweep[i].heat >= 0.35) {
+          expect(
+            heatSweep[i].wds,
+            `vy=${vy} heat=${heatSweep[i].heat.toFixed(2)} waveDragScale`
+          ).toBe(1.0);
+        }
+        if (i > 0) {
+          const jump = Math.abs(heatSweep[i].dvDt - heatSweep[i - 1].dvDt);
+          if (jump > maxHeatJump) {
+            maxHeatJump = jump;
+            maxHeatJumpAt = `${heatSweep[i - 1].heat.toFixed(2)}->${heatSweep[i].heat.toFixed(2)}`;
+          }
+        }
+      }
+      const h058 = heatSweep.find((s) => s.heat === 0.58)!;
+      const h060 = heatSweep.find((s) => s.heat === 0.60)!;
+      const jump058 = Math.abs(h060.dvDt - h058.dvDt);
+      console.log(
+        `[R22_HEAT_SWEEP:vy=${vy}] maxJump=${maxHeatJump.toFixed(2)}m/s²@${maxHeatJumpAt} h0.10=${heatSweep[0].dvDt.toFixed(2)} h0.36=${heatSweep[13].dvDt.toFixed(2)}(wds=${heatSweep[13].wds.toFixed(3)}) h0.58=${h058.dvDt.toFixed(2)}(${h058.regime},wds=${h058.wds.toFixed(3)}) h0.60=${h060.dvDt.toFixed(2)}(${h060.regime},wds=${h060.wds.toFixed(3)}) jump58=${jump058.toFixed(2)} h0.68=${heatSweep[29].dvDt.toFixed(2)}`
+      );
+      expect(maxHeatJump, `vy=${vy} prevHeat sweep maxStepJump`).toBeLessThanOrEqual(25);
+      expect(jump058, `vy=${vy} prevHeat 0.58->0.60 jump`).toBeLessThanOrEqual(25);
+      expect(h058.wds, `vy=${vy} prevHeat=0.58 waveDragScale`).toBe(1.0);
+      expect(h060.wds, `vy=${vy} prevHeat=0.60 waveDragScale`).toBe(1.0);
+      if (vy === -30) {
+        expect(h058.dvDt, 'vy=-30 prevHeat=0.58 decelerating').toBeLessThan(0);
+        expect(h060.dvDt, 'vy=-30 prevHeat=0.60 decelerating').toBeLessThan(0);
+      }
+    }
+
+    // 3. Full 2D (vy × prevHeat) grid continuity and phantom-assist check
+    const vyValues: number[] = [];
+    for (let vy = -20; vy >= -60; vy -= 2) vyValues.push(vy);
+    const heatValues: number[] = [];
+    for (let idx = 0; idx <= 29; idx += 1) {
+      heatValues.push(Number((0.10 + idx * 0.02).toFixed(2)));
+    }
+    const grid = vyValues.map((vy) => heatValues.map((heat) => samplePoint(vy, heat)));
+    let maxGridVyJump = 0;
+    let maxGridVyAt = '';
+    let maxGridHeatJump = 0;
+    let maxGridHeatAt = '';
+    let maxHotDiveDvDt = -Infinity;
+    let hotDiveCount = 0;
+    for (let r = 0; r < vyValues.length; r++) {
+      for (let c = 0; c < heatValues.length; c++) {
+        const cur = grid[r][c];
+        if (cur.heat >= 0.35) {
+          expect(cur.wds, `grid vy=${cur.vy} heat=${cur.heat} wds`).toBe(1.0);
+        }
+        if (cur.vy > -42 && cur.vy < -20 && cur.heat >= 0.35 && cur.heat <= 0.58) {
+          hotDiveCount += 1;
+          maxHotDiveDvDt = Math.max(maxHotDiveDvDt, cur.dvDt);
+          // Compare against idle/zero-assist ceiling: no phantom +98 m/s² CHRONOS_DIVE acceleration.
+          expect(cur.dvDt, `hot dive vy=${cur.vy} heat=${cur.heat} no phantom accel`).toBeLessThan(10);
+        }
+        if (r > 0) {
+          const j = Math.abs(cur.dvDt - grid[r - 1][c].dvDt);
+          if (j > maxGridVyJump) {
+            maxGridVyJump = j;
+            maxGridVyAt = `vy=${grid[r - 1][c].vy}->${cur.vy}@h=${cur.heat.toFixed(2)}`;
+          }
+        }
+        if (c > 0) {
+          const j = Math.abs(cur.dvDt - grid[r][c - 1].dvDt);
+          if (j > maxGridHeatJump) {
+            maxGridHeatJump = j;
+            maxGridHeatAt = `h=${grid[r][c - 1].heat.toFixed(2)}->${cur.heat.toFixed(2)}@vy=${cur.vy}`;
+          }
+        }
+      }
+    }
+    console.log(
+      `[R22_2D_GRID] ${vyValues.length}x${heatValues.length} maxVyStep2Jump=${maxGridVyJump.toFixed(2)}@${maxGridVyAt} maxHeatStep002Jump=${maxGridHeatJump.toFixed(2)}@${maxGridHeatAt} hotDiveCells=${hotDiveCount} maxHotDiveDvDt=${maxHotDiveDvDt.toFixed(2)}`
+    );
+    expect(maxGridVyJump, '2D grid vy jump (step 2 m/s)').toBeLessThanOrEqual(25);
+    expect(maxGridHeatJump, '2D grid heat jump (step 0.02)').toBeLessThanOrEqual(25);
+  });
 });

@@ -404,11 +404,11 @@ const MACH_CONE_FRAG = /* glsl */ `
     if (alpha < 0.005) discard;
 
     // Crisp bright-edged white-cyan Prandtl-Glauert vapor (minimal cool mist body + luminous shock-lip rim)
-    vec3 shadowCore = mix(vec3(0.80, 0.91, 0.98), uSunTint * 0.95, 0.14);
-    vec3 shockLip = mix(vec3(0.94, 0.99, 1.0), uShockTint, 0.38 + 0.18 * lipCore + 0.12 * lipRimEdge);
+    vec3 shadowCore = mix(vec3(0.62, 0.86, 0.98), uSunTint * 0.92, 0.10);
+    vec3 shockLip = mix(vec3(0.88, 0.98, 1.0), uShockTint, 0.48 + 0.20 * lipCore + 0.14 * lipRimEdge);
     float lipMix = smoothstep(0.08, 0.56, lipCore * 0.86 + lipRimEdge * 0.68 + (1.0 - ndotv) * 0.42 + (wispyBreakup - 0.5) * 0.32);
     vec3 finalCol = min(mix(shadowCore, shockLip, lipMix) * (0.96 + 0.10 * lipCore + 0.12 * lipRimEdge), vec3(1.0));
-    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.66));
+    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.72));
   }
 `;
 

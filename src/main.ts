@@ -4370,15 +4370,6 @@ class LaminarApp {
       this.renderer.setVisorVisible?.(this.onFootFirstPerson);
       this.speederScene.setFirstPersonMode?.(this.onFootFirstPerson);
       this.playCockpitFoley('crt');
-      if (this.sim.getOnFootState().parkourVerb === 'none') {
-        this.transmitRadioBark(
-          this.onFootFirstPerson
-            ? 'JOURNEYMAN CAM // 1ST-PERSON VISOR (F3 / \\ TOGGLE)'
-            : 'JOURNEYMAN CAM // 3RD-PERSON FOLLOW (F3 / \\ TOGGLE)',
-          2.2,
-          false
-        );
-      }
       return;
     }
     this.beginCameraModeBlend(0);
@@ -6480,7 +6471,7 @@ class LaminarApp {
       this.onFootCamLookAtScratch.x = this.onFootCamPosScratch.x + fwdX * 14;
       this.onFootCamLookAtScratch.y = this.onFootCamPosScratch.y + fwdY * 14;
       this.onFootCamLookAtScratch.z = this.onFootCamPosScratch.z + fwdZ * 14;
-      const rollRad = vMode === 'windsurf' ? -ws.heelRad * 0.45 : -hb.roll * 0.45;
+      const rollRad = vMode === 'windsurf' ? ws.heelRad * 0.45 : hb.roll * 0.45;
       this.onFootCamEuler.set(totalPitch, totalYaw, rollRad, 'YXZ');
       this.speederCamQuatScratch.setFromEuler(this.onFootCamEuler);
       const vt = this.visorTelemetryScratch;

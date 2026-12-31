@@ -316,8 +316,8 @@ describe('Round 20 HUD & Main D9/D3 fixes', () => {
 
     internal.renderTargetMarkers(sim, renderer, player, false);
 
-    const heroBottom = Math.max(336, Math.round(720 * ((31.0 + 16.0) / 100)));
-    expect(heroBottom).toBe(338);
+    const heroBottom = Math.max(346, Math.round(720 * ((31.0 + 17.5) / 100)));
+    expect(heroBottom).toBe(349);
     const alertLeft = 1280 * 0.2;
     const alertRight = 1280 * 0.8;
 
@@ -332,7 +332,7 @@ describe('Round 20 HUD & Main D9/D3 fixes', () => {
 
     // Verify source uses unified getAlertFloorBaseY and clamps the corner-clamped fallback to [floorY, maxEdgeY]
     const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/hud.ts'), 'utf8');
-    expect(hudSrc).toContain('Math.max(336, Math.round(h * ((this.lastAlertTopPct + 16.0) / 100)))');
+    expect(hudSrc).toContain('Math.max(346, Math.round(h * ((this.lastAlertTopPct + 17.5) / 100)))');
     expect(hudSrc).toContain('Math.max(258, Math.round(h * ((this.lastAlertTopPct + 5.5) / 100)))');
     expect(hudSrc).not.toContain('Math.max(286,');
     expect(hudSrc).not.toContain('Math.max(242,');
@@ -581,5 +581,11 @@ describe('Round 20 HUD & Main D9/D3 fixes', () => {
     });
     expect(state.onFootBreathHoldSec).toBe(0);
     expect(state.lastLowO2WarnTime).toBe(-10);
+  });
+
+  it('[P2][D9] keeps idle on-foot [F3] toggle quiet while [6] retains CAMERA // toast', () => {
+    const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/main.ts'), 'utf8');
+    expect(mainSrc).not.toContain('JOURNEYMAN CAM //');
+    expect(mainSrc).toContain('CAMERA // ${label} ([6] CYCLE · [F3] 1P/3P)');
   });
 });

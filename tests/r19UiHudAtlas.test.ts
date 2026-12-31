@@ -469,10 +469,10 @@ describe('Round 19 UI/HUD/Atlas P2 fixes', () => {
     internal.lastDirSuppressed = false;
     internal.lastAlertTopPct = 31.0;
 
-    // Wide POLLUX-79-sized marker at top/mid behind WORLD ENTRY banner (31.0% + 16.0% = 47.0% => 338px at 720p)
+    // Wide POLLUX-79-sized marker at top/mid behind WORLD ENTRY banner (31.0% + 17.5% = 48.5% => 349px at 720p)
     const polluxMarker = { x: 640, y: 260, halfW: 112, topExtent: 34, botExtent: 18 };
     internal.applyMarkerExclusionZones(polluxMarker, 1280, 720, 188);
-    const heroBottom31 = Math.max(336, Math.round(720 * ((31.0 + 16.0) / 100)));
+    const heroBottom31 = Math.max(346, Math.round(720 * ((31.0 + 17.5) / 100)));
     expect(polluxMarker.y).toBe(heroBottom31 + polluxMarker.topExtent);
     expect(polluxMarker.y - polluxMarker.topExtent).toBeGreaterThanOrEqual(heroBottom31);
 
@@ -491,7 +491,7 @@ describe('Round 19 UI/HUD/Atlas P2 fixes', () => {
     internal.lastAlertTopPct = 31.0;
     const pollux1080 = { x: 960, y: 360, halfW: 112, topExtent: 34, botExtent: 18 };
     internal.applyMarkerExclusionZones(pollux1080, 1920, 1080, 188);
-    const heroBottom1080 = Math.max(336, Math.round(1080 * ((31.0 + 16.0) / 100)));
+    const heroBottom1080 = Math.max(346, Math.round(1080 * ((31.0 + 17.5) / 100)));
     expect(pollux1080.y).toBe(heroBottom1080 + pollux1080.topExtent);
     expect(pollux1080.y - pollux1080.topExtent).toBeGreaterThanOrEqual(heroBottom1080);
 

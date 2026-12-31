@@ -938,7 +938,7 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
             // Smoked volcanic ash cirrus tinted warmly from below
             cirrusCol = mix(vec3(0.14, 0.10, 0.10), vec3(0.88, 0.34, 0.12), sunSide * 0.62);
           }
-          col = mix(col, min(cirrusCol, vec3(1.06)), wisp * (0.28 + 0.18 * uHumidity + uEmberIntensity * 0.24) * (1.0 - uDustFactor * 0.45));
+          col = mix(col, min(cirrusCol, vec3(0.94)), wisp * (0.28 + 0.18 * uHumidity + uEmberIntensity * 0.24) * (1.0 - uDustFactor * 0.45));
         }
 
         col += evalSkyAuroraAndEmbers(d, uTime, uAuroraIntensity, uEmberIntensity);
@@ -1843,13 +1843,13 @@ export function buildHyperRealTerrain(
               dot(pXZ, vec2(0.788, -0.616)) * 0.13 + y * 0.085 + qWarp * 2.6,
               dot(pXZ, vec2(0.616, 0.788)) * 0.062 - y * 0.048
             );
-            float qMajor = smoothstep(0.84, 0.96, ridgedNoise2(qCoord));
+            float qMajor = smoothstep(0.87, 0.97, ridgedNoise2(qCoord));
             float qMinor = midLodW > 0.01
               ? smoothstep(0.86, 0.97, ridgedNoise2(qCoord * 2.3 + vec2(3.7, -2.1))) * midLodW
               : 0.0;
             quartzVeinMask = clamp(max(qMajor, qMinor * 0.65) * (0.38 + 0.62 * max(alpCliffMask, highAlpineRockZone)), 0.0, 1.0);
-            vec3 quartzCol = mix(vec3(0.66, 0.72, 0.88), vec3(0.86, 0.90, 0.98), clamp(qMajor * 0.65 + fMicro * 0.35, 0.0, 1.0));
-            twilightSlate = mix(twilightSlate, quartzCol, quartzVeinMask * 0.82);
+            vec3 quartzCol = mix(vec3(0.66, 0.72, 0.86), vec3(0.84, 0.88, 0.94), clamp(qMajor * 0.65 + fMicro * 0.35, 0.0, 1.0));
+            twilightSlate = mix(twilightSlate, quartzCol, quartzVeinMask * 0.64);
             alpAlbedo = mix(alpAlbedo, twilightSlate, uTwilightSlateFactor);
           }
 
@@ -1943,7 +1943,7 @@ export function buildHyperRealTerrain(
             sastrugiTrough = (1.0 - smoothstep(0.24, 0.76, windSastrugi)) * sasSlopeMask;
           }
 
-          vec3 snowTroughBlue = mix(vec3(0.68, 0.82, 0.96), vec3(0.46, 0.67, 0.92), polarSnowShift * 0.85);
+          vec3 snowTroughBlue = mix(vec3(0.68, 0.82, 0.94), vec3(0.46, 0.67, 0.92), polarSnowShift * 0.85);
           vec3 snowCrestWhite = vec3(0.89, 0.92, 0.94);
           vec3 snowCol = mix(snowTroughBlue, snowCrestWhite, clamp(0.46 + baseN.y * 0.22 + windSastrugi * 0.32 - sastrugiTrough * polarSnowShift * 0.22, 0.0, 1.0));
           alpAlbedo = mix(alpAlbedo, snowCol, alpSnowMask);

@@ -260,7 +260,7 @@ describe('R14 Space / Transonic Mach Vapor Collar & HUD Clarity', () => {
       expect(mat.fragmentShader).toContain('localFromEye');
       expect(mat.fragmentShader).toContain('offAxis');
       expect(mat.fragmentShader).toContain('centerClear');
-      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.66)');
+      expect(mat.fragmentShader).toContain('clamp(alpha, 0.0, 0.72)');
 
       // Check peak intensity at M 0.99..1.04 sits cleanly inside [0.55, 0.85] without whiteout glare.
       // createCalibrationSim() spawns at y=1450m (vacuum above Karman line), so test the vapor collar at stratospheric density.
