@@ -53,14 +53,14 @@ function* assemble(
   const waterfalls = yield* buildWaterfallsAndMistSteps(activeFalls, terrain, climate, resources);
   const land = buildHyperRealTerrain(terrain, climate, resources, unpack(data.land));
   yield 'terrain';
-  const water = buildHyperRealWater(terrain, climate, resources, data.water && unpack(data.water));
+  const water = buildHyperRealWater(terrain, climate, resources, data.water && unpack(data.water), land.mesh);
   yield 'water';
   const depths = water
     ? yield* buildDepthScenerySteps(terrain, land.mesh, water.mesh, new THREE.Vector3().copy(climate.sunDir))
     : undefined;
   if (depths) resources.push(depths);
   yield 'depths';
-  const props = buildInstancedBiomeProps(terrain, climate, [], resources, data.props);
+  const props = buildInstancedBiomeProps(terrain, climate, [], resources, data.props, land);
   yield 'props';
   const reflections = canBakePmrem() ? reflect(climate) : undefined;
   return { landmarks, waterfalls, land, water, depths, props, reflections };

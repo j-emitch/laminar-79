@@ -1583,6 +1583,16 @@ export class TerrainField {
           hBase = lerp(hBase, stackH, farStack);
         }
 
+        // The eastern surf break follows a shallow finger of coral. Lift
+        // the bed where runners leave the tide pier, feathering both
+        // ends back into the shelf and leaving the deeper swim channel.
+        if (x > 374 && x < 382 && z > -338 && z < -300) {
+          const ledge = (1 - smoothstep(1.25, 4, Math.abs(x - 378))) *
+            smoothstep(-338, -331, z) * (1 - smoothstep(-310, -300, z));
+          const bed = seaLevel - .31 + .052 * Math.sin(z * .67 + x);
+          hBase = lerp(hBase, Math.max(hBase, bed), ledge);
+        }
+
         const h = this.applyWaterfallAlcoves(hBase, x, z);
         return Number.isFinite(h) ? h : seabedBase;
       }

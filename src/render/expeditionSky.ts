@@ -730,6 +730,8 @@ export function expeditionSky(
         }
 
         gl_FragColor = vec4(sky, uBlend);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
       }`,
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(18, 48, 32), material);

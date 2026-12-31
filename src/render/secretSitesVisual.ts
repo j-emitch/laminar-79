@@ -1891,6 +1891,7 @@ export function buildSecretSitesVisual(
       if (isSolid) {
         shader.uniforms.uContactOccluders = contactAOUniforms.uContactOccluders;
         shader.uniforms.uContactFade = contactAOUniforms.uContactFade;
+        shader.uniforms.uBootAxis = contactAOUniforms.uBootAxis;
       }
       if (useNearShadow) {
         shader.uniforms.uNearSunShadowMap = nearShadowUniforms.uNearSunShadowMap;

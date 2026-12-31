@@ -480,6 +480,7 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
         simTime: 10,
         encounter: { hudDisabledPureFlow: false },
         getNearestInteractable: () => ({ found: false, canInteract: false, distM: Infinity }),
+        canMantleThinIce: () => false,
         getScannerOutput: () => null,
         getWrongModeHint: () => '',
         getParkedCraftPos: () => ({ x: 999, y: 0, z: 999 }),
@@ -537,6 +538,7 @@ describe('Hill Climb II Round 21 speeder & main fixes', () => {
     runOnFootTail.call(st, 2.0, ofsSubmerged, visorTel, toolOut);
     expect(st.onFootBreathHoldSec).toBeCloseTo(2.0, 6);
     expect(st.onFootHudScratch.submersionM).toBeCloseTo(2.45, 6);
+    expect(st.onFootHudScratch.toolPrompt).toBe('');
 
     // Camera dipped underwater (camY = 6) while pilot head is <= 1.5m deep (pos.y = 7.05 -> head = 8.6 -> depth = 1.4m)
     st.onFootCamPosScratch.y = 6;

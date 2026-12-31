@@ -66,6 +66,8 @@ export interface ParkourCourse {
   lengthM: number;
   pieces: ResolvedParkourPiece[];
   waypoints: ParkourWaypoint[];
+  /** Optional branch from the same start to the same finish. */
+  alternateWaypoints?: ParkourWaypoint[];
   /** Terrain elevation sampler matching the datum used to ground this course. */
   heightAt?: (x: number, z: number) => number;
   /** Water surface sampler matching the datum used to ground this course (-999 when dry). */
@@ -397,10 +399,12 @@ const CALIBRATION_DEF: ParkourCourseDef = {
       kind: 'snow_cushion',
       biomeTag: 'aurelia_mesa',
       x: 200,
-      z: -36.5,
+      // Land a full-speed 5.5 m drop on the powder crown. The skirt
+      // tapers down onto the pier before the next crampon wall.
+      z: -40.5,
       yaw: 0,
       width: 8.0,
-      depth: 14.0,
+      depth: 18.0,
       height: 0.8,
       elevationOffset: 0.0, // deckY = 18.80 (drop = 24.30 - 18.80 = 5.50m!)
       materialTag: 'snow',

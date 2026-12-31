@@ -237,7 +237,9 @@ export class FrameGovernor {
     this.downStreak = 0;
     this.upStreak = 0;
     this.severeDownStreak = 0;
-    this.cooldownRemainingMs = 0;
+    // PERF bypasses post-processing. Give that path the normal recovery
+    // interval before a burst of cheap frames can turn the composer back on.
+    this.cooldownRemainingMs = tier === 'PERF' && !this._pinned ? this.upCooldownMs : 0;
     this.hasSample = false;
     this.sampleCount = 0;
     this.reusableSnapshot.qualityTier = TIER_ORDER[idx].tier;

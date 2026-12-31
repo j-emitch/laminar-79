@@ -279,10 +279,11 @@ export function createReentryForcesResult(): ReentryForcesResult {
 
 /**
  * Computes solo atmospheric reentry braking surge and Apollo-style bank-modulated skip lift.
- * Strictly zeroed when `isChorus` is true, in vacuum, climbing, or below entry thresholds.
+ * Strictly zeroed in chorus, in vacuum, above the bounce or below entry thresholds.
  * - Drag surge / heating / steep reentry: requires `heatFactor >= 0.15 && speed >= 95`.
  * - `STEEP` entry (`vy < -42`, or `heatFactor > 0.58 && vy < -20`): 4–6G braking surge at `heat >= 0.35 && speed >= 115`.
- * - `SHALLOW` entry (`vy > -8 && vy < 0 && speed >= 95 && heatFactor >= 0.10`): density-compensated Apollo lifting-body skip cushion targeting `2.48 + 0.24 * heatFactor` normal G, independent of `dragSurgeAccel`, linearly bank-modulated, and damped cleanly above `2.45G` to `0` at `3.30G`.
+ * - `SHALLOW` entry: bank-modulated skip targeting `2.56 + 0.22 * heatFactor` normal G.
+ *   Lift fades on the rebound from +0.2 to +3.2 m/s and at high positive aerodynamic load.
  */
 export function computeReentryForces(
   vy: number,
@@ -363,17 +364,19 @@ export function computeReentryForces(
   const shallowDragG = 0.35 + 0.35 * safeHeat;
   const estAeroNormalG =
     aeroNormalG !== undefined && Number.isFinite(aeroNormalG)
-      ? Math.max(0, aeroNormalG)
+      ? aeroNormalG
       : (0.5 * safeRho * safeSpeed * safeSpeed) / 4800;
   const targetShallowNormalG = 2.56 + 0.22 * safeHeat;
   const shallowNormalGScale =
     estAeroNormalG > 2.45
       ? clamp(1 - (estAeroNormalG - 2.45) / 0.85, 0.0, 1.0)
       : 1.0;
-  const shallowSkipG =
-    clamp(targetShallowNormalG - estAeroNormalG, 0.25, 2.60) *
-    bankLift *
-    shallowNormalGScale;
+  // The velocity vector turns up before the nose does. Downforce during that interval
+  // can cancel the skip entirely. Counter it within a 5 G total lift budget, retaining
+  // the 2.6 G cushion limit and applying the same bank/exit gates to both components.
+  const cushionG = clamp(targetShallowNormalG - Math.max(0, estAeroNormalG), 0.25, 2.60);
+  const adverseLiftG = clamp(-estAeroNormalG, 0, 2.40);
+  const shallowSkipG = (cushionG + adverseLiftG) * bankLift * shallowNormalGScale;
 
   // OPTIMAL corridor: balanced deceleration and mild bank-steerable lift.
   const optT = smoothstep(8, 38, -safeVy);

@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry, Sphere, Vector3 } from 'three';
 import { RegionTerrain } from '../sim/regionTerrain';
 import type { FlightWorld } from '../sim/flightMastery';
 import type { ClimateConfig, TerrainConfig } from '../sim/types';
-import { biomeSteps, landSteps, landSunVisibility, placeBiomeProps, sunSteps, waterSteps } from './environmentBuilders';
+import { basinSteps, biomeSteps, landSunVisibility, placeBiomeProps, sunSteps } from './environmentBuilders';
 import { outerSteps, perimeterIndex } from './outerTerrain';
 import { ridgeSites } from './ridgeSites';
 import { finishSampling } from './sampling';
@@ -71,8 +71,7 @@ export function sampleRegion(request: RegionRequest, buffers: Transferable[]): R
 export function* regionSteps(request: RegionRequest, buffers: Transferable[]): Generator<void, RegionScenery> {
   const field = new RegionTerrain(request.terrain);
   field.extended = true;
-  const land = yield* landSteps(field, request.climate);
-  const water = yield* waterSteps(field, request.climate);
+  const { land, water } = yield* basinSteps(field, request.climate);
   const grid = pack(land, buffers);
   const shadows = new Map([[JSON.stringify(request.climate.sunDir), grid.attributes.aSunVis.array]]);
   for (const sun of request.alternateSuns ?? []) {

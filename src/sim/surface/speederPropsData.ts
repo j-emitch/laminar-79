@@ -474,12 +474,14 @@ export function getSpeederPropsForBiome(
         accentHex: palette.secondary,
         surface: 'water',
       });
+      // A low shelf north of the hydro-pier. Face along the shore so a
+      // rider can pass under the header from either side of the bank.
       place({
         id: 'aurelia_gate_shore_e',
         kind: 'boost_gate',
-        x: 196,
-        z: 150,
-        yawRad: yawToward(1, -0.2),
+        x: 169,
+        z: 368,
+        yawRad: yawToward(0.342, 0.94),
         lengthM: 17,
         radiusM: 9.5,
         accentHex: palette.primary,
@@ -491,9 +493,9 @@ export function getSpeederPropsForBiome(
       place({
         id: 'aurelia_rail_shore_e',
         kind: 'skim_rail',
-        x: 200,
-        z: 150,
-        yawRad: yawToward(0.4, -0.9),
+        x: 194,
+        z: 186,
+        yawRad: yawToward(0.16, -0.99),
         lengthM: 26,
         radiusM: 2.8,
         accentHex: palette.primary,
@@ -501,12 +503,14 @@ export function getSpeederPropsForBiome(
         searchRadius: 50,
         maxSlopeCos: 0.86,
       });
+      // Follow the snow bench contours. On the rougher shelves the
+      // rendered terrain spans much larger cells than the rail is wide.
       place({
         id: 'aurelia_rail_bench_e1',
         kind: 'skim_rail',
-        x: 332,
-        z: 195,
-        yawRad: yawToward(0.15, 0.99),
+        x: 327,
+        z: 222,
+        yawRad: yawToward(0.914, 0.407),
         lengthM: 30,
         radiusM: 3.0,
         accentHex: palette.secondary,
@@ -516,9 +520,9 @@ export function getSpeederPropsForBiome(
       place({
         id: 'aurelia_rail_bench_e2',
         kind: 'skim_rail',
-        x: 332,
-        z: 285,
-        yawRad: yawToward(0.0, 1.0),
+        x: 348,
+        z: 271,
+        yawRad: yawToward(-0.741, 0.672),
         lengthM: 28,
         radiusM: 3.0,
         accentHex: palette.primary,
@@ -528,9 +532,9 @@ export function getSpeederPropsForBiome(
       place({
         id: 'aurelia_rail_bench_w',
         kind: 'skim_rail',
-        x: -292,
-        z: 345,
-        yawRad: yawToward(0.25, 0.97),
+        x: -300,
+        z: 325,
+        yawRad: yawToward(1, 0),
         lengthM: 28,
         radiusM: 3.0,
         accentHex: palette.secondary,
@@ -665,8 +669,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'calypso_rail_tepui_e2',
         kind: 'skim_rail',
-        x: 345,
-        z: -165,
+        x: 381,
+        z: -163,
         yawRad: yawToward(0.95, 0.3),
         lengthM: 28,
         radiusM: 3.0,
@@ -809,11 +813,13 @@ export function getSpeederPropsForBiome(
         accentHex: palette.secondary,
         surface: 'water',
       });
+      // The western path along the runway is the chimney wall run. Give
+      // riders the palm-side strip east of the apron and the kicker.
       place({
         id: 'pelagia_gate_motu_shore',
         kind: 'boost_gate',
-        x: 398,
-        z: -420,
+        x: 466,
+        z: -394,
         yawRad: yawToward(0.15, -0.99),
         lengthM: 18,
         radiusM: 9.5,
@@ -821,12 +827,12 @@ export function getSpeederPropsForBiome(
         surface: 'land',
         searchRadius: 45,
       });
-      // Bora-Bora coral motu sandy beach skim rails (+8m flat beach, normal.y ~ 1.00)
+      // Each end of the Motu runway has a clear run beside its jump.
       place({
         id: 'pelagia_rail_motu_1',
         kind: 'skim_rail',
-        x: 425,
-        z: -468,
+        x: 438,
+        z: -480,
         yawRad: yawToward(0.05, 1),
         lengthM: 32,
         radiusM: 3.0,
@@ -837,7 +843,7 @@ export function getSpeederPropsForBiome(
       place({
         id: 'pelagia_rail_motu_2',
         kind: 'skim_rail',
-        x: 432,
+        x: 416,
         z: -378,
         yawRad: yawToward(-0.1, 0.99),
         lengthM: 30,
@@ -897,8 +903,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'pelagia_wind_islet_ne',
         kind: 'wind_pylon',
-        x: 332,
-        z: -662,
+        x: 344,
+        z: -656,
         yawRad: 0,
         lengthM: 4,
         radiusM: 10,
@@ -945,8 +951,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'sahara_gate_playa_entry',
         kind: 'boost_gate',
-        x: 245,
-        z: -305,
+        x: 277,
+        z: -281,
         yawRad: yawToward(1.0, 0.08),
         lengthM: 19,
         radiusM: 10,
@@ -954,12 +960,13 @@ export function getSpeederPropsForBiome(
         surface: 'land',
         searchRadius: 48,
       });
-      // Mirror-flat salt playa high-speed skim rail corridor (clear of solar tower at (325, -235))
+      // Keep the rails outside the two Bonneville tables. The last
+      // two line up through the east gate for a continuous carve.
       place({
         id: 'sahara_rail_playa_1',
         kind: 'skim_rail',
-        x: 345,
-        z: -322,
+        x: 344,
+        z: -312,
         yawRad: yawToward(0.98, 0.2),
         lengthM: 34,
         radiusM: 3.0,
@@ -970,7 +977,7 @@ export function getSpeederPropsForBiome(
       place({
         id: 'sahara_rail_playa_2',
         kind: 'skim_rail',
-        x: 428,
+        x: 436,
         z: -292,
         yawRad: yawToward(0.6, 0.8),
         lengthM: 34,
@@ -982,8 +989,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'sahara_rail_playa_3',
         kind: 'skim_rail',
-        x: 458,
-        z: -215,
+        x: 452,
+        z: -214,
         yawRad: yawToward(-0.15, 0.99),
         lengthM: 30,
         radiusM: 3.0,
@@ -1007,7 +1014,7 @@ export function getSpeederPropsForBiome(
       place({
         id: 'sahara_rail_dune_n',
         kind: 'skim_rail',
-        x: 165,
+        x: 143,
         z: -685,
         yawRad: yawToward(0.88, -0.47),
         lengthM: 28,
@@ -1095,8 +1102,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'gaia_gate_atoll_s',
         kind: 'boost_gate',
-        x: -145,
-        z: 472,
+        x: -125,
+        z: 485,
         yawRad: yawToward(1.0, -0.04),
         lengthM: 20,
         radiusM: 10.5,
@@ -1142,9 +1149,9 @@ export function getSpeederPropsForBiome(
       place({
         id: 'gaia_gate_playa',
         kind: 'boost_gate',
-        x: 482,
-        z: -242,
-        yawRad: yawToward(1, 0),
+        x: 454,
+        z: -239,
+        yawRad: yawToward(0.94, 0.344),
         lengthM: 19,
         radiusM: 10,
         accentHex: palette.primary,
@@ -1427,46 +1434,49 @@ export function getSpeederPropsForBiome(
       place({
         id: 'borealis_rail_berg_w1',
         kind: 'skim_rail',
-        x: -150,
-        z: -502,
-        yawRad: yawToward(0.1, 0.99),
+        x: -164,
+        z: -506,
+        yawRad: yawToward(1, 0.07),
         lengthM: 28,
         radiusM: 3.0,
         accentHex: palette.primary,
         surface: 'land',
         searchRadius: 42,
       });
+      // Use the east-west shelf above the cavern scan and its launch ramp.
       place({
         id: 'borealis_rail_berg_e1',
         kind: 'skim_rail',
-        x: 148,
-        z: -152,
-        yawRad: yawToward(0.2, 0.98),
+        x: 142,
+        z: -126,
+        yawRad: yawToward(0.987, 0.159),
         lengthM: 28,
         radiusM: 3.0,
         accentHex: palette.secondary,
         surface: 'land',
         searchRadius: 42,
       });
-      // Low coastal snow / sea-ice shelf in southern bay (+4m above water, normal.y = 1.00)
+      // The rail and gate approach opposite sides of the southern kicker.
       place({
         id: 'borealis_rail_ice_s',
         kind: 'skim_rail',
-        x: 325,
-        z: 752,
-        yawRad: yawToward(0.96, 0.28),
+        x: 328,
+        z: 762,
+        yawRad: yawToward(0.468, 0.884),
         lengthM: 34,
         radiusM: 3.0,
         accentHex: palette.primary,
         surface: 'land',
         searchRadius: 48,
       });
+      // Follow the long diagonal of the flat shelf to keep both low
+      // approaches above the lip of the iceberg and clear of the kicker.
       place({
         id: 'borealis_gate_ice_s',
         kind: 'boost_gate',
-        x: 286,
-        z: 742,
-        yawRad: yawToward(0.96, 0.28),
+        x: 286.75,
+        z: 766.5,
+        yawRad: yawToward(0.755, 0.656),
         lengthM: 19,
         radiusM: 10,
         accentHex: palette.secondary,
@@ -1499,8 +1509,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'borealis_wind_berg_n',
         kind: 'wind_pylon',
-        x: -148,
-        z: -748,
+        x: -146,
+        z: -742,
         yawRad: 0,
         lengthM: 4,
         radiusM: 10,
@@ -1511,8 +1521,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'borealis_wind_ice_s',
         kind: 'wind_pylon',
-        x: 365,
-        z: 765,
+        x: 355,
+        z: 770,
         yawRad: 0,
         lengthM: 4,
         radiusM: 10,
@@ -1587,8 +1597,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'orion_rail_west',
         kind: 'skim_rail',
-        x: -285,
-        z: 300,
+        x: -241,
+        z: 306,
         yawRad: yawToward(0.18, -0.98),
         lengthM: 32,
         radiusM: 3.0,
@@ -1599,8 +1609,8 @@ export function getSpeederPropsForBiome(
       place({
         id: 'orion_rail_east',
         kind: 'skim_rail',
-        x: 295,
-        z: 280,
+        x: 266,
+        z: 274,
         yawRad: yawToward(-0.18, -0.98),
         lengthM: 32,
         radiusM: 3.0,

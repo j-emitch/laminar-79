@@ -1,5 +1,5 @@
 /**
- * 4-slot analytical sphere contact AO (zero-GC CPU updater + GLSL chunk) and
+ * 4-slot analytical contact AO (zero-GC CPU updater + GLSL chunk) and
  * geometric vertex crevice AO baker outputting `aAO` / `color` compatible with
  * the extended `mergeStaticGeometries()` pipeline.
  *
@@ -11,19 +11,18 @@
  */
 
 import * as THREE from 'three';
-import { clamp } from '../sim/math';
+import { clamp, type Vec3 } from '../sim/math';
 
 export const CONTACT_AO_SLOT_COUNT = 4;
 
 /**
- * 4-slot analytical contact-AO GLSL chunk. Every declared uniform
- * (`uContactOccluders[4]` and `uContactFade[4]`) is consumed by
- * `aoEvalContactOccluders` (zero dead uniforms, zero reserved words,
- * zero inverted `smoothstep` calls).
+ * Two oriented soles and two spheres. The zero-length axis case also
+ * supports spherical foot contacts from callers without a posed rig.
  */
 export const CONTACT_AO_GLSL = /* glsl */ `
 uniform vec4 uContactOccluders[4];
 uniform float uContactFade[4];
+uniform vec3 uBootAxis[2];
 
 float aoEvalContactSphere(
   vec3 worldPos,
@@ -37,9 +36,10 @@ float aoEvalContactSphere(
   }
   vec3 toOcc = occ.xyz - worldPos;
   float distSq = dot(toOcc, toOcc);
+  float reach = max(r * 4.5, r * 1.16);
+  if (distSq >= reach * reach) return 0.0;
   float invDist = inversesqrt(max(distSq, 1e-6));
   float dist = distSq * invDist;
-  float reach = max(r * 4.5, r * 1.16);
   float reachFade = 1.0 - smoothstep(r * 1.15, reach, dist);
   if (reachFade <= 1e-4) {
     return 0.0;
@@ -53,18 +53,32 @@ float aoEvalContactSphere(
   return clamp(solidAngle * horizon * reachFade * clamp(fade, 0.0, 1.0), 0.0, 0.92);
 }
 
-float aoEvalContactOccluders(vec3 worldPos, vec3 worldNormal) {
-  float vis = 1.0;
-  for (int i = 0; i < 4; i++) {
-    float occ = aoEvalContactSphere(
-      worldPos,
-      worldNormal,
-      uContactOccluders[i],
-      uContactFade[i]
-    );
-    vis *= (1.0 - occ);
+float aoEvalContactOccluders(vec3 worldPos, vec3 worldNormal, out float soleVis) {
+  soleVis = 1.0;
+  for (int i = 0; i < 2; i++) {
+    if (uContactFade[i] <= 1e-4) continue;
+    vec4 boot = uContactOccluders[i];
+    vec3 rel = worldPos - boot.xyz;
+    // Reject distant fragments before projecting onto the heel-to-ball
+    // segment. Occlusion ends at the receiver, including ledges and slopes.
+    float reach = 5.0 * boot.w + 0.09;
+    if (dot(rel, rel) >= reach * reach) continue;
+    vec3 axis = uBootAxis[i];
+    float along = clamp(dot(rel, axis) / max(dot(axis, axis), 1e-6), -1.0, 1.0);
+    boot.xyz += axis * along;
+    boot.w *= 1.0 + 0.07 * along;
+    soleVis *= 1.0 - aoEvalContactSphere(worldPos, worldNormal, boot, uContactFade[i]);
+  }
+  float vis = soleVis;
+  for (int i = 2; i < 4; i++) {
+    vis *= 1.0 - aoEvalContactSphere(worldPos, worldNormal, uContactOccluders[i], uContactFade[i]);
   }
   return clamp(vis, 0.12, 1.0);
+}
+
+float aoEvalContactOccluders(vec3 worldPos, vec3 worldNormal) {
+  float soleVis;
+  return aoEvalContactOccluders(worldPos, worldNormal, soleVis);
 }
 
 float aoCombineCreviceAndContact(
@@ -83,6 +97,8 @@ export interface ContactOccluderEntry {
   z: number;
   radius: number;
   fade?: number;
+  /** World-space half segment from the centre of a sole towards the ball. */
+  bootAxis?: Vec3;
 }
 
 export interface ContactOccludersInput {
@@ -99,6 +115,7 @@ export interface ContactAOUniforms {
   uContactFade: {
     value: Float32Array;
   };
+  uBootAxis: { value: Float32Array };
 }
 
 /**
@@ -117,6 +134,7 @@ export function createContactAOUniforms(): ContactAOUniforms {
     uContactFade: {
       value: new Float32Array(CONTACT_AO_SLOT_COUNT),
     },
+    uBootAxis: { value: new Float32Array(6) },
   };
 }
 
@@ -127,6 +145,18 @@ function writeOccluderSlot(
 ): void {
   const vec = uniforms.uContactOccluders.value[slot];
   const fades = uniforms.uContactFade.value;
+  if (slot < 2) {
+    const axis = entry?.bootAxis;
+    const values = uniforms.uBootAxis.value;
+    const i = slot * 3;
+    if (axis && Number.isFinite(axis.x) && Number.isFinite(axis.y) && Number.isFinite(axis.z)) {
+      values[i] = axis.x;
+      values[i + 1] = axis.y;
+      values[i + 2] = axis.z;
+    } else {
+      values[i] = values[i + 1] = values[i + 2] = 0;
+    }
+  }
   if (!entry) {
     vec.set(0, 0, 0, 0);
     fades[slot] = 0;
@@ -180,6 +210,7 @@ export function setContactOccluderSlot(
   if (!Number.isInteger(slot) || slot < 0 || slot >= CONTACT_AO_SLOT_COUNT) {
     return;
   }
+  if (slot < 2) uniforms.uBootAxis.value.fill(0, slot * 3, slot * 3 + 3);
   if (
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||

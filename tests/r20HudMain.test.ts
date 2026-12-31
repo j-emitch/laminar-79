@@ -124,6 +124,7 @@ interface MainTailArgs {
     requiredToolHint?: string;
     item?: {
       category?: string;
+      kind?: string;
       label?: string;
       interactRadius?: number;
       requiresTool?: string;
@@ -214,6 +215,7 @@ function makeMainTailState(hud: FlightHud) {
       simTime: 0,
       encounter: { hudDisabledPureFlow: false },
       getNearestInteractable: () => ({ found: false, canInteract: false, distM: Infinity }),
+      canMantleThinIce: () => false,
       getScannerOutput: () => null,
       getWrongModeHint: () => '',
       getParkedCraftPos: () => ({ x: 999, y: 0, z: 999 }),
@@ -328,6 +330,26 @@ describe('Round 20 HUD & Main D9/D3 fixes', () => {
         expect(d.y - d.topExtent).toBeGreaterThanOrEqual(heroBottom);
       }
       expect(internal.markerPool[i].visible).toBe(true);
+    }
+    const clearPair = () => {
+      const [a, b] = internal.markerDescriptors;
+      expect(
+        Math.abs(a.x - b.x) >= a.halfW + b.halfW ||
+        a.y - a.topExtent >= b.y + b.botExtent ||
+        b.y - b.topExtent >= a.y + a.botExtent
+      ).toBe(true);
+    };
+    clearPair();
+    // Also exercise a shared bearing on the right with a two-line close-pass cue.
+    b2.periapsisShellRadius = 640;
+    renderer.projectWorldToScreen = () => ({ inFront: true, x: 884, y: 360 });
+    internal.renderTargetMarkers(sim, renderer, player, false);
+    clearPair();
+    for (let i = 0; i < 2; i++) {
+      const d = internal.markerDescriptors[i];
+      expect(internal.markerPool[i].visible).toBe(true);
+      expect(d.y - d.topExtent).toBeGreaterThanOrEqual(heroBottom);
+      expect(d.x).toBeGreaterThan(640);
     }
 
     // Verify source uses unified getAlertFloorBaseY and clamps the corner-clamped fallback to [floorY, maxEdgeY]
@@ -455,6 +477,25 @@ describe('Round 20 HUD & Main D9/D3 fixes', () => {
     expect(interactEl.hidden).toBe(false);
     expect(interactKeyEl.hidden).toBe(true);
     expect(interactTextEl.textContent).toBe('THIN ICE · FRACTURE 19%');
+
+    // The sheet overhead bears no load from a swimmer. Offer the action
+    // only after reaching the outside edge in a valid climb position.
+    for (const atRim of [false, true]) {
+      state.sim.canMantleThinIce = () => atRim;
+      const out = runMainTail(runTail, state, {
+        nearest: {
+          found: true, canInteract: false, distM: atRim ? 9.5 : 3,
+          promptLabel: 'THIN ICE', actionVerb: '', holdProgress: 0,
+          item: { kind: 'thin_ice_patch', category: 'hazard', label: 'Thin Ice Patch', interactRadius: 8.5 },
+        },
+        ofs: { ...baseOfs, waterHeight: 20, swimming: true, grounded: false, pos: { x: 0, y: atRim ? 19 : 16, z: 0 } },
+        camY: atRim ? 21 : 17,
+        dt: .016, simTime: atRim ? 6 : 5, paused: false,
+      });
+      expect(out.interactCategory).toBeUndefined();
+      expect(interactEl.hidden).toBe(true);
+      expect(out.toolPrompt).toBe(atRim ? 'W + SPACE  MANTLE ICE   ·   C  DIVE' : '');
+    }
   });
 
   it('[P2][D3] applies stamina drain, buoyant ascent assist, and >=2.5s throttled warning only at 0% O2 underwater', () => {

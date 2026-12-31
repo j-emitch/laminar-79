@@ -897,32 +897,45 @@ export function createHoverboardVisual(): HoverboardVisual {
   mainDeckMesh.receiveShadow = true;
   deckPivot.add(mainDeckMesh);
 
-  // Upturned sculpted nose splitter deck scoop (gives authentic skate rocker profile!)
-  const noseScoopShape = buildShapeFromPoints([
-    [-0.145, 0.0],
-    [0.145, 0.0],
-    [0.245, 0.14],
-    [0.195, 0.36],
-    [0.085, 0.25],
-    [0.0, 0.18],
-    [-0.085, 0.25],
-    [-0.195, 0.36],
-    [-0.245, 0.14],
+  // Two raised tips frame the forward intake. The titanium lip rises out
+  // of the deck so a rider can still read its bank in the visor at speed.
+  const bow = new THREE.Group();
+  bow.position.set(0, 0.012, -0.82);
+  bow.rotation.x = 0.285;
+  deckPivot.add(bow);
+  const splitter = buildShapeFromPoints([
+    [-0.142, 0], [0.142, 0], [0.238, 0.13], [0.207, 0.32],
+    [0.159, 0.501], [0.112, 0.479], [0.067, 0.293], [0, 0.234],
+    [-0.067, 0.293], [-0.112, 0.479], [-0.159, 0.501],
+    [-0.207, 0.32], [-0.238, 0.13],
   ]);
-  const noseScoopGeo = track(
-    new THREE.ExtrudeGeometry(noseScoopShape, {
-      depth: 0.026,
+  const scoop = track(
+    new THREE.ExtrudeGeometry(splitter, {
+      depth: 0.033,
       bevelEnabled: true,
-      bevelThickness: 0.012,
-      bevelSize: 0.012,
+      bevelThickness: 0.009,
+      bevelSize: 0.009,
       bevelSegments: 2,
     })
   );
-  noseScoopGeo.rotateX(-Math.PI / 2);
-  const noseScoopMesh = new THREE.Mesh(noseScoopGeo, titaniumTrimMat);
-  noseScoopMesh.position.set(0, 0.012, -0.82);
-  noseScoopMesh.rotation.x = 0.14; // nose kicked slightly upward
-  deckPivot.add(noseScoopMesh);
+  scoop.rotateX(-Math.PI / 2);
+  bow.add(new THREE.Mesh(scoop, titaniumTrimMat));
+  // Inset wear plates and the two end lights use the existing static batches.
+  const guard = track(new THREE.BoxGeometry(0.061, 0.009, 0.29));
+  const tip = track(new THREE.BoxGeometry(0.072, 0.013, 0.024));
+  const clip = track(new THREE.BoxGeometry(0.065, 0.012, 0.012));
+  for (const side of [-1, 1]) {
+    const pad = new THREE.Mesh(guard, gripPadMat);
+    pad.position.set(side * 0.146, 0.044, -0.305);
+    pad.rotation.y = side * 0.048;
+    const light = new THREE.Mesh(tip, edgeStripMat);
+    light.position.set(side * 0.138, 0.043, -0.462);
+    light.rotation.y = -side * 0.28;
+    const clamp = new THREE.Mesh(clip, brushedAlloyMat);
+    clamp.position.set(side * 0.142, 0.048, -0.378);
+    clamp.rotation.y = light.rotation.y;
+    bow.add(pad, light, clamp);
+  }
 
   // Upturned rear kick-tail spoiler lip
   const kickTailShape = buildShapeFromPoints([

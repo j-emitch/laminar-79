@@ -134,7 +134,10 @@
               <dl class="kb-list kb-list--two-col">
                 <div><dt>WASD / SHIFT</dt><dd>Run / Flow Sprint (slope &amp; surface friction)</dd></div>
                 <div><dt>SPACE</dt><dd>Jump • Vault • Wall-Run • Ledge Climb</dd></div>
+                <div><dt>ON WALL</dt><dd>Tap SPACE to kick ahead • Q to turn out • C to drop</dd></div>
+                <div><dt>KONG VAULT</dt><dd>Tap SPACE to stay low • Hold through the vault to clear a gap</dd></div>
                 <div><dt>C / CTRL</dt><dd>Crouch • Slide • Kinetic Landing Roll</dd></div>
+                <div><dt>SHIFT + W + A/D</dt><dd>Rebound • Tap SPACE just before landing to turn</dd></div>
                 <div><dt>Q • E</dt><dd><strong>Q</strong> 180° Quick-Turn • <strong>E</strong> Interact (bell, shelter, beacon)</dd></div>
                 <div><dt>F • R</dt><dd><strong>F</strong> Grapple / Use Tool • <strong>R</strong> Harmonic Scanner</dd></div>
                 <div><dt>1 / 2 / 3 / G</dt><dd>Tool: <strong>1</strong> Scan · <strong>2</strong> Rangefinder · <strong>3</strong> Grapple · <strong>G</strong> Repair</dd></div>
@@ -157,6 +160,30 @@
       <!-- Native modal <dialog> following modern web guidance (no redundant role/aria-modal) -->
       <dialog id="hangar-dialog" aria-labelledby="hangar-title">
         <div class="dialog-shell">
+          <section id="pause-panel" aria-label="Paused session" hidden>
+            <header class="ls-brand">
+              <div class="ls-brand-copy">
+                <h2 class="ls-title">LAMINAR <span class="ls-title-sep">//</span> 79</h2>
+                <p class="ls-subtitle">STRATOSPHERIC CIRCUIT · REV 07-79</p>
+              </div>
+              <span class="pause-state">PAUSED</span>
+            </header>
+            <div class="pause-region">
+              <p id="pause-world"></p>
+              <h3 id="pause-mode"></h3>
+              <div class="pause-readings">
+                <span>VELOCITY <b id="pause-speed"></b></span>
+                <span>ALTITUDE <b id="pause-alt"></b></span>
+                <span>FLOW <b id="pause-flow"></b></span>
+              </div>
+            </div>
+            <button type="button" id="pause-resume" class="ls-launch-btn">RESUME <kbd>ESC</kbd></button>
+            <button type="button" id="pause-route" hidden></button>
+            <div class="pause-links">
+              <button type="button" id="pause-hangar">FULL HANGAR</button>
+              <button type="button" id="pause-controls">CONTROLS &amp; AUDIO</button>
+            </div>
+          </section>
           <header class="dialog-header">
             <div>
               <p class="eyebrow">STRATOSPHERIC CIRCUIT // JULY 1979</p>

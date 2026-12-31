@@ -309,7 +309,9 @@ describe('Round 21 crafts, snow/cloud clamp, scenic abort, secret climate & Mach
   it('(e) snow/ice-cap/cloud RGB literals in environmentBuilders.ts stay <= 0.94', () => {
     const src = readFileSync(resolve('src/render/environmentBuilders.ts'), 'utf8');
     const lines = src.split(/\r?\n/);
-    const checkLineMax = (lineNo: number, expectedSubstring: string) => {
+    const checkLineMax = (expectedSubstring: string, start = 0) => {
+      const lineNo = lines.findIndex((line, i) => i >= start && line.includes(expectedSubstring)) + 1;
+      expect(lineNo, `missing ${expectedSubstring}`).toBeGreaterThan(0);
       const line = lines[lineNo - 1] ?? '';
       expect(line, `line ${lineNo} should contain ${expectedSubstring}`).toContain(expectedSubstring);
       const vecMatches = [...line.matchAll(/vec3\(([^)]+)\)/g)];
@@ -321,11 +323,13 @@ describe('Round 21 crafts, snow/cloud clamp, scenic abort, secret climate & Mach
         }
       }
     };
-    checkLineMax(1947, 'snowCrestWhite');
-    checkLineMax(1970, 'iceSnowCap');
-    checkLineMax(1985, 'bergCol = mix');
-    checkLineMax(7007, 'col = min(col, vec3(0.94))');
-    checkLineMax(7338, 'cirrusCol = min');
+    checkLineMax('vec3 snowCrestWhite =');
+    checkLineMax('vec3 iceSnowCap =');
+    checkLineMax('bergCol = mix(bergCol,');
+    const clouds = lines.findIndex(line => line.includes('export function buildVolumetricCloudDeck('));
+    expect(clouds).toBeGreaterThan(0);
+    checkLineMax('col = min(col, vec3(0.94))', clouds);
+    checkLineMax('cirrusCol = min', clouds);
   });
 
   it('(f) LENTICULAR_FRAG and CUMULUS_CAP_FRAG in skyPhenomena.ts clamp output RGB <= 0.94', () => {

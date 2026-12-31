@@ -65,7 +65,9 @@ describe('Round 18 D11 parkour vine gantry, sculpted anchor, tapered rope tip & 
         const skirtTop = Math.min(p.deckY - 0.01, slabBot + 0.02);
         if (skirtTop - p.foundationBottomY <= 0.05) return sum;
         const needsPairs = p.kind === 'ledge' && p.obb.hz * 2 >= 6.0;
-        const zCount = needsPairs ? 2 : 1;
+        // End rows span 90% of each long ledge. Add intermediate rows
+        // wherever a single bay would exceed the 15 m support spacing.
+        const zCount = needsPairs ? 1 + Math.ceil(0.9 * p.obb.hz * 2 / 15) : 1;
         const xCount = p.obb.hx >= 0.42 ? 2 : 1;
         return sum + xCount * zCount;
       }, 0);
@@ -111,6 +113,55 @@ describe('Round 18 D11 parkour vine gantry, sculpted anchor, tapered rope tip & 
     expect(handle.isDisposed()).toBe(true);
     expect(handle.vinePostMesh).toBeNull();
     expect(handle.drawableCount).toBe(0);
+  });
+
+  it('supports long deck spans with paired posts from footing to slab, including on rotated slopes', () => {
+    const courses = [...buildParkourCoursesA(), ...buildParkourCoursesB()];
+    const decks = courses.flatMap(c => c.pieces.filter(p => p.kind === 'ledge' && 1.8 * p.obb.hz > 15));
+    expect(decks.length).toBeGreaterThan(0);
+    // Straddle the first 15 m post span, then exercise multiple interior rows.
+    for (const depth of [16.6, 16.7, 82]) {
+      decks.push(resolveCoursePiece({
+        id: 'rotated_pier_' + depth, kind: 'ledge', biomeTag: 'calypso_canyon',
+        x: 22, z: -14, yaw: Math.PI / 5, width: 7, depth, height: .55, elevationOffset: 2,
+      }, (x, z) => x * .09 - z * .19));
+    }
+
+    for (const piece of decks) {
+      const handle = buildParkourMeshes([piece]);
+      try {
+        const posts = handle.skirtMesh!, o = piece.obb;
+        const left: number[] = [], right: number[] = [];
+        const matrix = new THREE.Matrix4();
+        posts.geometry.computeBoundingBox();
+        for (let i = 0; i < posts.count; i++) {
+          posts.getMatrixAt(i, matrix);
+          const dx = matrix.elements[12] - o.cx, dz = matrix.elements[14] - o.cz;
+          const x = dx * o.rx + dz * o.rz, z = dx * o.fx + dz * o.fz;
+          const bounds = posts.geometry.boundingBox!.clone().applyMatrix4(matrix);
+          expect(bounds.min.y, piece.id).toBeCloseTo(piece.foundationBottomY, 3);
+          expect(bounds.max.y, piece.id).toBeGreaterThanOrEqual(o.cy - o.hy);
+          expect(bounds.max.y, piece.id).toBeLessThan(piece.deckY);
+          expect(Math.abs(x), piece.id).toBeCloseTo(.79 * o.hx, 3);
+          (x < 0 ? left : right).push(z);
+        }
+        left.sort((a, b) => a - b);
+        right.sort((a, b) => a - b);
+        expect(left, piece.id).toHaveLength(1 + Math.ceil(1.8 * o.hz / 15));
+        expect(right, piece.id).toHaveLength(left.length);
+        expect(left[0], piece.id).toBeCloseTo(-.9 * o.hz, 3);
+        expect(left[left.length - 1], piece.id).toBeCloseTo(.9 * o.hz, 3);
+        for (let row = 0; row < left.length; row++) {
+          expect(right[row], piece.id).toBeCloseTo(left[row], 3);
+          if (row === 0) continue;
+          const gap = left[row] - left[row - 1];
+          expect(gap, piece.id).toBeGreaterThan(0);
+          expect(gap, piece.id).toBeLessThanOrEqual(15.001);
+        }
+      } finally {
+        handle.dispose();
+      }
+    }
   });
 
   it('builds a single vine_anchor with zero skirtMesh, sculpted octagonal timber sleeve, twin collars, and compact bottom tie-lug inside [-0.5, +0.5]', () => {

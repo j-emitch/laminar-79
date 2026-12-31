@@ -1,3 +1,4 @@
+import { sideRoute } from '../sim/surface/sideRoutes';
 import * as THREE from 'three';
 import type { CraftMountVisualLike } from '../boarding/mountChronosDart';
 import {
@@ -14,6 +15,7 @@ import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
 import type {
   BoardingTransitionState,
   HoverboardState,
+  OnFootState,
   Pilot3DPoseKind,
   VehicleMode,
   WindsurfState,
@@ -46,6 +48,8 @@ import {
   type WaveSpraySystem,
 } from '../surface/waterWaves';
 import { type ContactOccludersInput } from './ambientOcclusion';
+import { buildFieldStation, type FieldStation, type TrackingBody } from './fieldStations';
+import { buildBasalt } from './basalt';
 import {
   createFootprintDecals,
   type FootprintDecalSystem,
@@ -106,6 +110,11 @@ export interface SpeederSceneUpdateParams {
   aglM?: number;
   /** Optional world focus point (aircraft/player position) centering weather drift shafts. */
   focusPos?: Vec3;
+  /** Live orbital positions for surface tracking equipment. */
+  orbitingBodies?: readonly TrackingBody[];
+  courseTimeSec?: number;
+  activeSpringId?: string;
+  vineApproach?: Readonly<OnFootState>;
   /** Optional dynamic weather intensity multiplier [0..1.25] for ecosystem drift shafts. */
   weatherIntensity?: number;
   /** Optional Pure Flow (V) mode toggle dimming diegetic parkour edge cues & weather drift. */
@@ -254,6 +263,8 @@ export function createSpeederScene(): SpeederScene {
   let currentPropsUpdate: ((simTime: number, windDirXZ?: Vec3) => void) | null = null;
   let currentProps: readonly SpeederPropDef[] = EMPTY_PROPS;
   let parkourMeshes: ParkourMeshesHandle | null = null;
+  let fieldStation: FieldStation | null = null;
+  let lavaBeds: ReturnType<typeof buildBasalt>;
   let livingEcosystems: LivingEcosystemsSystem | null = null;
   let waveSpray: WaveSpraySystem | null = null;
   let microDetailVisible = true;
@@ -335,7 +346,6 @@ export function createSpeederScene(): SpeederScene {
   let camYawSmoothed = 0;
   let camInitialized = false;
   let lastTierAccentHex = -1;
-  let lastWindsurfSailSide: -1 | 1 | 0 = 0;
 
   function applyMicroDetailVisibility(): void {
     const show = microDetailVisible;
@@ -586,6 +596,9 @@ export function createSpeederScene(): SpeederScene {
   }
 
   function disposeBiomeResources(): void {
+    fieldStation?.dispose();
+    fieldStation = null;
+    lavaBeds = undefined;
     if (parkourMeshes) {
       parkourMeshes.dispose();
       parkourMeshes = null;
@@ -626,18 +639,17 @@ export function createSpeederScene(): SpeederScene {
     if (disposed) return;
     disposeBiomeResources();
 
-    const rampsGroup = buildGroundRampsMesh(biome, terrain, climate, biomeDisposables);
-    const docksGroup = buildShoreDocksGroup(docks, climate, biomeDisposables);
     const propsList = propRuntime ? propRuntime.props : getSpeederPropsForBiome(biome, terrain, climate);
-    const propsBuilt = buildSpeederPropsGroup(propsList, climate, biomeDisposables);
     const spray = buildWaveCrestSpraySystem(320);
 
     const worldId = BIOME_TO_WORLD[biome];
     const course = worldId ? getParkourCourseByWorld(worldId) : undefined;
     const secretApproachPieces = worldId ? getSecretApproachPieces(worldId, terrain) : [];
+    const lane = course ? sideRoute(course, terrain) : [];
     const parkourPieces = course
-      ? [...course.pieces, ...secretApproachPieces]
+      ? [...course.pieces, ...lane, ...secretApproachPieces]
       : secretApproachPieces;
+    windsurfVisual.setContactPieces(parkourPieces);
     const builtParkour =
       parkourPieces.length > 0
         ? buildParkourMeshes(parkourPieces, {
@@ -646,10 +658,16 @@ export function createSpeederScene(): SpeederScene {
           })
         : null;
 
+    fieldStation = builtParkour && course ? buildFieldStation(course, lane, docks) : null;
+    const propsBuilt = buildSpeederPropsGroup(propsList, climate, biomeDisposables, terrain, fieldStation?.equipmentMaterial);
+    const rampsGroup = buildGroundRampsMesh(biome, terrain, climate, biomeDisposables, builtParkour?.uniforms);
+    const docksGroup = buildShoreDocksGroup(docks, climate, biomeDisposables, builtParkour?.uniforms);
     const builtEcosystems = createLivingEcosystems({
       biome,
       terrain,
       climate,
+      docks,
+      parkourPieces,
     });
     if (pureFlowEnabled) {
       builtEcosystems.setPureFlow(true);
@@ -675,6 +693,12 @@ export function createSpeederScene(): SpeederScene {
     biomeGroup.add(docksGroup);
     biomeGroup.add(propsBuilt.group);
     if (builtParkour) {
+      if (fieldStation) builtParkour.group.add(fieldStation.group);
+      lavaBeds = buildBasalt(terrain);
+      if (lavaBeds) {
+        builtParkour.group.add(lavaBeds.columns);
+        biomeDisposables.push(lavaBeds);
+      }
       biomeGroup.add(builtParkour.group);
     }
     biomeGroup.add(footprintDecals.group);
@@ -1007,6 +1031,9 @@ export function createSpeederScene(): SpeederScene {
 
     const trans = params.transition;
     const isTransitioning = Boolean(trans.active || params.mode === 'boarding');
+    // At the sill the flight instruments and seated hands take over from
+    // the exterior model. Never draw the inside of the opaque hull.
+    const insideHatch = isTransitioning && (trans.cabinBlend ?? 0) > 0;
     const isFirstPerson =
       params.firstPerson !== undefined ? Boolean(params.firstPerson) : firstPersonMode;
     applyPilotFirstPerson(isFirstPerson);
@@ -1064,7 +1091,10 @@ export function createSpeederScene(): SpeederScene {
         currentPropsUpdate(safeTime, windScratch);
       }
       if (parkourMeshes) {
-        parkourMeshes.update(safeDt, params.activeVine);
+        parkourMeshes.update(safeDt, params.activeVine, params.activeSpringId, params.vineApproach);
+        fieldStation?.update(windProbeX, windProbeY, windProbeZ, safeTime, pureFlowEnabled,
+          windScratch, params.orbitingBodies, params.courseTimeSec);
+        lavaBeds?.update(windProbeX, windProbeY, windProbeZ, safeTime, windScratch.x, windScratch.z);
       }
     }
     footprintDecals.update(safeDt);
@@ -1092,8 +1122,8 @@ export function createSpeederScene(): SpeederScene {
         params.mode === 'hoverboard' ||
         params.mode === 'windsurf' ||
         params.mode === 'on_foot';
-      attachedParkedVisual.group.visible = showParked;
-      if (showParked) {
+      attachedParkedVisual.group.visible = showParked && !insideHatch;
+      if (showParked && !insideHatch) {
         if (isTransitioning) {
           attachedParkedVisual.updateTransition(trans, safeDt, safeTime);
           updateAutoParkedTerrainConform(
@@ -1181,7 +1211,7 @@ export function createSpeederScene(): SpeederScene {
             (trans.fromMode === 'hoverboard' ? trans.progress >= 0.42 : trans.progress >= 0.55))) &&
         (trans.toMode === 'windsurf' || trans.fromMode === 'windsurf' || params.windsurf.active);
 
-      attachPilot('root');
+      attachPilot(insideHatch ? 'none' : 'root');
       pilot3d.group.position.set(
         finiteOr(trans.pilotWorldPos.x, 0),
         finiteOr(trans.pilotWorldPos.y, 0),
@@ -1232,6 +1262,7 @@ export function createSpeederScene(): SpeederScene {
       pilotPoseParams.agsmActive = Boolean(params.agsmActive || magFlash > 0.2);
       pilotPoseParams.boostLevel = clamp(Math.max(hb.boostLevel, magFlash * 0.75), 0, 1);
       pilotPoseParams.airborne = !hb.grounded && hb.airtimeSec > 0.12;
+      pilotPoseParams.boardBound = !(hb.airGrab && hb.airtimeSec > .14);
       pilotPoseParams.tierAccentHex = params.tierAccentHex;
       pilotPoseParams.boomLeftLocal = undefined;
       pilotPoseParams.boomRightLocal = undefined;
@@ -1247,8 +1278,6 @@ export function createSpeederScene(): SpeederScene {
 
       const speed = Math.hypot(ws.vel.x, ws.vel.y, ws.vel.z);
       const speedNorm = clamp(speed / 30, 0, 1);
-      pilotPoseParams.leanX = clamp(-ws.heelRad * 1.6, -1, 1);
-      pilotPoseParams.leanZ = clamp(ws.pitchRad * 1.2, -1, 1);
       pilotPoseParams.crouch = clamp(0.16 + speedNorm * 0.25 + (ws.foiling ? 0.12 : 0), 0, 1);
       pilotPoseParams.armReach = clamp(0.55 + clamp(ws.apparentWindSpeed / 24, 0, 0.45), 0, 1);
       pilotPoseParams.windPull = clamp(ws.apparentWindSpeed / 22, 0, 1);
@@ -1359,6 +1388,10 @@ export function createSpeederScene(): SpeederScene {
         }
       } else {
         windsurfVisual.update(params.windsurf, safeDt, safeTime);
+        // Follow the deck under the rider, including the reduced heel
+        // when the board braces against a wall.
+        pilotPoseParams.leanX = clamp(-windsurfVisual.boardPivot.rotation.z * 1.6, -1, 1);
+        pilotPoseParams.leanZ = clamp(windsurfVisual.boardPivot.rotation.x * 1.2, -1, 1);
         if (isTransitioning) {
           windsurfVisual.group.position.y = Math.max(
             windsurfVisual.group.position.y,
@@ -1371,16 +1404,10 @@ export function createSpeederScene(): SpeederScene {
       windsurfVisual.group.visible = false;
     }
 
-    let pilotDt = safeDt;
+    pilotPoseParams.tackTrim = undefined;
     if (currentPilotMount === 'windsurf' && showWindsurf) {
-      const nextSide = windsurfVisual.getSailSide();
-      pilotPoseParams.sailSide = nextSide;
-      if (lastWindsurfSailSide !== 0 && nextSide !== lastWindsurfSailSide) {
-        pilotDt = 0;
-      }
-      lastWindsurfSailSide = nextSide;
-    } else {
-      lastWindsurfSailSide = 0;
+      pilotPoseParams.sailSide = windsurfVisual.getSailSide();
+      pilotPoseParams.tackTrim = windsurfVisual.getRiderTrim();
     }
 
     const gripBoomInTrans =
@@ -1400,8 +1427,12 @@ export function createSpeederScene(): SpeederScene {
       // Transform fore/aft grip points along the wishbone boom rail into pilot3d.group local space (zero-GC).
       windsurfVisual.group.updateMatrixWorld(true);
       pilot3d.group.updateMatrixWorld(true);
-      boomForeWorld.set(0, 0, -0.18);
-      boomAftWorld.set(0, 0, 0.18);
+      // Slide the front hand in to the clamp and pass the other one
+      // underneath it. Keep the wrists separated when the boom spins.
+      const width = windsurfVisual.getGripSpread();
+      const stagger = pilotPoseParams.sailSide * .083 * (1 - width);
+      boomForeWorld.set(0, stagger, -.18*width);
+      boomAftWorld.set(0, -stagger, .18*width);
       windsurfVisual.boomAnchor.localToWorld(boomForeWorld);
       windsurfVisual.boomAnchor.localToWorld(boomAftWorld);
       boomForePilot.copy(boomForeWorld);
@@ -1434,7 +1465,7 @@ export function createSpeederScene(): SpeederScene {
     if (currentPilotMount !== 'none') {
       pilotLocCtxScratch.eyePitchRad = isFirstPerson ? finiteOr(params.eyePitchRad, 0) : 0;
       pilot3d.setLocomotionContext(pilotLocCtxScratch);
-      pilot3d.update(pilotPose, pilotPoseParams, pilotDt, safeTime);
+      pilot3d.update(pilotPose, pilotPoseParams, safeDt, safeTime);
     }
 
     if (waveSpray) {
@@ -1508,7 +1539,7 @@ export function createSpeederScene(): SpeederScene {
         dist = (isWindsurf ? 6.2 : 4.15) + activeBoost * 0.55;
         height = isWindsurf ? 1.85 : 1.3;
         side = isWindsurf
-          ? (windsurfVisual.getSailSide() >= 0 ? -1.4 : 1.4)
+          ? -1.4 * windsurfVisual.getRiderTrim()
           : clamp(-params.hoverboard.carveAngle * 0.85, -1.1, 1.1) + 0.6;
         lookAhead = isWindsurf ? 6.6 : 6.0;
         lookY = isWindsurf ? 1.9 : 0.95;

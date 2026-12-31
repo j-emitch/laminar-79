@@ -238,8 +238,6 @@ function sweepLoadedSpeeder(
   rig.setFirstPersonMode(true);
   const eyePos = new THREE.Vector3();
   const v0 = new THREE.Vector3();
-  const v1 = new THREE.Vector3();
-  const v2 = new THREE.Vector3();
   const tanHalfV = Math.tan(fovDeg * 0.5 * DEG_TO_RAD);
   const tanHalfH = tanHalfV * (16 / 9);
   const nearPlane = ON_FOOT_NEAR_PLANE_M;
@@ -286,9 +284,12 @@ function sweepLoadedSpeeder(
             dst.set(pa.getX(idx), pa.getY(idx), pa.getZ(idx)).applyMatrix4(mesh.matrixWorld);
           }
         };
+        // Use the same transformed vertices for the depth and triangle checks.
+        const points = new Array<ReturnType<typeof toCam>>(pa.count);
         for (let k = 0; k < pa.count; k++) {
           readVert(k, v0);
           const c = toCam(v0);
+          points[k] = c;
           if (c.z > 0 && Math.abs(c.x) <= c.z * tanHalfH && Math.abs(c.y) <= c.z * tanHalfV) {
             if (c.z < minZ) minZ = c.z;
           }
@@ -296,12 +297,9 @@ function sweepLoadedSpeeder(
         const ix = mesh.geometry.index;
         const triCount = ix ? Math.floor(ix.count / 3) : Math.floor(pa.count / 3);
         for (let t = 0; t < triCount; t++) {
-          readVert(ix ? ix.getX(t * 3) : t * 3, v0);
-          readVert(ix ? ix.getX(t * 3 + 1) : t * 3 + 1, v1);
-          readVert(ix ? ix.getX(t * 3 + 2) : t * 3 + 2, v2);
-          const c0 = toCam(v0);
-          const c1 = toCam(v1);
-          const c2 = toCam(v2);
+          const c0 = points[ix ? ix.getX(t * 3) : t * 3];
+          const c1 = points[ix ? ix.getX(t * 3 + 1) : t * 3 + 1];
+          const c2 = points[ix ? ix.getX(t * 3 + 2) : t * 3 + 2];
           if (Math.min(c0.z, c1.z, c2.z) < nearPlane && Math.max(c0.z, c1.z, c2.z) > nearPlane) {
             const edges: readonly [typeof c0, typeof c0][] = [
               [c0, c1],
@@ -329,13 +327,54 @@ function sweepLoadedSpeeder(
       scanAt(pd * DEG_TO_RAD);
     }
     scanAt(neutralRad);
+    const head = rig.group.getObjectByName('pilot3d_head')!.getWorldPosition(v0);
+    return { minZ, straddlingTris, height: eyePos.y, shoulderOffset: eyePos.x - head.x };
   } finally {
     rig.dispose();
   }
-  return { minZ, straddlingTris };
 }
 
 describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder clearance', () => {
+  it('keeps both soles above a flat deck when starting a slide on either step', () => {
+    const rig = createPilot3DModel();
+    const dt = 1 / 60;
+    const bootL = rig.group.getObjectByName('pilot3d_boot_l')!;
+    const bootR = rig.group.getObjectByName('pilot3d_boot_r')!;
+    const foot = new THREE.Vector3();
+    const eye = new THREE.Vector3();
+    const { ankleHeight, footBallFwd, footHeelBack } = PILOT_RIG_METRICS;
+    const speed = 7.5;
+    let simTime = 0;
+    try {
+      rig.setFirstPersonMode(true);
+      rig.setLocomotionContext({ surfaceGravity: 9.81, grounded: true, forwardSpeedMps: speed });
+      for (let stride = 0; stride < 12; stride++) {
+        const phase = stride * Math.PI / 6;
+        for (let i = 30; i >= 0; i--) {
+          const walkPhase = phase - i * (11 * dt);
+          rig.update('sprinting', { ...BASE_PARAMS, walkPhase }, dt, simTime += dt);
+        }
+        for (let i = 1; i <= 12; i++) {
+          rig.update('sliding', { ...BASE_PARAMS, crouch: 0.8, walkPhase: phase }, dt, simTime += dt);
+          rig.group.updateMatrixWorld(true);
+          for (const boot of [bootL, bootR]) {
+            for (const z of [footHeelBack, -footBallFwd]) {
+              foot.set(0, -ankleHeight, z).applyMatrix4(boot.matrixWorld);
+              expect(foot.y, `phase ${stride}, frame ${i}, ${boot.name}`).toBeGreaterThanOrEqual(-0.001);
+            }
+          }
+          if (i === 6) {
+            rig.getFirstPersonEyeWorldPos(eye, 0);
+            expect(eye.y).toBeGreaterThanOrEqual(0.72);
+            expect(eye.y).toBeLessThanOrEqual(0.82);
+          }
+        }
+      }
+    } finally {
+      rig.dispose();
+    }
+  });
+
   it('keeps downhill -10/-15/-20 deg walk, jog & sprint <= 24.0 rad/s with clean stance contact', () => {
     for (const slopeDeg of [-10, -15, -20] as const) {
       for (const mode of ['walk', 'jog', 'sprint'] as const) {
@@ -436,9 +475,21 @@ describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder cle
     ];
     for (const fovDeg of [100, 86] as const) {
       for (const cfg of configs) {
-        const res = sweepLoadedSpeeder(cfg.pose, cfg.params, fovDeg, cfg.neutralRad);
-        expect(res.minZ, `${cfg.name} fov=${fovDeg}`).toBeGreaterThan(0.17);
-        expect(res.straddlingTris, `${cfg.name} fov=${fovDeg} strad`).toBe(0);
+        // During a mount the hands can reach the boom before the signed
+        // cross-step is active. Check that pose and both fully loaded tacks.
+        const isWs = cfg.pose === 'windsurf_stance';
+        for (const tackTrim of isWs ? [undefined, cfg.params.sailSide] : [undefined]) {
+          const params = tackTrim === undefined ? cfg.params : { ...cfg.params, tackTrim };
+          const res = sweepLoadedSpeeder(cfg.pose, params, fovDeg, cfg.neutralRad);
+          const label = `${cfg.name} fov=${fovDeg} trim=${tackTrim ?? 'mount'}`;
+          expect(Number.isFinite(res.minZ), label).toBe(true);
+          expect(res.minZ, label).toBeGreaterThan(0.17);
+          expect(res.straddlingTris, label).toBe(0);
+          // The bent hover stance lowers the eye. The sail shifts the
+          // view to the windward shoulder without changing standing height.
+          expect(res.height, label).toBeCloseTo(isWs ? 1.7 : 1.6, 1);
+          expect(res.shoulderOffset, label).toBeCloseTo(-.20805 * (tackTrim ?? 0), 5);
+        }
       }
     }
 
@@ -462,8 +513,10 @@ describe('Round 20 pilot downhill slope, slide spine ROM & loaded 1P speeder cle
         const start = isWs ? 0.0 : 0.08;
         const t = clamp((start - neutralRad) / (0.244 + start), 0, 1);
         const s = t * t * (3 - 2 * t);
-        const lift = isWs ? 0.104 + s * 0.056 : 0.196 + s * 0.024;
-        const aft = isWs ? 0.096 + s * 0.032 : 0.098 + s * 0.020;
+        const lean = clamp((-neutralRad - .02) / .72, 0, 1);
+        const shoulder = lean * lean * (3 - 2 * lean);
+        const lift = isWs ? .228 + s * .041 + shoulder * .080 : .202 + s * .051;
+        const aft = isWs ? .181 + s * .025 + shoulder * .026 : .098 + s * .020;
         expect(eyePos.y - headPos.y).toBeCloseTo(FP_EYE_OFFSET_Y + lift - down * FP_EYE_DOWN_DROP_M, 5);
         expect(eyePos.z - headPos.z).toBeCloseTo(FP_EYE_OFFSET_Z + aft - down * FP_EYE_DOWN_FORWARD_SHIFT_M, 5);
       }

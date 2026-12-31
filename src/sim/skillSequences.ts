@@ -18,8 +18,15 @@ export type SkillSequenceId =
   | 'GRAVITY SLINGSHOT'
   | 'ORBITAL APEX'
   | 'SPEED VAULT'
+  | 'KONG VAULT'
   | 'WALL-KICK CHAIN'
   | 'MOMENTUM ROLL'
+  | 'SLIDE JUMP'
+  | 'REBOUND'
+  | 'HYDRO SKIP'
+  | 'SPRING LAUNCH'
+  | 'THERMAL VAULT'
+  | 'VINE RELEASE'
   | 'KINETIC TRANSFER';
 
 export type SkillTimingGrade = '' | 'CLEAN' | 'PERFECT';

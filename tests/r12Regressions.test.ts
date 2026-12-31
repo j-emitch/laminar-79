@@ -1,3 +1,4 @@
+import { deckBearing } from '../src/sim/deckLaunch';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
@@ -85,7 +86,9 @@ describe('Round 12 Wave 12B regressions', () => {
 
   it('[P1][D9] aligns aircraft hot-board player.quat/prevQuat with player.vel for stationary 180°, strafe, and vertical jumps', () => {
     // Source contract: launchYaw and launchPos are computed before sim.hotBoardAircraft
-    expect(mainSource).toMatch(/const launchYaw = kineticLaunch \? Math\.atan2\(-dirX, -dirZ\) : parkedYaw;/);
+    expect(mainSource).toContain('const launchYaw = deckBearing(this.pendingHotSwapVelScratch, parkedYaw, kineticLaunch);');
+    expect(mainSource).toContain('Object.assign(player.quat, lift.quat);');
+    expect(mainSource).toContain('Object.assign(player.prevQuat, lift.quat);');
     expect(mainSource).toMatch(
       /this\.sim\.hotBoardAircraft\(\{\s*pos: launchPos,\s*vel: this\.pendingHotSwapVelScratch,\s*yaw: launchYaw,\s*\}\);/
     );
@@ -100,7 +103,7 @@ describe('Round 12 Wave 12B regressions', () => {
       sim.hotBoardAircraft({
         pos: { x: launchPos.x, y: launchPos.y, z: launchPos.z },
         vel: { x: 0, y: 0, z: 0 },
-        yaw: parkedYaw,
+        yaw: deckBearing({ x: 0, y: 0, z: 0 }, parkedYaw, false),
       });
       const player = sim.getPlayer()!;
       const fx = -Math.sin(parkedYaw);
@@ -125,10 +128,7 @@ describe('Round 12 Wave 12B regressions', () => {
       const vx = 10;
       const vyRaw = 1;
       const vz = 0;
-      const hSpeed = Math.hypot(vx, vz);
-      const dirX = vx / hSpeed;
-      const dirZ = vz / hSpeed;
-      const launchYaw = Math.atan2(-dirX, -dirZ);
+      const launchYaw = deckBearing({ x: vx, y: vyRaw, z: vz }, 0, true);
       expect(launchYaw).toBeCloseTo(-Math.PI / 2, 6);
       sim.hotBoardAircraft({
         pos: { x: 6, y: 120, z: 0 },
@@ -151,7 +151,7 @@ describe('Round 12 Wave 12B regressions', () => {
       sim.deployOnFoot({ pos: { x: 6, y: 50, z: 0 }, yaw: 0, preserveParkedCraftPos: true });
       const dirX = -Math.sin(parkedYaw);
       const dirZ = -Math.cos(parkedYaw);
-      const launchYaw = Math.atan2(-dirX, -dirZ);
+      const launchYaw = deckBearing({ x: 0, y: 6, z: 0 }, parkedYaw, true);
       expect(launchYaw).toBeCloseTo(parkedYaw, 6);
       sim.hotBoardAircraft({
         pos: { x: 6, y: 120, z: 0 },

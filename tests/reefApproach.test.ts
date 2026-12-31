@@ -147,3 +147,33 @@ it.each([-0.004, 0.004])('catches a narrow crest at 106 m/s, yaw %s, or lets a t
   expect(saved.hit).toBe(Infinity);
   expect(saved.splashes).toBe(1);
 });
+
+it('rebounds from the dry Calypso cliff within one physics step of travel', () => {
+  const sim = new FluidSimEngine(1979);
+  const id = 'velvet_shear';
+  sim.initWorld({
+    ...region(id), expedition: true, encounterId: id, spawns: [{
+      id: 'pilot', name: 'Pilot', isPlayer: true, tier: 'sol_drifter',
+      upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
+      pos: vec3(101.43, 160.85, 20.106),
+      vel: vec3(14.53, 23.6, -146.59),
+      quat: qMul(qFromAxisAngle(vec3(0, 1, 0), -.188),
+        qMul(qFromAxisAngle(vec3(1, 0, 0), .118), qFromAxisAngle(vec3(0, 0, 1), .729))),
+    }],
+  });
+  const craft = sim.getPlayer()!;
+  let contacts = 0;
+  for (let i = 0; i < 12; i++) {
+    const { x, y, z } = craft.pos;
+    const s = sim.step({ pilot: createEmptyRawKeys() });
+    if (s.recentTerrainScrape) {
+      contacts++;
+      expect(s.overWater).toBe(false);
+      expect(craft.vel.z).toBeGreaterThan(0);
+    }
+    const pos = craft.pos;
+    expect(Math.hypot(pos.x - x, pos.y - y, pos.z - z)).toBeLessThan(1.3);
+    expect(pos.y - sim.terrain.heightAt(pos.x, pos.z)).toBeGreaterThanOrEqual(HULL_CLEARANCE - 1e-6);
+  }
+  expect(contacts).toBe(1);
+});

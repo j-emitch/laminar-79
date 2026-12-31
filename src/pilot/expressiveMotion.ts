@@ -238,9 +238,9 @@ const HEAD_LOOK_GAIN = 0.78;
 const PILOT_EYE_HEIGHT_M = 1.62;
 
 // Spine-space targets matching `src/pilot/pilot3dModel.ts` (shoulders at ±0.232, 0.372, 0; head at 0, 0.478, 0)
-const VISOR_SHIELD_HAND_X = -0.075;
-const VISOR_SHIELD_HAND_Y = 0.545;
-const VISOR_SHIELD_HAND_Z = -0.225;
+const VISOR_SHIELD_HAND_X = -0.372;
+const VISOR_SHIELD_HAND_Y = 0.628;
+const VISOR_SHIELD_HAND_Z = -0.395;
 
 const SLOPE_BRACE_ABS_X = 0.48;
 const SLOPE_BRACE_Y = 0.16;

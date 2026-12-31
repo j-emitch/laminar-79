@@ -1,3 +1,5 @@
+import { onFootprint } from './surface/columnProfile';
+import { withSideRoute } from './surface/sideRoutes';
 import { LYRA, ORBIT_CLEARANCE } from './highOrbit';
 import { orbitalContact } from './orbitalContact';
 import { atmosphericContact } from './rimContact';
@@ -98,6 +100,7 @@ import {
 import {
   createEmptyOnFootStepEvents,
   createOnFootLocomotionAux,
+  pushOffSkim,
   resetOnFootLocomotionAux,
   stepOnFootLocomotion,
   stepOnFootStridePhase,
@@ -106,6 +109,7 @@ import {
   type OnFootStepEvents,
 } from './onFootLocomotion';
 import {
+  CAPSULE_RADIUS,
   createParkourOutput,
   createParkourState,
   stepParkour,
@@ -116,14 +120,19 @@ import {
 } from './parkourEngine';
 import { getParkourCourseByWorld, type ParkourCourse } from './parkourRunnerbot';
 import { getSecretApproachPieces } from './surface/parkourCoursesB';
-import type { ParkourMaterialTag, ResolvedParkourPiece, WorldOBB } from './surface/parkourTypes';
+import { basaltColumns } from './surface/basalt';
+import { BoardContacts } from './surface/boardContacts';
+import { snowSurfaceAt, type ParkourMaterialTag, type ResolvedParkourPiece, type WorldOBB } from './surface/parkourTypes';
+import { swimCeilingAt, thinIceLipAt } from './surface/swimClearance';
 import {
   buildWorldInteractables,
   createNearestInteractableResult,
   findNearestInteractable,
   getInteractablePromptText,
   stepInteractableAction,
+  onThinIce,
   stepThinIcePatches,
+  thinIceSurfaceY,
   type IceFractureState,
   type InteractableCategory,
   type InteractableKind,
@@ -181,6 +190,7 @@ import {
 } from '../speeders/hoverboardDynamics';
 import {
   createWindsurfState,
+  redirectWindsurf,
   stepWindsurfDynamics,
   type WindsurfStepContext,
 } from '../speeders/windsurfDynamics';
@@ -191,7 +201,7 @@ import {
   type SpeederPropHit,
   type SpeederPropRuntime,
 } from './surface/speederPropsData';
-import { sampleRenderedInnerGridHeight, sampleSurfaceMaterial } from './surface/surfacePhysicsData';
+import { sampleFootingHeight, sampleSurfaceMaterial, speederFloorY } from './surface/surfacePhysicsData';
 import { createEmptyWaterSample, type WaterSurfaceSample } from './surface/waterWavesData';
 import { WorldSurvey } from './worldSurvey';
 import { FlowField } from './flowField';
@@ -425,7 +435,7 @@ function isPointInsideParkourObbXZ(x: number, z: number, obb: WorldOBB, margin: 
   const relZ = z - obb.cz;
   const lx = relX * obb.rx + relZ * obb.rz;
   const lz = relX * obb.fx + relZ * obb.fz;
-  return Math.abs(lx) <= obb.hx + margin && Math.abs(lz) <= obb.hz + margin;
+  return onFootprint(obb, lx, lz, margin);
 }
 const EMPTY_PARKOUR_PIECES: readonly ResolvedParkourPiece[] = Object.freeze([]);
 const EMPTY_INTERACTABLE_EVENTS: InteractableEvent[] = [];
@@ -507,6 +517,7 @@ export class FluidSimEngine {
   private propRuntime: SpeederPropRuntime = createSpeederPropRuntime([]);
   private readonly _surfaceSample: SurfaceMaterialSample = createEmptySurfaceSample();
   private readonly _waterSample: WaterSurfaceSample = createEmptyWaterSample();
+  private readonly boardContacts = new BoardContacts();
   private readonly _speederPrevPos: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _parkedCraftPos: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _parkedCraftFootprintScratch = {
@@ -588,6 +599,10 @@ export class FluidSimEngine {
   private readonly _soloJetFlowScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private _prevThinIcePatchId = '';
   private _prevThinIceFractureState: IceFractureState = 'intact';
+  private readonly _iceLip = { x: 0, z: 0, nx: 0, nz: 0, gap: 0 };
+  private _iceMantle: WorldInteractable | null = null;
+  private _iceReachSec = 0;
+  private _iceLipReady = false;
   private readonly _onFootInput: OnFootControlInputExt = {
     ...createEmptyOnFootControl(),
     toolCycleDelta: 0,
@@ -612,7 +627,8 @@ export class FluidSimEngine {
     theta: number;
     dirX: number;
     dirZ: number;
-  } = { pieceId: '', theta: 0, dirX: 0, dirZ: 0 };
+    gripLength: number;
+  } = { pieceId: '', theta: 0, dirX: 0, dirZ: 0, gripLength: 0 };
   private readonly _wallRunPlaneScratch = {
     active: false,
     normalX: 0,
@@ -989,6 +1005,7 @@ export class FluidSimEngine {
     this._craftParked = false;
     this._parkedCraftYaw = 0;
     this._parkedOnWater = false;
+    this.boardContacts.reset();
     this._speederClock = 0;
     this._lastSpeederSimTick = -1;
     this._propHitCount = 0;
@@ -1035,15 +1052,12 @@ export class FluidSimEngine {
     this._activeVineScratch.dirX = 0;
     this._activeVineScratch.dirZ = 0;
     this.parkourState = createParkourState();
-    this.parkourCourse = getParkourCourseByWorld(this.activeWorldId) ?? null;
+    const course = getParkourCourseByWorld(this.activeWorldId);
+    this.parkourCourse = course ? withSideRoute(course, this.terrain) : null;
     this.secretApproachPieces = getSecretApproachPieces(this.activeWorldId, this.terrain);
-    if (this.parkourCourse && this.secretApproachPieces.length > 0) {
-      this.parkourPhysicsPieces = [...this.parkourCourse.pieces, ...this.secretApproachPieces];
-    } else if (this.parkourCourse) {
-      this.parkourPhysicsPieces = this.parkourCourse.pieces;
-    } else {
-      this.parkourPhysicsPieces = this.secretApproachPieces;
-    }
+    this.parkourPhysicsPieces = this.parkourCourse
+      ? [...this.parkourCourse.pieces, ...this.secretApproachPieces, ...basaltColumns(this.terrain)]
+      : this.secretApproachPieces;
     this.worldInteractables = buildWorldInteractables(
       this.activeWorldId,
       this._terrainHeightQuery,
@@ -1118,6 +1132,8 @@ export class FluidSimEngine {
     this._lastClaimResult.entry = null;
     this._lastClaimResult.wrongModeHint = null;
     this._lastThinIcePatch = null;
+    this._iceMantle = null;
+    this._iceLipReady = false;
     this._prevThinIcePatchId = '';
     this._prevThinIceFractureState = 'intact';
     this._lastInteractableEvent = null;
@@ -1999,7 +2015,34 @@ export class FluidSimEngine {
     return this.parkourPhysicsPieces;
   }
 
-  public getActiveVinePendulum(): { pieceId: string; theta: number; dirX: number; dirZ: number } | null {
+  /** Persists through the few physics ticks between a launch and the next frame. */
+  public getActiveSpringId(): string | undefined {
+    const ps = this.parkourState;
+    if (this.vehicleMode === 'on_foot' && this._prevUsedParkour &&
+        ps.activePieceKind === 'springboard' && ps.vy > 0) return ps.activePieceId;
+    return undefined;
+  }
+
+  /** The vault has a separate clock from the stride, which stops at takeoff. */
+  public getVaultPhase(): number | undefined {
+    const ps = this.parkourState;
+    if (this.vehicleMode !== 'on_foot' || !this._prevUsedParkour || ps.mode !== 'vault') return undefined;
+    return clamp(ps.stateTimer / Math.max(.08, ps.vaultDuration), 0, 1);
+  }
+
+  public getMantlePhase(): number | undefined {
+    const ps = this.parkourState;
+    if (this.vehicleMode !== 'on_foot' || !this._prevUsedParkour) return undefined;
+    if (ps.mode === 'ledge_hang') return 0;
+    if (ps.mode !== 'ledge_mantle') return undefined;
+    return clamp(ps.stateTimer / Math.max(.08, ps.ledgeDuration), 0, 1);
+  }
+
+  public getVaultDeckY(): number {
+    return this.parkourState.vaultHandY - .026;
+  }
+
+  public getActiveVinePendulum(): { pieceId: string; theta: number; dirX: number; dirZ: number; gripLength: number } | null {
     if (this.vehicleMode !== 'on_foot') return null;
     const po = this._parkourOut;
     if (!this._prevUsedParkour || po.activeVinePieceId === '') return null;
@@ -2008,6 +2051,7 @@ export class FluidSimEngine {
     v.theta = po.activeVineTheta;
     v.dirX = po.activeVineDirX;
     v.dirZ = po.activeVineDirZ;
+    v.gripLength = this.parkourState.vineLength;
     return v;
   }
 
@@ -2052,6 +2096,10 @@ export class FluidSimEngine {
 
   public getActiveThinIcePatch(): Readonly<WorldInteractable> | null {
     return this._lastThinIcePatch;
+  }
+
+  public canMantleThinIce(): boolean {
+    return this._iceLipReady;
   }
 
   public getLastInteractableEvent(): Readonly<InteractableEvent> | null {
@@ -2476,6 +2524,8 @@ export class FluidSimEngine {
       ? getInteractablePromptText(near)
       : this._toolOut.activePrompt;
     out.verbLabel = PARKOUR_VERB_LABELS[ofs.parkourVerb] ?? '';
+    out.sequenceLabel = seq && seq.sequenceFlashTimer > 0 ? seq.lastSequence : '';
+    out.sequenceTiming = seq && seq.timingGradeTimer > 0 ? seq.timingGrade : '';
     out.worldAuroraFactor =
       this.climate.config.auroraIntensity ??
       (this.climate.config.id === 'polar_aurora' ? 0.94 : 0);
@@ -2584,11 +2634,12 @@ export class FluidSimEngine {
       }
     }
 
+    const rideFloor = speederFloorY(this.terrain, x, z, surf.effectiveSurfaceY);
     if (kind === 'hoverboard') {
       const hoverClearance = surf.isOverWater ? 0.92 : 0.85;
       const hb = this.hoverboard;
       hb.pos.x = x;
-      hb.pos.y = surf.effectiveSurfaceY + hoverClearance;
+      hb.pos.y = rideFloor + hoverClearance;
       hb.pos.z = z;
       hb.vel.x = outVx;
       hb.vel.y = 0;
@@ -2599,6 +2650,7 @@ export class FluidSimEngine {
       hb.hoverHeightM = hoverClearance;
       hb.grounded = true;
       hb.airtimeSec = 0;
+      hb.airGrab = false;
       hb.carveAngle = 0;
       hb.charge = 0;
       hb.trickCombo = 0;
@@ -2624,7 +2676,7 @@ export class FluidSimEngine {
       const waterClearance = surf.isOverWater ? 0.14 : 0.18;
       const onWater = surf.waterHeight > -900 && surf.isOverWater && surf.kind !== 'dock';
       const ws = createWindsurfState(
-        { x, y: surf.effectiveSurfaceY + waterClearance, z },
+        { x, y: rideFloor + waterClearance, z },
         targetYaw
       );
       ws.vel.x = outVx;
@@ -2818,6 +2870,17 @@ export class FluidSimEngine {
       trickTriggered = this.windsurf.trickTriggeredThisTick;
     }
 
+    const board = this.vehicleMode === 'hoverboard' ? this.hoverboard : this.windsurf;
+    const yaw = 'yaw' in board ? board.yaw : board.headingRad;
+    if (this.boardContacts.resolve(
+      this.parkourPhysicsPieces, this._speederPrevPos, activePos, activeVel, yaw, safeDt
+    )) {
+      const floor = sampleFootingHeight(this.terrain, this.landingDocks, activePos.x, activePos.z);
+      activePos.y = Math.max(activePos.y, floor + (this.vehicleMode === 'hoverboard' ? 0.38 : 0.12));
+      if (this.vehicleMode === 'hoverboard') this.hoverboard.yaw += this.boardContacts.turn;
+      else redirectWindsurf(this.windsurf, this.boardContacts.turn);
+    }
+
     const supportDeck = this.findSupportingParkourPieceAt(activePos.x, activePos.y, activePos.z, 1.8, 0.85);
     if (supportDeck) {
       const deckTopY = this._supportDeckTopY;
@@ -2889,6 +2952,16 @@ export class FluidSimEngine {
       trickTriggered = true;
     }
 
+    if (!hit && !trickTriggered && this.boardContacts.carve) {
+      board.trickLabel = 'WALL CARVE';
+      board.trickCombo = board.trickTimer > 0 ? Math.min(5, board.trickCombo + 1) : 1;
+      board.trickTimer = 2.8;
+      board.boostCharge = clamp(board.boostCharge + 0.14, 0, 1);
+      board.trickTriggeredThisTick = true;
+      trickTriggered = true;
+      activeCombo = board.trickCombo;
+    }
+
     if (player && (hit !== null || trickTriggered)) {
       let seq = this.skillSequences.get(player.id);
       if (!seq) {
@@ -2900,7 +2973,7 @@ export class FluidSimEngine {
         if (hit.kind === 'skim_rail') seqId = 'HYDRO-SKIM SLINGSHOT';
         else if (hit.kind === 'wind_pylon') seqId = 'WHIP-CARVE SNAP';
         else seqId = 'APEX THREAD';
-      } else if (this.vehicleMode === 'windsurf') {
+      } else if (this.vehicleMode === 'windsurf' && board.trickLabel !== 'WALL CARVE') {
         seqId = 'HYDRO-SKIM SLINGSHOT';
       } else {
         seqId = 'WHIP-CARVE SNAP';
@@ -3049,7 +3122,7 @@ export class FluidSimEngine {
           }
         }
       } else {
-        const topY = p.obb.cy + p.obb.hy;
+        const topY = p.kind === 'snow_cushion' ? snowSurfaceAt(p.obb, x, z) : p.obb.cy + p.obb.hy;
         const signed = y - topY;
         if (signed < -safeBelowTol || signed > aboveTol) continue;
         if (!isPointInsideParkourObbXZ(x, z, p.obb, 0.34)) continue;
@@ -3113,6 +3186,73 @@ export class FluidSimEngine {
     return null;
   }
 
+  /** Brace at the lip while floating. Keep lateral movement free to follow
+   * the rim and allow a dive under it without catching from below. */
+  private approachThinIce(ps: ParkourState, ofs: OnFootState, input: ParkourInput): void {
+    const rim = this._iceLip;
+    const ice = thinIceLipAt(ps.x, ps.y, ps.z, this.worldInteractables.thinIcePatches, rim);
+    if (!ice) return;
+    const facing = Math.sin(ps.yawRad) * rim.nx + Math.cos(ps.yawRad) * rim.nz;
+    this._iceLipReady = rim.gap <= 1.32 && facing > .55 && thinIceSurfaceY(ice) - ps.y < 1.32
+      && !input.downHeld && !input.quickTurnPressed && ps.ledgeCooldownTimer <= 0;
+    if (this._iceLipReady && input.upHeld && input.moveForward > .25) {
+      // Feed the normal ledge solver. Its hand placement, push-off and
+      // contact release now follow the real fracture edge.
+      this._iceMantle = ice;
+      this._iceReachSec = 0;
+      this._iceLipReady = false;
+      ps.mode = 'ledge_hang';
+      ps.grounded = false;
+      ps.stateTimer = .06;
+      ps.wallNormalX = rim.nx;
+      ps.wallNormalZ = rim.nz;
+      ps.wallSideSign = 0;
+      ps.ledgeEntrySpeed = Math.hypot(ps.vx, ps.vz);
+      ps.ledgeTargetX = rim.x - rim.nx * (CAPSULE_RADIUS + .35);
+      ps.ledgeTargetZ = rim.z - rim.nz * (CAPSULE_RADIUS + .35);
+      return;
+    }
+    const inward = (ps.x - ofs.pos.x) * rim.nx + (ps.z - ofs.pos.z) * rim.nz;
+    if (inward > 0 && rim.gap - inward < 1.16) {
+      // Never move a diver back out to the surface. Cancel only the
+      // inward component of this step until the helmet clears the skirt.
+      const stop = Math.min(inward, 1.16 - rim.gap + inward);
+      ofs.pos.x += stop * rim.nx;
+      ofs.pos.z += stop * rim.nz;
+      const v = ofs.vel.x * rim.nx + ofs.vel.z * rim.nz;
+      ofs.vel.x -= v * rim.nx;
+      ofs.vel.z -= v * rim.nz;
+    }
+  }
+
+  /** A prone swimmer braces a helmet's length from the rim. Let the
+   * shoulders come forward and the hands take weight before the regular
+   * ledge lift starts. This is the same committed pull as a dry mantle. */
+  private reachIceLip(ps: ParkourState, po: ParkourStepOutput, dt: number): void {
+    if (po.grounded) {
+      ps.y = po.y = ps.ledgeTargetY - .02;
+      return;
+    }
+    if (this._iceReachSec >= .25 || ps.mode !== 'ledge_mantle') return;
+    const rim = this._iceLip;
+    this._iceReachSec += dt;
+    const t = this._iceReachSec;
+    const forward = smoothstep(0, .25, t);
+    const braceY = Math.max(ps.ledgeStartY, ps.ledgeTargetY - .86);
+    ps.x = po.x = lerp(ps.ledgeStartX, rim.x + rim.nx * .51, forward);
+    ps.z = po.z = lerp(ps.ledgeStartZ, rim.z + rim.nz * .51, forward);
+    ps.y = po.y = lerp(ps.ledgeStartY, braceY, smoothstep(0, .21, t));
+    po.contactLockL = po.contactLockR = .1 + .9 * smoothstep(.045, .195, t);
+    ps.stateTimer = 0;
+    ps.ledgeDuration = .55;
+    if (t >= .25 - 1e-7) {
+      this._iceReachSec = .25;
+      ps.ledgeStartX = ps.x;
+      ps.ledgeStartY = ps.y;
+      ps.ledgeStartZ = ps.z;
+    }
+  }
+
   private applyThinIceSurfaceOverride(
     x: number,
     y: number,
@@ -3123,16 +3263,15 @@ export class FluidSimEngine {
     for (let i = 0; i < patches.length; i++) {
       const patch = patches[i];
       if (!patch.active || patch.fractureState === 'ruptured') continue;
-      const dx = x - patch.pos.x;
-      const dz = z - patch.pos.z;
-      const r = patch.interactRadius + 0.34;
-      if (Math.abs(y - patch.pos.y) <= 2.2 && dx * dx + dz * dz <= r * r) {
+      const top = thinIceSurfaceY(patch);
+      // A submerged swimmer can pass underneath without being pulled onto the floe.
+      if (y >= top - .24 && y <= top + 2.2 && onThinIce(patch, x, z, .16)) {
         surf.kind = 'ice';
         surf.friction = 0.08;
         surf.dragCoeff = 0.011;
-        surf.groundHeight = patch.pos.y;
-        surf.effectiveSurfaceY = patch.pos.y;
-        surf.waterHeight = Math.min(surf.waterHeight, patch.pos.y);
+        surf.groundHeight = top;
+        surf.effectiveSurfaceY = top;
+        surf.waterHeight = Math.min(surf.waterHeight, top);
         surf.isOverWater = false;
         surf.normal.x = 0;
         surf.normal.y = 1;
@@ -3151,12 +3290,8 @@ export class FluidSimEngine {
     activeThinIce: WorldInteractable | null
   ): number {
     if (activeThinIce && activeThinIce.fractureState !== 'ruptured') {
-      const dx = fx - activeThinIce.pos.x;
-      const dz = fz - activeThinIce.pos.z;
-      const r = activeThinIce.interactRadius + 0.34;
-      if (dx * dx + dz * dz <= r * r) {
-        return activeThinIce.pos.y;
-      }
+      // Keep the trailing foot level when the leading boot is over the edge.
+      return thinIceSurfaceY(activeThinIce);
     }
     if (activePiece) {
       if (activePiece.extraObbs.length > 0) {
@@ -3166,11 +3301,14 @@ export class FluidSimEngine {
             return sub.cy + sub.hy;
           }
         }
-      } else if (isPointInsideParkourObbXZ(fx, fz, activePiece.obb, 0.25)) {
+      } else if (activePiece.kind !== 'snow_cushion' && isPointInsideParkourObbXZ(fx, fz, activePiece.obb, 0.25)) {
         return activePiece.obb.cy + activePiece.obb.hy;
       }
     }
-    const h = sampleRenderedInnerGridHeight(this.terrain, fx, fz);
+    const h = sampleFootingHeight(this.terrain, this.landingDocks, fx, fz);
+    if (activePiece?.kind === 'snow_cushion') {
+      return Math.max(h, snowSurfaceAt(activePiece.obb, fx, fz));
+    }
     return Number.isFinite(h) ? h : fallbackY;
   }
 
@@ -3421,7 +3559,10 @@ export class FluidSimEngine {
     ofs.verbTimer = 0;
     ofs.wallRunSide = 0;
     ofs.wallRunTimer = 0;
+    ofs.wallTurnRad = ofs.prevWallTurnRad = ofs.quickTurnTimer = 0;
     ofs.ledgeGrabActive = false;
+    this._iceMantle = null;
+    this._iceLipReady = false;
     ofs.vineAnchorId = '';
     ofs.contactLockL = 0;
     ofs.contactLockR = 0;
@@ -3468,6 +3609,9 @@ export class FluidSimEngine {
     ps.wallCooldownTimer = 0;
     ps.ledgeCooldownTimer = 0;
     ps.vineCooldownTimer = 0;
+    ps.vaultPlantTimer = 0;
+    ps.vaultPlantId = '';
+    ps.vaultPlantSpeed = 0;
     ps.lastVerb = 'none';
 
     resetJourneymanToolState(this.journeymanTools);
@@ -3728,13 +3872,28 @@ export class FluidSimEngine {
       this.simTime,
       this._surfaceSample
     );
-    const activeThinIceSupport = this.applyThinIceSurfaceOverride(
+    const activeThinIceSupport = ofs.swimming ? null : this.applyThinIceSurfaceOverride(
       ofs.pos.x,
       ofs.pos.y,
       ofs.pos.z,
       surf
     );
+    // A dry pier above shallow water must take precedence over the
+    // underlying wade band during the stride and jump calculations too.
+    if (!activeThinIceSupport && ofs.grounded && this.parkourState.activePieceId) {
+      const support = this.findSupportingParkourPieceAt(ofs.pos.x, ofs.pos.y, ofs.pos.z, .15, .08);
+      if (support && this._supportDeckTopY >= surf.groundHeight) {
+        surf.kind = mapParkourMaterialToSurfaceKind(support.materialTag);
+        surf.groundHeight = surf.effectiveSurfaceY = this._supportDeckTopY;
+        surf.waterHeight = Math.min(surf.waterHeight, surf.groundHeight);
+        surf.isOverWater = false;
+        surf.normal.x = surf.normal.z = 0;
+        surf.normal.y = 1;
+      }
+    }
     const wasGroundedAtTickStart = ofs.grounded;
+    const skimContactSec = this.onFootAux.skimContactSec;
+    const phaseAtTickStart = ofs.walkPhase;
 
     const preX = ofs.pos.x;
     const preY = ofs.pos.y;
@@ -3789,6 +3948,13 @@ export class FluidSimEngine {
     ps.yawRad = ofs.yaw;
 
     const pieces = this.parkourPhysicsPieces;
+    const swinging = ps.mode === 'vine_swing';
+    this._iceLipReady = false;
+    if (ofs.swimming && !this._iceMantle && this.worldInteractables.thinIcePatches.length) {
+      this.approachThinIce(ps, ofs, pIn);
+    }
+    const iceMantle = this._iceMantle;
+    if (iceMantle) ps.ledgeTargetY = thinIceSurfaceY(iceMantle) + .02;
     stepParkour(
       ps,
       this._parkourOut,
@@ -3801,8 +3967,11 @@ export class FluidSimEngine {
     );
 
     const po = this._parkourOut;
+    if (iceMantle) this.reachIceLip(ps, po, dt);
     const inWater = ofs.wading || ofs.swimming || ofs.hydroSkipping;
     const hasParkourEvent =
+      (po.jumpedThisTick && po.activeVerb === 'coil_jump') ||
+      po.reboundThisTick ||
       po.vaultTriggeredThisTick ||
       po.wallRunStartedThisTick ||
       po.wallClimbStartedThisTick ||
@@ -3823,19 +3992,23 @@ export class FluidSimEngine {
       ps.mode === 'skill_roll' ||
       ps.mode === 'stumble' ||
       ps.mode === 'slide';
-    const useParkour =
-      !inWater && (po.activePieceId !== '' || hasParkourEvent || hasActiveParkourMode);
+    const useParkour = !!iceMantle ||
+      (!inWater && (po.activePieceId !== '' || hasParkourEvent || hasActiveParkourMode));
 
     let activeParkourPiece: ResolvedParkourPiece | null = null;
     if (useParkour) {
       this._prevUsedParkour = true;
+      if (po.jumpedThisTick) this._onFootEvents.jumpedThisTick = true;
       ofs.pos.x = po.x;
       ofs.pos.y = po.y;
       ofs.pos.z = po.z;
       ofs.vel.x = po.vx;
       ofs.vel.y = po.vy;
       ofs.vel.z = po.vz;
-      ofs.yaw = po.yawRad;
+      // Locomotion already integrates Q over 220 ms. The standalone
+      // course solver applies the full turn on the input edge as well.
+      // Keep the kick impulse, but let only one system drive the view.
+      if (!quickTurnHeld || po.quickTurnDeltaRad === 0) ofs.yaw = po.yawRad;
       ofs.grounded = po.grounded;
       ofs.flowMeter = po.flowLevel;
       ofs.flowSpeed = po.horizSpeed;
@@ -3863,9 +4036,28 @@ export class FluidSimEngine {
       } else if (ps.mode === 'ground') {
         ofs.parkourVerb =
           po.activeVerb === 'sprint_ramp' && po.horizSpeed >= 5.5 ? 'sprint_ramp' : 'none';
+      } else if (ps.mode === 'air') {
+        // The solver retains the last piece through the flight arc for
+        // momentum and landing. Release the hands and the associated pose
+        // immediately so the pilot can reach for the next surface.
+        ofs.parkourVerb = 'none';
       }
 
-      if (po.activePieceId !== '' && (po.grounded || po.wallSideSign !== 0)) {
+      if (iceMantle) {
+        // Allow time to pull a wet suit clear of the water. The sheet
+        // starts carrying the pilot only once the boots land.
+        ofs.swimming = ofs.wading = ofs.hydroSkipping = false;
+        ofs.surfaceKind = 'ice';
+        ofs.jumpBufferTimer = 0;
+        this.onFootAux.airtimeSec = 0;
+        this.onFootAux.wasGrounded = po.grounded;
+        if (po.grounded) {
+          this._iceMantle = null;
+          ofs.groundHeight = po.y;
+          ofs.waterDepth = 0;
+          this.onFootAux.wasInWater = false;
+        }
+      } else if (po.activePieceId !== '' && (po.grounded || po.wallSideSign !== 0)) {
         activeParkourPiece = this.findParkourPieceById(po.activePieceId);
         ofs.surfaceKind = mapParkourMaterialToSurfaceKind(activeParkourPiece?.materialTag);
         ofs.wading = false;
@@ -3904,7 +4096,10 @@ export class FluidSimEngine {
         this.onFootAux.wasInWater = false;
         this.onFootAux.sliding = ps.mode === 'slide';
         this.onFootAux.crouching = ps.mode === 'ground' && inp.crouchOrSlide;
+        // Land locomotion advances the stride on supported ground. Advance
+        // here only on a deck contact missed by that first surface sample.
         if (
+          ofs.walkPhase === phaseAtTickStart &&
           po.horizSpeed > 0.35 &&
           ps.mode !== 'slide' &&
           ps.mode !== 'skill_roll' &&
@@ -3970,6 +4165,7 @@ export class FluidSimEngine {
         v.theta = po.activeVineTheta;
         v.dirX = po.activeVineDirX;
         v.dirZ = po.activeVineDirZ;
+        v.gripLength = ps.vineLength;
         this.onFootAux.activeVine = v;
       } else {
         this.onFootAux.activeVine = null;
@@ -3981,7 +4177,26 @@ export class FluidSimEngine {
         ofs.parkourVerb = ofs.hydroSkipping ? 'hydro_skip' : 'none';
       }
       if (!inWater) {
+        // A side impact need not start a verb or put the boots on a deck.
+        // Honour the swept capsule's tangent on bare ground too, keeping
+        // the locomotion solver's footing and vertical jump trajectory.
+        if (po.sideHitThisTick) {
+          ofs.pos.x = po.x;
+          ofs.pos.z = po.z;
+          ofs.vel.x = po.vx;
+          ofs.vel.z = po.vz;
+        }
         this.applyAirborneDeckSupport(ofs.pos.x, ofs.pos.y, ofs.pos.z, ofs, null, false);
+      } else if (ofs.swimming) {
+        // A prone stroke carries the head almost a metre in front of the root.
+        // Duck under a floe without stopping horizontal motion or pinning a dive.
+        const ceiling = swimCeilingAt(ofs.pos.x, ofs.pos.y, ofs.pos.z, pieces, 1.05,
+          this.worldInteractables.thinIcePatches);
+        const maxY = Math.max(ceiling - 1.55, ofs.groundHeight, preY - dt * 3.4);
+        if (ofs.pos.y > maxY) {
+          ofs.pos.y = maxY;
+          ofs.vel.y = Math.min(0, ofs.vel.y);
+        }
       }
       ofs.wallRunSide = 0;
       ofs.ledgeGrabActive = false;
@@ -4014,6 +4229,15 @@ export class FluidSimEngine {
       ps.activePieceKind = '';
       ps.wallSideSign = 0;
       ps.lastVerb = 'none';
+    }
+
+    const skimJump = skimContactSec > 0 && this._onFootEvents.jumpedThisTick &&
+      (!useParkour || po.activeVerb === 'coil_jump') &&
+      pushOffSkim(ofs, skimContactSec, pIn.moveForward, pIn.moveRight);
+    if (skimJump) {
+      ps.vx = ofs.vel.x;
+      ps.vz = ofs.vel.z;
+      ofs.flowSpeed = Math.hypot(ps.vx, ps.vz);
     }
 
     // Enforce yaw-aligned hull-capsule exclusion around parked craft (lateral 3.9m/4.2m matching
@@ -4083,12 +4307,27 @@ export class FluidSimEngine {
     if (player) {
       const seq = this.getOrCreateSkillSequence(player.id);
       tickSkillSequenceTimers(seq, dt);
-      if (po.wallKickTriggeredThisTick) {
+      // Reward a deliberate link once per action. Repeating a skip at
+      // the water line or bouncing on a single pad cannot farm ranks.
+      const link = po.timedPushThisTick && useParkour ? 'SLIDE JUMP'
+        : po.reboundThisTick && useParkour ? 'REBOUND'
+        : this._onFootEvents.hydroSkipStartedThisTick ? 'HYDRO SKIP'
+        : po.springboardTriggeredThisTick && useParkour ? 'SPRING LAUNCH'
+        : po.thermalVaultTriggeredThisTick && useParkour ? 'THERMAL VAULT'
+        : swinging && ps.mode === 'air' && ofs.vel.y > 2 && po.horizSpeed > 5 ? 'VINE RELEASE'
+        : null;
+      if (skimJump && seq.lastSequence === 'HYDRO SKIP' && seq.timingGradeTimer > 0) {
+        // A timed exit improves the original skip grade without farming a second rank.
+        seq.timingGrade = 'PERFECT';
+      } else if (link && (!seq.chainRank || seq.lastSequence !== link)) {
+        const perfect = link === 'SLIDE JUMP' || link === 'VINE RELEASE' || link === 'REBOUND';
+        recordExternalSequence(seq, link, perfect ? 'PERFECT' : 'CLEAN');
+      } else if (po.wallKickTriggeredThisTick) {
         recordExternalSequence(seq, 'WALL-KICK CHAIN', 'PERFECT', 0.18, 0.2, 0.72, 2.0);
       } else if (po.vaultTriggeredThisTick) {
         recordExternalSequence(
           seq,
-          'SPEED VAULT',
+          po.activeVerb === 'kong_vault' ? 'KONG VAULT' : 'SPEED VAULT',
           po.activeVerb === 'kong_vault' ? 'PERFECT' : 'CLEAN',
           0.12,
           0.16,
@@ -4260,37 +4499,43 @@ export class FluidSimEngine {
       this._wrongModeHint = pendingWrongModeHint;
     }
 
-    // Thin-ice patch fracture state & rupture drop
+    // Load only a weight-bearing contact, never a jump or an underwater pass.
     const icePatch = stepThinIcePatches(
       this.worldInteractables,
       ofs.pos,
-      0.34,
+      .16,
       dt,
-      inp.sprint
+      inp.sprint,
+      !!activeThinIceSupport && ofs.grounded,
+      ofs.swimming ? ofs.vel : undefined
     );
     this._lastThinIcePatch = icePatch;
     if (icePatch) {
       const prevIceState: IceFractureState =
         icePatch.id === this._prevThinIcePatchId ? this._prevThinIceFractureState : 'intact';
       const curIceState = icePatch.fractureState;
+      const loaded = icePatch === activeThinIceSupport && ofs.grounded;
+      if (loaded) {
+        // Sync the pilot, solver and both foot targets to this tick's flex.
+        ofs.pos.y = ofs.groundHeight = ps.y = thinIceSurfaceY(icePatch);
+        ofs.waterHeight = Math.min(ofs.waterHeight, ofs.pos.y);
+      }
       if (curIceState !== prevIceState) {
-        if (curIceState === 'ruptured') {
-          const dropY =
-            icePatch.waterHeight > -900
-              ? icePatch.waterHeight - 1.15
-              : icePatch.pos.y - 1.35;
-          ofs.pos.y = Math.min(ofs.pos.y, Math.max(icePatch.groundHeight, dropY));
-          ofs.vel.y = Math.min(ofs.vel.y, -4.5);
+        if (curIceState === 'ruptured' && loaded) {
+          // Carry the yielding plate's velocity into the swim. Restore the
+          // actual depth at the break rather than reporting a dry boot probe.
+          const water = sampleSurfaceMaterial(this.terrain.config.biome, this.terrain,
+            this.climate.config, this.landingDocks, ofs.pos.x, ofs.pos.z, this.simTime, this._surfaceSample);
+          ofs.groundHeight = water.groundHeight;
+          ofs.waterHeight = water.waterHeight;
+          ofs.waterDepth = Math.max(0, water.waterHeight - water.groundHeight);
+          ofs.vel.y = -clamp((preY - ofs.pos.y) / Math.max(.001, dt), 2.25, 3.65);
           ofs.grounded = false;
-          ofs.swimming = icePatch.waterHeight > icePatch.groundHeight + 0.5;
-          ofs.wading = !ofs.swimming && icePatch.waterHeight > icePatch.groundHeight + 0.05;
+          ofs.swimming = ofs.waterDepth > 0.5;
+          ofs.wading = !ofs.swimming && ofs.waterDepth > 0.05;
           if (ofs.swimming || ofs.wading) {
             ofs.surfaceKind = 'water';
           }
-          ofs.waterDepth =
-            icePatch.waterHeight > -900
-              ? Math.max(0, icePatch.waterHeight - icePatch.groundHeight)
-              : ofs.waterDepth;
           ofs.frostLoad = clamp(ofs.frostLoad + 0.42, 0, 1);
           ofs.stamina = clamp(ofs.stamina - 0.25, 0, 1);
           ofs.footLockL = 0;
@@ -4300,6 +4545,7 @@ export class FluidSimEngine {
           ps.y = ofs.pos.y;
           ps.vy = ofs.vel.y;
           ps.grounded = false;
+          ps.mode = 'air';
           const ev: InteractableEvent = {
             id: icePatch.id,
             kind: icePatch.kind,
@@ -5314,14 +5560,17 @@ export class FluidSimEngine {
         tSample.groundEffectFactor = groundProximity(tSample.agl, craft.wingspan);
       } else if (bedStrike || craft.pos.y < hFloor) {
         beforeImpact ??= vClone(craft.vel);
-        if (!bedStrike) {
-          const pen = hFloor - craft.pos.y;
-          const nY = Math.max(0.35, tSample.normal.y);
-          craft.pos = vAddScaled(craft.pos, tSample.normal, pen / nY);
-          const recheckH = this.terrain.heightAt(craft.pos.x, craft.pos.z) + HULL_CLEARANCE;
-          if (craft.pos.y < recheckH) craft.pos.y = recheckH;
-        }
-        const normal = bedStrike?.normal ?? tSample.normal;
+        // A one-metre step into a cliff can leave the nose tens of
+        // metres below the endpoint height. Resolve the first crossing,
+        // then slide the unused part of the step along the local face.
+        // Clear airborne frames never pay for a second terrain query.
+        const strike = bedStrike ?? (craft.prevPos.y >=
+          this.terrain.heightAt(craft.prevPos.x, craft.prevPos.z) + HULL_CLEARANCE
+          ? seabedContact(this.terrain, craft.prevPos, craft.pos, tSample.height)
+          : null);
+        if (strike) craft.pos = strike.pos;
+        else craft.pos.y = hFloor; // Already embedded, e.g. an externally placed aircraft.
+        const normal = strike?.normal ?? tSample.normal;
         const vInward = vDot(craft.vel, normal);
         if (vInward < 0) {
           craft.vel = vAddScaled(craft.vel, normal, -(1 + ROCK_RESTITUTION) * vInward);

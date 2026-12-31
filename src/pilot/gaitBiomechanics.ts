@@ -1,4 +1,4 @@
-import { SHARED_GAIT_DUTY, SHARED_GAIT_STRIDE_M } from '../sim/onFootLocomotion';
+import { SHARED_GAIT_DUTY, SHARED_GAIT_STRIDE_M, travellingDutyFactor } from '../sim/onFootLocomotion';
 import type { Pilot3DPoseKind } from '../sim/vehicleMode';
 
 /**
@@ -921,7 +921,8 @@ export function createEmptyGaitFrame(): GaitFrame {
 export function getGaitRegimeParams(
   regime: GaitRegime,
   surfaceGravity: number = GAIT_GRAVITY_REF_MPS2,
-  out?: GaitParams
+  out?: GaitParams,
+  groundSpeedMps = 0
 ): GaitParams {
   const dst = out ?? createEmptyGaitParams();
   const spec = REGIME_SPECS[regime];
@@ -935,7 +936,10 @@ export function getGaitRegimeParams(
 
   // Higher gravity demands slightly longer stance fraction for terrestrial contact gaits.
   let dutyFactor = spec.dutyFactor;
-  if (spec.scaleWithGravity && spec.dutyFactor > 0 && spec.dutyFactor < 1) {
+  if (groundSpeedMps > .35 && (regime === 'walk' || regime === 'jog' || regime === 'sprint')) {
+    // Match the live simulation's stance interval, including the toe-off.
+    dutyFactor = travellingDutyFactor(groundSpeedMps);
+  } else if (spec.scaleWithGravity && spec.dutyFactor > 0 && spec.dutyFactor < 1) {
     dutyFactor = clamp(spec.dutyFactor + clamp((gRatio - 1) * 0.06, -0.05, 0.05), 0.08, 0.92);
   }
 

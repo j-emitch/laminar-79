@@ -344,6 +344,17 @@ function extractMethodBody(src: string, signatureNeedle: string): string {
 }
 
 describe('R9 FrameGovernor', () => {
+  it('observes the upgrade cooldown on a manual PERF drop and then resumes adaptive scaling', () => {
+    const gov = new FrameGovernor({ initialTier: 'HIGH', upCooldownMs: 2000 });
+    gov.setQualityTier('PERF', false);
+    for (let i = 0; i < 199; i++) expect(gov.recordFrame(10)).toBe(false);
+    expect(gov.qualityTier).toBe('PERF');
+    expect(gov.emaFrameMs).toBe(10);
+    expect(gov.isPinned).toBe(false);
+    expect(gov.recordFrame(10)).toBe(true);
+    expect(gov.qualityTier).toBe('BALANCED');
+  });
+
   it('ignores non-finite/non-positive samples and clamps tiny/huge outliers', () => {
     const gov = new FrameGovernor({ nativePixelRatio: 2 });
 

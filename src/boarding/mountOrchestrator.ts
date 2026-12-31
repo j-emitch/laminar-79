@@ -319,6 +319,11 @@ class MountOrchestratorImpl implements MountOrchestrator {
   private _fpEndFootY = 0;
   private _fpEndFootZ = 0;
   private _fpArcLiftPeak = 0;
+  private _hatchSpan = 0;
+  private _hatchRange = 0;
+  private _levelLength = 0;
+  private _hatchLength = 0;
+  private readonly _arcLengths = new Float64Array(97);
   private _fpGlanceDip = 0;
   private _fpBankAmp = 0;
   private _fpBankSign = 1;
@@ -431,6 +436,7 @@ class MountOrchestratorImpl implements MountOrchestrator {
   private writeEnvelope(overallProgress: number, active: boolean): void {
     const st = this.state;
     st.active = active;
+    if (!active || !this._firstPerson) st.cabinBlend = 0;
     st.direction = this._toMode === 'aircraft' ? 'mount' : 'dismount';
     st.fromMode = this._fromMode;
     st.toMode = this._toMode;
@@ -848,9 +854,45 @@ class MountOrchestratorImpl implements MountOrchestrator {
       this._fpEndCamZ - this._fpStartCamZ
     );
 
-    // Gentle sill-step / hop vertical arc scaled down cleanly for long spans (keeps <= 0.225 m/frame @ 60 Hz).
+    // Equipment swaps use a short step. Aircraft need a vault over the fuselage
+    // and a controlled descent through the hatch. Measure the actual arc once so
+    // a high tail does not accelerate the camera as the pilot clears it.
     const headroomScale = clamp((7.0 - dist) / 4.0, 0, 1);
-    this._fpArcLiftPeak = (involvesAircraft ? 0.18 : 0.12) * headroomScale + (involvesAircraft ? 0.04 : 0.03);
+    this._fpArcLiftPeak = 0.12 * headroomScale + 0.03;
+    this._hatchRange = 0;
+    this._hatchLength = 0;
+    if (involvesAircraft) {
+      const entering = this._toMode === 'aircraft';
+      const dx = this._fpEndCamX - this._fpStartCamX;
+      const dy = this._fpEndCamY - this._fpStartCamY;
+      const dz = this._fpEndCamZ - this._fpStartCamZ;
+      const flat = Math.hypot(dx, dz);
+      const rear = (entering ? -1 : 1) * (dx * Math.sin(this._craftYaw) + dz * Math.cos(this._craftYaw));
+      const tail = clamp((rear / Math.max(0.01, flat) - .25) * 1.6, 0, 1);
+      const clearance = this._craftTier === 'sol_drifter' ? 1.04 + tail * 1.36 :
+        this._craftTier === 'stardust' ? 2.10 : this._craftTier === 'velvet_saucer' ? 2.04 : 1.68;
+      this._fpArcLiftPeak = clearance * clamp(flat / 3, 0, 1);
+      this._hatchSpan = Math.max(1, flat / 9.5);
+      const cabin = this._craftTier === 'chronos_dart' ? 2.6 :
+        this._craftTier === 'velvet_saucer' ? 3.6 : 2.1;
+      this._hatchRange = Math.min(Math.max(.1, dist * .56), cabin);
+
+      // Build the arc table from the seat outwards. The long straight
+      // section is exact, so its length never coarsens the hatch samples.
+      const n = this._arcLengths.length - 1;
+      const stride = flat / (n * this._hatchSpan);
+      const slope = (entering ? -dy : dy) / this._hatchSpan;
+      let prevY = 0;
+      for (let i = 1; i <= n; i++) {
+        const r = i / n;
+        const y = slope * r + this.hatchLift(r);
+        this._hatchLength += Math.hypot(stride, y - prevY);
+        this._arcLengths[i] = this._hatchLength;
+        prevY = y;
+      }
+      this._levelLength = dist * (1 - 1 / this._hatchSpan);
+      this._hatchLength += this._levelLength;
+    }
 
     const baseDuration =
       involvesAircraft || dist > FP_LONG_DIST_THRESHOLD_M
@@ -859,7 +901,8 @@ class MountOrchestratorImpl implements MountOrchestrator {
     // Scale 1P recall duration gracefully on long spans so peak step (including the
     // 1/(1-FP_RAMP_FRAC) cosine-taper plateau slope and arc lift) stays <= 0.225 m/frame @ 60 Hz.
     const minDurationForSpeedCap =
-      (dist + Math.PI * this._fpArcLiftPeak) / ((1 - FP_RAMP_FRAC) * FP_MAX_CAM_SPEED_MPS);
+      (involvesAircraft ? this._hatchLength : dist + Math.PI * this._fpArcLiftPeak) /
+      ((1 - FP_RAMP_FRAC) * FP_MAX_CAM_SPEED_MPS);
     const scaledDuration =
       Number.isFinite(minDurationForSpeedCap) && minDurationForSpeedCap > baseDuration
         ? minDurationForSpeedCap
@@ -882,23 +925,58 @@ class MountOrchestratorImpl implements MountOrchestrator {
     this.writeEnvelope(0, true);
   }
 
+  private hatchLift(r: number): number {
+    if (r <= 0 || r >= 1) return 0;
+    // A level tangent where the run meets the vault avoids an abrupt
+    // kick in vertical speed during long recalls.
+    if (r > .75) {
+      const u = 4 * (1 - r);
+      r = 1 - .25 * u * u * (2 - u);
+    }
+    return Math.sin(Math.PI * r) * this._fpArcLiftPeak;
+  }
+
+  private hatchFraction(s: number): number {
+    if (s <= 0 || s >= 1 || this._hatchLength < 1e-6) return s;
+    const entering = this._toMode === 'aircraft';
+    const d = (entering ? 1 - s : s) * this._hatchLength;
+    const a = this._arcLengths;
+    let lo = 0, hi = a.length - 1;
+    let fromHatch: number;
+    if (d > a[hi]) {
+      fromHatch = 1 - (this._hatchLength - d) / this._levelLength * (1 - 1 / this._hatchSpan);
+    } else {
+      while (hi > lo + 1) {
+        const mid = (lo + hi) >> 1;
+        if (a[mid] < d) lo = mid;
+        else hi = mid;
+      }
+      const u = (d - a[lo]) / Math.max(1e-8, a[hi] - a[lo]);
+      fromHatch = (lo + u) / ((a.length - 1) * this._hatchSpan);
+    }
+    return entering ? 1 - fromHatch : fromHatch;
+  }
+
   private evalFirstPersonAt(rawU: number): void {
     const u = clamp(finiteOr(rawU, 0), 0, 1);
-    const s = cosTaperEase(u, FP_RAMP_FRAC);
-    const bell = u > 0 && u < 1 ? Math.sin(Math.PI * s) : 0;
-    const arcLift = bell * this._fpArcLiftPeak;
+    const travel = cosTaperEase(u, FP_RAMP_FRAC);
+    const s = this.hatchFraction(travel);
+    const bell = u > 0 && u < 1 ? Math.sin(Math.PI * travel) : 0;
+    const arcLift = this._hatchRange > 0
+      ? this.hatchLift((this._toMode === 'aircraft' ? 1 - s : s) * this._hatchSpan)
+      : bell * this._fpArcLiftPeak;
 
     const camX = lerp(this._fpStartCamX, this._fpEndCamX, s);
     const camY = lerp(this._fpStartCamY, this._fpEndCamY, s) + arcLift;
     const camZ = lerp(this._fpStartCamZ, this._fpEndCamZ, s);
 
-    const yaw = lerpAngleShort(this._fpStartYaw, this._fpEndYaw, s);
+    const yaw = lerpAngleShort(this._fpStartYaw, this._fpEndYaw, travel);
     const pitch = clamp(
-      lerp(this._fpStartPitch, this._fpEndPitch, s) + bell * this._fpGlanceDip,
+      lerp(this._fpStartPitch, this._fpEndPitch, travel) + bell * this._fpGlanceDip,
       -FP_MAX_PITCH_RAD,
       FP_MAX_PITCH_RAD
     );
-    const roll = lerp(this._fpStartRoll, this._fpEndRoll, s) + bell * this._fpBankSign * this._fpBankAmp;
+    const roll = lerp(this._fpStartRoll, this._fpEndRoll, travel) + bell * this._fpBankSign * this._fpBankAmp;
 
     const cosP = Math.cos(pitch);
     const fwdX = -Math.sin(yaw) * cosP;
@@ -906,6 +984,8 @@ class MountOrchestratorImpl implements MountOrchestrator {
     const fwdZ = -Math.cos(yaw) * cosP;
 
     const st = this.state;
+    const remaining = this._toMode === 'aircraft' ? 1 - travel : travel;
+    st.cabinBlend = this._hatchRange > 0 ? clamp(1 - remaining * this._hatchLength / this._hatchRange, 0, 1) : 0;
     st.cameraPos.x = camX;
     st.cameraPos.y = camY;
     st.cameraPos.z = camZ;

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { ResolvedParkourPiece } from '../sim/surface/parkourTypes';
+import { RigClearance } from './rigClearance';
 import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import type { SurfaceMaterialKind, WindsurfState } from '../sim/vehicleMode';
 
@@ -9,8 +11,12 @@ export interface WindsurfVisual {
   pilotAnchor: THREE.Object3D;
   boomAnchor: THREE.Object3D;
   getSailSide(): -1 | 1;
+  /** Signed footwork across the board, passing through zero at the mast. */
+  getRiderTrim(): number;
+  getGripSpread(): number;
   update(state: WindsurfState, dt: number, simTime: number): void;
   setRigRaiseAlpha(alpha: number): void;
+  setContactPieces(pieces: readonly ResolvedParkourPiece[]): void;
   dispose(): void;
 }
 
@@ -1417,9 +1423,14 @@ export function createWindsurfVisual(): WindsurfVisual {
   group.add(sprayPoints);
 
   // --- Reusable scalar animation state (ZERO heap allocations in update()) ---
+  const clearance = new RigClearance();
+  const mastFoot = new THREE.Vector3();
   let rigRaiseAlpha = 1.0;
   let lastSailSide = 1.0;
   let smoothedSailAngle = 0.0;
+  let sheet = 0;
+  let trim = -1, previousTime = -Infinity;
+  let gripSpread = 1;
   let smoothedTrim = 1.0;
   let smoothedFoilDeploy = 1.0;
   let smoothedSkateDeploy = 0.0;
@@ -1462,7 +1473,7 @@ export function createWindsurfVisual(): WindsurfVisual {
   }
 
   function getSailSide(): -1 | 1 {
-    return lastSailSide < 0 ? 1 : -1;
+    return trim < 0 ? -1 : 1;
   }
 
   function emitParticle(
@@ -1529,8 +1540,8 @@ export function createWindsurfVisual(): WindsurfVisual {
     const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
 
     const heading = finiteOr(state.headingRad, 0);
-    const heel = clamp(finiteOr(state.heelRad, 0), -0.85, 0.85);
-    const pitch = clamp(finiteOr(state.pitchRad, 0), -0.65, 0.65);
+    const fullHeel = clamp(finiteOr(state.heelRad, 0), -0.85, 0.85);
+    const fullPitch = clamp(finiteOr(state.pitchRad, 0), -0.65, 0.65);
     const targetSailAngle = clamp(finiteOr(state.sailAngleRad, 0), -1.35, 1.35);
     const apparentWind = clamp(finiteOr(state.apparentWindSpeed, 0), 0, 48);
     const apparentWindAngle = finiteOr(state.apparentWindAngleRad, 0);
@@ -1544,11 +1555,25 @@ export function createWindsurfVisual(): WindsurfVisual {
     const blend = 1 - Math.exp(-safeDt * 12);
     smoothedFoilDeploy = lerp(smoothedFoilDeploy, targetFoil, blend);
     smoothedSkateDeploy = lerp(smoothedSkateDeploy, targetSkate, blend);
-    smoothedSailAngle = lerp(smoothedSailAngle, targetSailAngle, 1 - Math.exp(-safeDt * 10));
+    const continuing = safeTime >= previousTime && safeTime - previousTime < .28;
+    previousTime = safeTime;
+    smoothedSailAngle = continuing
+      ? lerp(smoothedSailAngle, targetSailAngle, 1 - Math.exp(-safeDt * 10))
+      : targetSailAngle;
 
     // Root placement & attitude (nose points -Z, stern +Z)
     group.position.set(px, py, pz);
-    group.rotation.y = heading;
+    const raised = rigRaiseAlpha >= .99;
+    const raiseEff = rigRaiseAlpha * rigRaiseAlpha * (3 - 2 * rigRaiseAlpha);
+    const windFlex = clamp(apparentWind / 36, 0, 0.09) * raiseEff;
+    const rake = lerp(Math.PI * 0.488, 0.088 + windFlex, raiseEff);
+    group.rotation.y = raised
+      ? clearance.measure(group.position, heading, continuing ? safeDt : Infinity) : heading;
+    // Set the deck flat as the rail brushes a wall. Bracing just the mast
+    // would leave the sailor leaning into the cloth, or out through the wall.
+    const brace = raised ? clearance.brace(fullHeel, fullPitch + rake) : 0;
+    const heel = fullHeel * (1 - brace);
+    const pitch = fullPitch * (1 - brace);
 
     const foilChop = state.foiling ? Math.sin(safeTime * 4.6) * 0.008 : 0;
     boardPivot.position.y = foilChop;
@@ -1557,8 +1582,35 @@ export function createWindsurfVisual(): WindsurfVisual {
     // Determine windward rider side without jitter across zero
     if (smoothedSailAngle > 0.06) lastSailSide = -1;
     else if (smoothedSailAngle < -0.06) lastSailSide = 1;
-    const targetTrim = lastSailSide < 0 ? 1.0 : -1.0;
+    // Hold the current tack through a narrow passage. The ordinary hand
+    // transfer resumes when the full arc across the bow is clear again.
+    const targetTrim = continuing && raised && !clearance.roomToTack
+      ? getSailSide() : lastSailSide < 0 ? 1.0 : -1.0;
     smoothedTrim = lerp(smoothedTrim, targetTrim, 1 - Math.exp(-safeDt * 7));
+
+    // A loaded sail crosses in front of the mast. Swinging the clew straight
+    // through the rider would require teleporting the head to the other side.
+    // The step is reversible if the wind backs before the hands trade places.
+    const changing = Math.abs(trim) < 1;
+    if (continuing && raised && (changing || speed > .35)) {
+      const travel = safeDt * (2 / .64);
+      trim += clamp(targetTrim - trim, -travel, travel);
+    } else {
+      trim = targetTrim;
+    }
+    const transfer = 1 - Math.abs(trim);
+    const stance = trim * (1.5 - .5*trim*trim);
+    const side = getSailSide();
+    gripSpread = 1 - smoothstepJS(0, .55, transfer);
+    const underLoad = smoothstepJS(.15, 1.25, speed);
+    // The simulation reports a signed sail angle. Smooth the distance
+    // from the centreline separately so a reversal never drags the boom
+    // through the rider. Ease the sheet before passing it over the bow.
+    const stop = .34 * underLoad;
+    const wanted = Math.max(Math.abs(targetSailAngle), stop);
+    sheet = continuing ? lerp(sheet, wanted, 1 - Math.exp(-safeDt*10)) : wanted;
+    const easedSheet = lerp(sheet, .50, smoothstepJS(0, .35, transfer));
+    const arc = lerp(easedSheet, Math.PI, transfer ** 1.65);
 
     // --- Convertible Hydrofoil Deployment (3-stage telescope stays strictly below deck) ---
     const f = smoothedFoilDeploy;
@@ -1619,32 +1671,50 @@ export function createWindsurfVisual(): WindsurfVisual {
     cyanTrimMat.emissiveIntensity = Math.min(0.76, 0.26 + boostLevel * 0.36 + (state.jibing ? 0.14 : 0));
 
     // --- Rig Orientation, Sail Shader Uniforms & Anchors ---
-    const raiseEff = rigRaiseAlpha * rigRaiseAlpha * (3 - 2 * rigRaiseAlpha);
-    // Subtle dynamic gust bend aft when wind-loaded upright
-    const windFlex = clamp(apparentWind / 36, 0, 0.09) * raiseEff;
-    rigPivot.rotation.x = lerp(Math.PI * 0.488, 0.088 + windFlex, raiseEff);
-    mastGroup.rotation.y = smoothedSailAngle * raiseEff;
+    rigPivot.rotation.x = rake * (1 - brace);
+    const angle = (transfer > 0 ? side * arc : lerp(smoothedSailAngle, side * sheet, underLoad)) * raiseEff;
+    if (brace > 0) {
+      // Take a neutral grip while passing close to the face. Use the real
+      // mast foot, offset toward the nose from the board contact capsule.
+      mastFoot.copy(rigPivot.position).applyQuaternion(boardPivot.quaternion).add(boardPivot.position)
+        .applyQuaternion(group.quaternion).add(group.position);
+      const working = transfer > 0 ? angle : lerp(angle, side * .65, brace);
+      mastGroup.rotation.y = clearance.sheet(mastFoot, group.rotation.y, working);
+    } else {
+      mastGroup.rotation.y = angle;
+    }
 
     // Slight sway on dangling harness lines during acceleration/turns
     harnessLinesGroup.rotation.x = clamp(-0.08 + speed * 0.005, -0.25, 0.22);
     harnessLinesGroup.rotation.z = clamp(-heel * 0.35 + Math.sin(safeTime * 3.8) * 0.04, -0.35, 0.35);
 
     // Update exposed rider & wishbone hand anchors cleanly (zero allocations)
-    pilotAnchor.position.set(lastSailSide * 0.15, BOARD_DECK_Y, 0.38);
+    // Brace on the windward rail to send the rig around the bow. Keep
+    // clear of the leech until the front hand has reached the clamp.
+    // Straightening the mast brings the clamp forward. Follow it with
+    // the crossing step while the hands are together at the boom head.
+    const stepForward = (.045 + .18 * brace) * (1 - gripSpread);
+    pilotAnchor.position.set(-stance * (.15 + .108*(1 - gripSpread)), BOARD_DECK_Y, .38 - stepForward);
     pilotAnchor.rotation.y = 0;
-    boomAnchor.position.set(lastSailSide * 0.248, BOOM_HEIGHT_LOCAL, boomMastZ + 0.69);
+    boomAnchor.position.set(-side * .248 * Math.sqrt(gripSpread), BOOM_HEIGHT_LOCAL, boomMastZ + .69*gripSpread);
     boomAnchor.rotation.y = 0;
 
     // Push live dynamic uniforms to custom GLSL sail shader
     sailUniforms.uApparentWind.value = apparentWind;
-    sailUniforms.uSailTrim.value = smoothedTrim;
+    // Unload the sail in the wall's wind shadow. Keep its camber and
+    // trailing-edge flutter inside the width of the wishbone at contact.
+    sailUniforms.uSailTrim.value = smoothedTrim * (1 - .8 * brace);
     sailUniforms.uTime.value = safeTime;
     sailUniforms.uSpeed.value = speed;
     sailUniforms.uBoost.value = boostLevel;
     sailUniforms.uRigRaise.value = rigRaiseAlpha;
 
     // --- Animated Masthead Telltale Ribbon ---
-    ribbonPivot.rotation.y = apparentWindAngle - smoothedSailAngle * raiseEff;
+    // The telltale streams along the relieved leech in the wind shadow.
+    const ribbonAngle = apparentWindAngle - mastGroup.rotation.y;
+    ribbonPivot.rotation.y = brace > 0
+      ? (1 - brace) * Math.atan2(Math.sin(ribbonAngle), Math.cos(ribbonAngle))
+      : ribbonAngle;
     const flutterAmp = clamp(0.015 + apparentWind * 0.0035, 0.015, 0.085);
     const flutterFreq = 7.5 + apparentWind * 0.55;
     const ribLen = 0.58;
@@ -1716,6 +1786,7 @@ export function createWindsurfVisual(): WindsurfVisual {
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    clearance.setPieces([]);
     for (let i = 0; i < disposables.length; i++) {
       disposables[i].dispose();
     }
@@ -1729,8 +1800,11 @@ export function createWindsurfVisual(): WindsurfVisual {
     pilotAnchor,
     boomAnchor,
     getSailSide,
+    getRiderTrim: () => trim,
+    getGripSpread: () => gripSpread,
     update,
     setRigRaiseAlpha,
+    setContactPieces: pieces => clearance.setPieces(pieces),
     dispose,
   };
 }

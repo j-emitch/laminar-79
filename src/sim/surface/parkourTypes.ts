@@ -1,3 +1,4 @@
+import { columnProfile, type ColumnEdge } from './columnProfile';
 import type { TerrainBiomeId } from '../terrain';
 
 /**
@@ -33,6 +34,8 @@ export type ParkourMaterialTag =
  * matching groundRamps.ts and Three.js Y-axis rotation convention.
  */
 export interface WorldOBB {
+  /** Exact local outline of a non-rectangular column within these bounds. */
+  profile?: readonly ColumnEdge[];
   cx: number;
   cy: number;
   cz: number;
@@ -150,6 +153,23 @@ export interface ResolvedParkourPiece {
 }
 
 export const FOUNDATION_EMBED_DEPTH_M = 3.0;
+
+// Octagonal powder bank. Radius is a fraction of the half extent, and
+// height is measured from the centre in units of the half height.
+export const SNOW_BANK = { crown: 0.54, shoulder: 0.98, shoulderY: 0.24 } as const;
+
+export function snowSurfaceAt(box: WorldOBB, x: number, z: number): number {
+  const dx = x - box.cx, dz = z - box.cz;
+  const u = Math.abs(dx * box.rx + dz * box.rz) / box.hx;
+  const v = Math.abs(dx * box.fx + dz * box.fz) / box.hz;
+  const radius = Math.max(u, v, (u + v) * Math.SQRT1_2);
+  if (radius > 1) return -Infinity;
+  const { crown, shoulder, shoulderY } = SNOW_BANK;
+  const height = radius <= crown ? 1 : radius <= shoulder
+    ? 1 - (1 - shoulderY) * (radius - crown) / (shoulder - crown)
+    : shoulderY - (1 + shoulderY) * (radius - shoulder) / (1 - shoulder);
+  return box.cy + box.hy * height;
+}
 
 const DEFAULT_CUE_COLOR_HEX: Record<ParkourPieceKind, string> = {
   wall: '#ff4d2e',
@@ -372,6 +392,7 @@ export function resolveCoursePiece(
     );
   }
 
+  if (def.kind === 'hex_pillar') obb.profile = columnProfile(totalWidth, totalDepth);
   const kind = def.kind;
   return {
     id: def.id,

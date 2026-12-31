@@ -580,6 +580,25 @@ describe('onFootLocomotion — inertia, sprint ramp, slopes, pivot, quick-turn',
     expect(sawPivotPose).toBe(true);
   });
 
+  it('turns the visor away from either wall even after the kick clears contact', () => {
+    for (const side of [-1, 1] as const) {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const probe = makeProbe();
+      state.wallRunSide = side;
+      input.quickTurn = true;
+      for (let i = 0; i < 40; i++) {
+        stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT);
+        state.wallRunSide = 0;
+        expect(-side * Math.sin(state.yaw)).toBeLessThan(1e-5);
+        expect(Math.abs(state.wallTurnRad)).toBeLessThanOrEqual(Math.abs(state.prevWallTurnRad));
+      }
+      expect(state.wallTurnRad).toBe(0);
+      expect(Math.abs(state.yaw)).toBeCloseTo(Math.PI, 5);
+    }
+  });
+
   it('completes smooth 180° quick-turn', () => {
     const state = createEmptyOnFootState();
     const aux = createOnFootLocomotionAux();
@@ -1224,3 +1243,30 @@ describe('onFootLocomotion — R5 free-dive, surface swim offset, shared gait co
   });
 });
 
+
+it('increases cadence smoothly as the pilot lengthens the stride', () => {
+  function contacts(speed: number, gravity: number) {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const events = createEmptyOnFootStepEvents();
+    let count = 0;
+    for (let tick = 0; tick < 1200; tick++) {
+      events.footstepThisTick = false;
+      stepOnFootStridePhase(state, aux, speed, gravity, 1 / 120, false, 0, events);
+      if (events.footstepThisTick) count++;
+    }
+    return count / 10;
+  }
+  const f = (v: number) => contacts(v, 9.81);
+  const cadence = [1.4, 2.2, 3.19, 3.21, 4, 6.19, 6.21, 7.5, 10, 13.5].map(f);
+  expect(cadence).toEqual([...cadence].sort((a,b) => a-b));
+  expect(cadence[0]).toBeGreaterThanOrEqual(1.8);
+  expect(cadence[0]).toBeLessThanOrEqual(2.4);
+  expect(cadence[3] - cadence[2]).toBeLessThan(.2);
+  expect(cadence[6] - cadence[5]).toBeLessThan(.2);
+  expect(cadence[7]).toBeGreaterThan(3);
+  expect(cadence[7]).toBeLessThan(4);
+  expect(cadence[9]).toBeLessThan(5);
+  expect(contacts(7.5, GRAVITY_TIERS.pelagia)).toBeLessThan(cadence[7]);
+  expect(contacts(7.5, GRAVITY_TIERS.sahara)).toBeGreaterThan(cadence[7]);
+});

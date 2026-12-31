@@ -163,8 +163,9 @@ export function sampleImmersion(craft: AircraftState, terrain: TerrainField, flo
 }
 
 /** A narrow crest can pass completely under the keel between physics ticks.
- * Sweep only immersed hulls. Reuse the end sample and allocate no vectors
- * for a clear segment. Gaia's steep stacks need much finer spacing. */
+ * Sweep immersed hulls and confirmed land strikes. Reuse the end sample
+ * and allocate no vectors for a clear segment. Gaia's steep stacks need
+ * much finer spacing. */
 export function seabedContact(terrain: TerrainField, from: Vec3, to: Vec3, endHeight: number) {
   const dx = to.x - from.x, dz = to.z - from.z, dy = to.y - from.y;
   const spacing = terrain.config.biome === 'orrery_lab' ? 0.025 : 0.2;

@@ -469,11 +469,55 @@ describe('parkourEngine — all 9 Mirror’s Edge verbs', () => {
     expect(o.mode).toBe('ledge_hang');
     stepParkour(sMantle, o, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [ledge], flatGround, dryWater);
     expect(o.mode).toBe('ledge_mantle');
+    // The pilot faces -Z. Plant inside the south face without crossing wrists.
+    expect(o.handTargetLX).toBeCloseTo(-.24);
+    expect(o.handTargetRX).toBeCloseTo(.24);
+    expect(o.handTargetLZ).toBeCloseTo(-.045, 3);
+    expect(o.handTargetRZ).toBeCloseTo(o.handTargetLZ);
+    expect(o.handTargetLY).toBeCloseTo(ledge.deckY + .029, 3);
+    expect(o.handTargetRY).toBeCloseTo(o.handTargetLY);
+    let released = false;
+    let lock = 1;
     for (let i = 0; i < 60; i++) {
       stepParkour(sMantle, o, makeInput({ moveForward: 1 }), [ledge], flatGround, dryWater);
+      if (o.mode !== 'ledge_mantle') continue;
+      const phase = sMantle.stateTimer / sMantle.ledgeDuration;
+      expect(o.contactLockR).toBe(o.contactLockL);
+      expect(o.contactLockL).toBeLessThanOrEqual(lock);
+      if (phase < .4) expect(o.contactLockL).toBe(1);
+      if (phase > .7) {
+        expect(o.contactLockL).toBe(0);
+        released = true;
+      }
+      lock = o.contactLockL;
     }
+    expect(released).toBe(true);
     expect(o.grounded).toBe(true);
     expect(o.y).toBeCloseTo(ledge.deckY, 2);
+  });
+
+  it('does not force the feet below a low ledge approach during the grab', () => {
+    const lip = resolveCoursePiece({
+      id: 'low_ledge', kind: 'vault_block', biomeTag: 'calypso_canyon',
+      x: 0, z: -1, yaw: 0, width: 4, depth: 2, height: 1.05, elevationOffset: 0,
+    }, flatGround, dryWater);
+    const s = createParkourState(0, .02, .4, 0);
+    s.mode = 'air';
+    s.grounded = false;
+    const out = createParkourOutput();
+    const held = makeInput({ moveForward: 1, upHeld: true });
+    stepParkour(s, out, held, [lip], flatGround, dryWater);
+    expect(out.ledgeGrabbedThisTick).toBe(true);
+    expect(out.y).toBeGreaterThanOrEqual(.02);
+    let last = out.y;
+    for (let i = 0; i < 45; i++) {
+      stepParkour(s, out, held, [lip], flatGround, dryWater);
+      expect(out.y).toBeGreaterThanOrEqual(last - .021);
+      last = out.y;
+      if (out.grounded) break;
+    }
+    expect(out.grounded).toBe(true);
+    expect(last).toBeCloseTo(lip.deckY + .02, 2);
   });
 
   it('8. coil_jump tucks legs with extra vertical pop; springboard launches cleanly upward', () => {
@@ -1766,4 +1810,303 @@ describe('journeymanTools repair range and repairActive guard', () => {
       expect(out.ikAimWeight, `${tool} idle out-of-range`).toBeGreaterThanOrEqual(0.82);
     }
   });
+});
+
+describe('linked movement', () => {
+  function slideHop(turn: number, ticks: number) {
+    const state = createParkourState(0, 0, 0, 0);
+    const out = createParkourOutput();
+    state.vz = -8.8;
+    for (let i = 0; i <= ticks; i++) {
+      stepParkour(state, out, makeInput({
+        moveForward: 1, moveRight: turn, sprintHeld: true,
+        downHeld: true, downPressed: i === 0, upPressed: i === ticks, upHeld: i === ticks,
+      }), [], flatGround, dryWater);
+    }
+    return out;
+  }
+
+  it('turns a downhill grade into speed and loses momentum uphill', () => {
+    function coast(grade: number) {
+      const state = createParkourState(0, 0, 0, 0);
+      const out = createParkourOutput();
+      state.vz = -7;
+      for (let i = 0; i < 60; i++) {
+        stepParkour(state, out, makeInput({ moveForward: 1, downHeld: true, downPressed: i === 0 }),
+          [], (_x, z) => z * grade, dryWater, STANDARD_GRAVITY);
+      }
+      return out.horizSpeed;
+    }
+    const level = coast(0);
+    expect(coast(0.55)).toBeGreaterThan(7.8);
+    expect(level).toBeLessThan(7);
+    expect(coast(-0.55)).toBeLessThan(level - 1);
+  });
+
+  it('carves in both directions without gaining speed from steering', () => {
+    const left = slideHop(-1, 24);
+    const right = slideHop(1, 24);
+    expect(left.vx).toBeLessThan(-2);
+    expect(right.vx).toBeCloseTo(-left.vx, 5);
+    expect(left.horizSpeed).toBeCloseTo(slideHop(0, 24).horizSpeed, 5);
+  });
+
+  it('rewards a timed push and still allows a late slide cancel', () => {
+    const timed = slideHop(0, 24);
+    const late = slideHop(0, 52);
+    expect(timed.activeVerb).toBe('coil_jump');
+    expect(late.jumpedThisTick).toBe(true);
+    expect(timed.horizSpeed).toBeGreaterThan(8.8);
+    expect(timed.horizSpeed).toBeLessThanOrEqual(SPRINT_FLOW_MAX_SPEED);
+    expect(timed.horizSpeed - late.horizSpeed).toBeGreaterThan(2);
+  });
+});
+
+it('releases the runner at a wall end without pinning velocity to the corner', () => {
+  const wall = resolveCoursePiece({
+    id: 'short_wall', kind: 'wall', biomeTag: 'aurelia_mesa',
+    x: 0, z: 0, yaw: 0, width: 5, depth: 0.5, height: 5,
+  }, flatGround, dryWater);
+  const state = createParkourState(1.4, 1, 0.63, -Math.PI / 2);
+  state.grounded = false;
+  state.mode = 'air';
+  state.vx = 6;
+  state.vz = -6;
+  const output = createParkourOutput();
+  const input = makeInput({ moveForward: 1, upHeld: true, yawRad: -Math.PI / 2 });
+  stepParkour(state, output, input, [wall], flatGround, dryWater, STANDARD_GRAVITY);
+  expect(output.wallRunStartedThisTick).toBe(true);
+  for (let tick = 0; tick < 48; tick++) {
+    stepParkour(state, output, input, [wall], flatGround, dryWater, STANDARD_GRAVITY);
+  }
+  expect(state.mode).toBe('air');
+  expect(state.x).toBeGreaterThan(4);
+  expect(state.vx).toBeGreaterThan(7);
+});
+
+it('can push over a rail from a stop only with a fresh jump into the rail', () => {
+  const rail = resolveCoursePiece({
+    id: 'pier', kind: 'vault_rail', biomeTag: 'aurelia_mesa',
+    x: 0, z: 0, yaw: 0, width: 4, depth: .42, elevationOffset: 1.15,
+  }, flatGround, dryWater);
+  function tryPlant(z: number, moveForward: number, upPressed: boolean) {
+    const state = createParkourState(0, 0, z, 0);
+    state.grounded = true;
+    const out = createParkourOutput();
+    stepParkour(state, out, makeInput({moveForward, upHeld: true, upPressed}),
+      [rail], flatGround, dryWater, STANDARD_GRAVITY);
+    return {state, out};
+  }
+  const z = rail.obb.hz + CAPSULE_RADIUS + .005;
+  expect(tryPlant(z, -1, true).out.vaultTriggeredThisTick).toBe(false);
+  expect(tryPlant(z, 1, false).out.vaultTriggeredThisTick).toBe(false);
+  expect(tryPlant(z + .52, 1, true).out.vaultTriggeredThisTick).toBe(false);
+  const {state, out} = tryPlant(z, 1, true);
+  expect(out.vaultTriggeredThisTick).toBe(true);
+  expect(state.vaultDuration).toBeGreaterThan(.38);
+  expect(Math.abs(state.vaultExitVz)).toBeLessThan(3);
+  for (let i = 0; i < 84; i++) {
+    stepParkour(state, out, makeInput({moveForward: 1}), [rail], flatGround, dryWater, STANDARD_GRAVITY);
+  }
+  expect(state.z).toBeLessThan(-rail.obb.hz - CAPSULE_RADIUS);
+});
+
+it('returns a diminishing share of impact speed on a late plant without refilling on push', () => {
+  const rail = resolveCoursePiece({
+    id: 'pier', kind: 'vault_rail', biomeTag: 'aurelia_mesa',
+    x: 0, z: 0, yaw: 0, width: 4, depth: .42, elevationOffset: 1.15,
+  }, flatGround, dryWater);
+  const z = rail.obb.hz + CAPSULE_RADIUS + .005;
+  function impact(delay: number, otherRail = false) {
+    const state = createParkourState(0, 0, z, 0);
+    state.grounded = true;
+    state.vz = -8.8;
+    const out = createParkourOutput();
+    const run = makeInput({ moveForward: 1, sprintHeld: true });
+    stepParkour(state, out, run, [rail], flatGround, dryWater, STANDARD_GRAVITY);
+    expect(out.sideHitThisTick).toBe(true);
+    expect(state.vz).toBeCloseTo(0);
+    expect(state.vaultPlantId).toBe(rail.id);
+    for (let i = 0; i < delay; i++) stepParkour(state, out, run, [rail], flatGround, dryWater, STANDARD_GRAVITY);
+    stepParkour(state, out, { ...run, upPressed: true, upHeld: true },
+      [otherRail ? { ...rail, id: 'different' } : rail], flatGround, dryWater, STANDARD_GRAVITY);
+    expect(out.vaultTriggeredThisTick).toBe(true);
+    expect(state.vaultPlantTimer).toBe(0);
+    return -state.vaultExitVz;
+  }
+  const immediate = impact(0);
+  const late = impact(8);
+  expect(immediate).toBeLessThan(8.8);
+  expect(immediate).toBeGreaterThan(late);
+  expect(late).toBeGreaterThan(4);
+  expect(impact(0, true)).toBeLessThan(3);
+  expect(impact(48)).toBeLessThan(3);
+});
+
+describe('directional rebound', () => {
+  function touchDown(velocityY = -5, velocityZ = -8.8, changes: Partial<ParkourInput> = {}, buffer = 0) {
+    const state = createParkourState(0, .02, 0);
+    const out = createParkourOutput();
+    state.grounded = false;
+    state.coyoteTimer = 0;
+    state.mode = 'air';
+    state.vy = velocityY;
+    state.vz = velocityZ;
+    state.upBufferTimer = buffer;
+    const input = makeInput({
+      moveForward: 1, moveRight: 1, upPressed: true, upHeld: true, sprintHeld: true, ...changes,
+    });
+    stepParkour(state, out, input, [], flatGround, dryWater);
+    return { state, out };
+  }
+
+  it('redirects a bounded amount of falling energy at touchdown and consumes one press', () => {
+    const { state, out } = touchDown();
+    const exit = Math.hypot(state.vx, state.vz);
+    expect(out.reboundThisTick).toBe(true);
+    expect(out.jumpedThisTick).toBe(true);
+    expect(state.upBufferTimer).toBe(0);
+    expect(state.vx).toBeGreaterThan(5);
+    expect(state.vz).toBeLessThan(-6);
+    expect(exit).toBeGreaterThan(9);
+    expect(exit ** 2 - 8.8 ** 2).toBeLessThanOrEqual((5 + STANDARD_GRAVITY * PARKOUR_FIXED_DT) ** 2 / 3 + .001);
+    stepParkour(state, out, makeInput({ upHeld: true }), [], flatGround, dryWater);
+    expect(out.reboundThisTick).toBe(false);
+    expect(out.jumpedThisTick).toBe(false);
+    const capped = touchDown(-7, -10.3).state;
+    expect(Math.hypot(capped.vx, capped.vz)).toBeCloseTo(10.4);
+  });
+
+  it('preserves straight jumps, stale buffers, slow steps and hard-landing priority', () => {
+    for (const overrides of [{moveRight: 0}, {moveForward: -1}, {sprintHeld: false}, {downHeld: true}]) {
+      expect(touchDown(-5, -8.8, overrides).out.reboundThisTick).toBe(false);
+    }
+    const early = touchDown(-5, -8.8, { upPressed: false }, .03);
+    expect(early.out.jumpedThisTick).toBe(true);
+    expect(early.out.reboundThisTick).toBe(false);
+    expect(touchDown(-5, -3).out.reboundThisTick).toBe(false);
+    const hard = touchDown(-10, -8.8, { downHeld: true, downPressed: true });
+    expect(hard.out.reboundThisTick).toBe(false);
+    expect(hard.out.jumpedThisTick).toBe(false);
+    expect(hard.out.rollTriggeredThisTick).toBe(true);
+  });
+});
+
+it('allows a second Space stroke late in a wall run and keeps deliberate drops immediate', () => {
+  const wall = resolveCoursePiece({
+    id: 'long_wall', kind: 'wall', biomeTag: 'aurelia_mesa',
+    x: 0, z: 0, yaw: 0, width: 32, depth: .5, height: 6,
+  }, flatGround, dryWater);
+  for (const action of ['kick', 'drop', 'release']) {
+    const state = createParkourState(-6, 1, .63, -Math.PI / 2);
+    state.grounded = false;
+    state.mode = 'air';
+    state.vx = 6;
+    state.vz = -6;
+    const out = createParkourOutput();
+    function tick(upHeld: boolean, upPressed = false, downPressed = false) {
+      stepParkour(state, out, makeInput({ moveForward: 1, upHeld, upPressed, downPressed,
+        yawRad: -Math.PI / 2 }), [wall], flatGround, dryWater, STANDARD_GRAVITY);
+    }
+    for (let i = 0; i < 48; ++i) tick(true);
+    expect(state.mode).toBe('wall_run');
+    if (action === 'drop') tick(false, false, true);
+    else {
+      for (let i = 0; i < 12; ++i) tick(false);
+      expect(state.mode).toBe('wall_run');
+      if (action === 'kick') tick(true, true);
+      else for (let i = 0; i < 6; ++i) tick(false);
+    }
+    expect(state.mode).toBe('air');
+    expect(out.wallKickTriggeredThisTick).toBe(action === 'kick');
+    if (action === 'kick') {
+      expect(state.vy).toBeGreaterThan(4);
+      expect(state.vx).toBeGreaterThan(4);
+      expect(state.vz).toBeGreaterThan(4);
+    }
+  }
+});
+
+it('catches a short sprint jump by hand, without pulling ordinary falls or crouches over rails', () => {
+  const rail = resolveCoursePiece({
+    id: 'catch', kind: 'vault_rail', biomeTag: 'orrery_lab',
+    x: 0, z: 0, yaw: 0, width: 4, depth: .35, elevationOffset: 1.15,
+  }, flatGround, dryWater);
+  function attempt(peak: number, vy: number, rise: number, down = false, sprint = true) {
+    const state = createParkourState(0, rail.deckY - rise, .82, 0);
+    state.grounded = false;
+    state.mode = 'air';
+    state.vz = -7;
+    state.vy = vy;
+    state.airTime = 1.1;
+    state.airPeakVy = peak;
+    state.airDistHoriz = 7;
+    const out = createParkourOutput();
+    const controls = makeInput({ moveForward: 1, sprintHeld: sprint, downHeld: down });
+    stepParkour(state, out, controls, [rail], flatGround, dryWater, STANDARD_GRAVITY);
+    return { state, out, controls };
+  }
+  expect(attempt(0, -4, .18).out.vaultTriggeredThisTick).toBe(false);
+  expect(attempt(5, -9, .18).out.vaultTriggeredThisTick).toBe(false);
+  expect(attempt(5, -4, .18, true).out.vaultTriggeredThisTick).toBe(false);
+  expect(attempt(5, -4, .18, false, false).out.vaultTriggeredThisTick).toBe(false);
+  expect(attempt(5, -4, .84).out.vaultTriggeredThisTick).toBe(false);
+  const { state, out, controls } = attempt(5, -4, .18);
+  expect(out.activeVerb).toBe('speed_vault');
+  for (let i = 0; i < 60 && state.mode === 'vault'; ++i) {
+    const z = state.z;
+    stepParkour(state, out, controls, [rail], flatGround, dryWater, STANDARD_GRAVITY);
+    if (state.mode === 'vault') expect(z - state.z).toBeGreaterThan(5 * PARKOUR_FIXED_DT);
+  }
+  expect(state.z).toBeLessThan(-.6);
+  expect(state.vz).toBeLessThan(-6);
+});
+
+it('preserves cross-line velocity on oblique vine grabs and mirrors the swing on each side', () => {
+  const rope = resolveCoursePiece({
+    id: 'sweep', kind: 'vine_anchor', biomeTag: 'calypso_canyon', x: 0, z: 0, yaw: 0,
+    width: .6, depth: .6, elevationOffset: 10, ropeLength: 7.2,
+  }, flatGround, dryWater);
+  const pivotY = rope.obb.cy - rope.obb.hy + .04;
+  const out = createParkourOutput();
+  for (const side of [-1, 1]) {
+    const s = createParkourState(2.6 * side, pivotY - 1.66 - 5, .37, 0);
+    s.mode = 'air';
+    s.grounded = false;
+    s.vx = -3 * side;
+    s.vz = -10;
+    const input = makeInput({ upHeld: true, upPressed: true });
+    stepParkour(s, out, input, [rope], flatGround, dryWater);
+    expect(out.vineAttachedThisTick).toBe(true);
+    expect(s.vz).toBeLessThan(-9.8);
+    expect(s.vx * side).toBeLessThan(0);
+    input.upPressed = false;
+    let worstStep = 0;
+    for (let i = 0; i < 90; i++) {
+      const { x, y, z } = s;
+      stepParkour(s, out, input, [rope], flatGround, dryWater);
+      worstStep = Math.max(worstStep, Math.hypot(s.x - x, s.y - y, s.z - z));
+      const chord = Math.hypot(s.x, s.y + 1.66 - pivotY, s.z - .37);
+      expect(chord).toBeCloseTo(s.vineLength, 5);
+    }
+    expect(s.z).toBeLessThan(-3);
+    expect(worstStep).toBeLessThan(.12);
+  }
+});
+
+it('falls under gravity past a ledge during a slide, roll or stumble', () => {
+  for (const mode of ['skill_roll', 'stumble', 'slide'] as const) {
+    const s = createParkourState(0, 3, .05, 0);
+    s.grounded = true;
+    s.mode = mode;
+    s.vz = -8;
+    const out = createParkourOutput();
+    const ledge = (_x: number, z: number) => z > 0 ? 3 : 0;
+    const input = makeInput({ downHeld: mode === 'slide' });
+    for (let i = 0; i < 25; i++) stepParkour(s, out, input, [], ledge, dryWater);
+    expect(s.grounded).toBe(false);
+    expect(s.vy).toBeCloseTo(-.2 * STANDARD_GRAVITY, 3);
+    expect(s.y).toBeCloseTo(3 - .5 * STANDARD_GRAVITY * .2 * (.2 + PARKOUR_FIXED_DT), 3);
+    expect(s.mode).toBe(mode === 'slide' ? 'air' : mode);
+  }
 });

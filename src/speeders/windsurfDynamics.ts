@@ -9,7 +9,7 @@ import {
   type WindsurfState,
 } from '../sim/vehicleMode';
 import type { LandingDockDef } from '../sim/surface/shoreDocksData';
-import { sampleSurfaceMaterial } from '../sim/surface/surfacePhysicsData';
+import { sampleSurfaceMaterial, speederFloorY } from '../sim/surface/surfacePhysicsData';
 import {
   createEmptyWaterSample,
   sampleWaterSurface,
@@ -142,6 +142,12 @@ function getAuxState(state: WindsurfState): WindsurfAuxState {
     _auxMap.set(state, aux);
   }
   return aux;
+}
+
+/** A wall redirect is external motion, so exclude it from jibe input. */
+export function redirectWindsurf(state: WindsurfState, turn: number): void {
+  state.headingRad = wrapAngleRad(state.headingRad + turn);
+  getAuxState(state).prevHeadingRad = state.headingRad;
 }
 
 function triggerTrick(
@@ -290,7 +296,7 @@ export function stepWindsurfDynamics(
     ctx.terrain
   );
 
-  const effectiveY = finiteOr(surf.effectiveSurfaceY, 0);
+  const effectiveY = speederFloorY(ctx.terrain, px, pz, finiteOr(surf.effectiveSurfaceY, 0));
   const isDock = surf.kind === 'dock';
   const onWaterSurface = hasWater && surf.isOverWater && !isDock;
   const waterDepth = hasWater ? surf.waterHeight - surf.groundHeight : -999;
@@ -706,7 +712,7 @@ export function stepWindsurfDynamics(
     safeTime,
     ctx.surfOut ?? _defaultSurfScratch
   );
-  const effectiveAfterY = finiteOr(surfAfter.effectiveSurfaceY, effectiveY);
+  const effectiveAfterY = speederFloorY(ctx.terrain, px, pz, finiteOr(surfAfter.effectiveSurfaceY, effectiveY));
   const onWaterAfter =
     surfAfter.waterHeight > -900 && surfAfter.isOverWater && surfAfter.kind !== 'dock';
   const rideClearAfter = onWaterAfter

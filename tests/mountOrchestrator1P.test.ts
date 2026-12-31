@@ -709,3 +709,47 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
     orch.dispose();
   });
 });
+
+describe('first person boarding through the hatch', () => {
+  for (const tier of CRAFT_TIER_IDS) {
+    it(tier + ' clears the parked hull from the front, flank and stern', () => {
+      const orc = createMountOrchestrator('on_foot');
+      const visual = orc.getCraftMountVisual(tier);
+      const pos = { x: 0, y: 0, z: 0 };
+      visual.setParkedPose(pos, 0, 1, 1, false);
+      visual.group.updateMatrixWorld(true);
+      const meshes: THREE.Mesh[] = [];
+      visual.group.traverseVisible(node => {
+        if (!(node instanceof THREE.Mesh)) return;
+        if (!node.material.transparent && node.material.visible) meshes.push(node);
+      });
+      expect(meshes.length).toBeGreaterThan(0);
+      const cast = new THREE.Raycaster();
+      cast.ray.direction.set(0, -1, 0);
+      for (const [x, z] of [[-2, 13.8], [0, -9.2], [9, 0], [3.15, 8.65]]) {
+        orc.setActiveMode('on_foot');
+        orc.startTransition('aircraft', {
+          craftTier: tier, craftPos: pos, craftYaw: 0,
+          targetPos: { x, y: 0, z }, targetYaw: 0, onWater: false,
+          firstPerson: true, startCameraPos: { x, y: 1.62, z },
+        });
+        let cabin = 0;
+        let minimum = Infinity;
+        for (let frame = 1; frame <= 120 && orc.state.active; frame++) {
+          orc.step(1/60, frame/60);
+          const { cameraPos, active, cabinBlend } = orc.state;
+          if (!active) break;
+          expect(cabinBlend).toBeGreaterThanOrEqual(cabin);
+          cabin = cabinBlend ?? 0;
+          if (cabin > 0) continue;
+          cast.ray.origin.set(cameraPos.x, 12, cameraPos.z);
+          const hit = cast.intersectObjects(meshes, false)[0];
+          if (hit) minimum = Math.min(minimum, cameraPos.y - hit.point.y);
+        }
+        expect(minimum).toBeGreaterThan(.12);
+        expect(cabin).toBeGreaterThan(.9);
+        expect(orc.state.active).toBe(false);
+      }
+    });
+  }
+});

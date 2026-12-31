@@ -11,6 +11,7 @@ import {
   type JourneymanAudioInput,
   type JourneymanAudioState,
   type JourneymanAudioTelemetry,
+  type TraversalContact,
 } from './journeymanAudio';
 
 export type { InteractableCueKind, JourneymanAudioInput, JourneymanAudioState, JourneymanAudioTelemetry };
@@ -1544,6 +1545,10 @@ export class DiscoSynthAudio {
 
   public triggerWallRunTap(side: -1 | 1, intensity = 0.85): void {
     this.journeyman.triggerWallRunTap(side, intensity);
+  }
+
+  public triggerTraversalContact(kind: TraversalContact, speedMs: number): void {
+    this.journeyman.triggerTraversalContact(kind, speedMs);
   }
 
   public triggerVaultSlap(intensity = 0.85): void {

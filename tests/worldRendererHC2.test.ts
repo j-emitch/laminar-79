@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WebGLShadowMap } from 'three/src/renderers/webgl/WebGLShadowMap.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { createDefaultDossier } from '../src/ai/dossier';
@@ -138,7 +139,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
   };
   const waterHandle = {
     mesh: new THREE.Mesh(),
-    uniforms: { uMeshCenterXZ: { value: new THREE.Vector2() } },
+    uniforms: { uMeshCenterXZ: { value: new THREE.Vector2() }, uPlanarReflectionFade: { value: 1 } },
     update: vi.fn(),
     setSunShadow: vi.fn(),
     setNearSunShadow: vi.fn(),
@@ -236,6 +237,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     planarOnBeforeRenderFn: null,
     planarOnAfterRenderFn: null,
     lastPlanarFade: 0,
+    planarArrivalTime: 0,
     autoExposure: new AutoExposureController(1.02),
     autoExposureInput: createAutoExposureInput(),
     smoothedShadowProbe: 1.0,
@@ -516,6 +518,120 @@ afterEach(() => {
 });
 
 describe('WorldRenderer HC2 Integration', () => {
+  it('reduces spray and sparks near the cockpit without changing distant impacts', () => {
+    const mesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(.42), new THREE.MeshBasicMaterial(), 256);
+    const camera = new THREE.Vector3();
+    const mat = new THREE.Matrix4(), centre = new THREE.Vector3(), colour = new THREE.Color();
+    const bursts = Object.assign(Object.create(WorldRenderer.prototype), {
+      hitBurstMesh: mesh, scratchCamWorldPos: camera,
+      scratchEuler: new THREE.Euler(), scratchMat4: new THREE.Matrix4(),
+      scratchQuatA: new THREE.Quaternion(), scratchQuatB: new THREE.Quaternion(),
+      scratchVecA: new THREE.Vector3(), scratchVecB: new THREE.Vector3(), scratchColorA: new THREE.Color(),
+      hitBurstSlots: Array.from({ length: 8 }, () => ({
+        active: false, ringMesh: new THREE.Object3D(), ringMat: new THREE.MeshBasicMaterial(),
+      })),
+      camera: new THREE.PerspectiveCamera(),
+    });
+    for (const name of ['PosX', 'PosY', 'PosZ', 'VelX', 'VelY', 'VelZ', 'BaseR', 'BaseG', 'BaseB',
+      'Size', 'Spin', 'Life', 'MaxLife']) bursts['shard' + name] = new Float32Array(256);
+    try {
+      // Move the eye through an impact while holding particle time fixed.
+      for (const style of ['water_splash', 'terrain_scrape', 'disc_hit']) {
+        bursts.spawnHitBurst({ x: 376, y: 43, z: -240 }, style);
+        let span = 0;
+        for (const d of [0, .6, 2, 3, 5, 8, 12, 16, 30]) {
+          camera.set(376, 43 + d, -240);
+          bursts.updateHitBursts(0, 1);
+          mesh.getMatrixAt(0, mat);
+          mesh.getColorAt(0, colour);
+          expect(centre.setFromMatrixPosition(mat).toArray()).toEqual([376, 43, -240]);
+          expect(mat.getMaxScaleOnAxis()).toBeGreaterThanOrEqual(span);
+          span = mat.getMaxScaleOnAxis();
+          if (d <= 2) {
+            expect(span).toBe(0);
+            expect(colour.getHex()).toBe(0);
+          }
+          for (let i = 0; i < 32; i++) {
+            mesh.getMatrixAt(i, mat);
+            expect(.42 * mat.getMaxScaleOnAxis()).toBeLessThanOrEqual(.085 * d);
+          }
+        }
+        expect(span).toBeCloseTo(1.45 * bursts.shardSize[0], 5);
+        expect(colour.getHex()).not.toBe(0);
+        // Cross an expanding ring edge on both horizontal and billboard
+        // orientations. The centre and distant views retain full opacity.
+        bursts.updateHitBursts(.1, 1.1);
+        const { ringMesh, ringMat } = bursts.hitBurstSlots[0];
+        const alpha = ringMat.opacity;
+        expect(alpha).toBeGreaterThan(.3);
+        for (const offset of [0, .7, 1, 1.3, 2]) {
+          camera.set(376 + offset * ringMesh.scale.x, 43, -240);
+          bursts.updateHitBursts(0, 1.1);
+          expect(ringMesh.visible).toBe(offset === 0 || offset === 2);
+          expect(ringMat.opacity).toBeCloseTo(ringMesh.visible ? alpha : 0);
+        }
+        bursts.updateHitBursts(1, 2);
+        expect(mesh.visible).toBe(false);
+      }
+    } finally {
+      for (const slot of bursts.hitBurstSlots) slot.ringMat.dispose();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+      mesh.dispose();
+    }
+  });
+
+  it.each(['terrain_scrape', 'water_splash'])('consumes a %s position between physics steps', (style) => {
+    const rig = makeHC2RendererRig('PERF');
+    const { sim, signals, player } = createTestSim('velvet_shear', vec3(101, 162, 14));
+    const spawn = vi.fn();
+    rig.raw.spawnHitBurst = spawn;
+    signals.hitBurstPos = { ...player.pos, z: player.pos.z - 2 };
+    signals.recentTerrainScrape = style === 'terrain_scrape';
+    signals.recentWaterSplash = style === 'water_splash';
+    signals.overWater = true;
+    const draw = () => WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, 1 / 240);
+    draw();
+    // A render with no physics step clears edge flags but retains the
+    // previous position and timestamp. It must not fire a second effect.
+    signals.recentTerrainScrape = false;
+    signals.recentWaterSplash = false;
+    draw();
+    expect(spawn.mock.calls.map(call => call[1])).toEqual([style]);
+    // An actual projectile impact at the same place on the next tick still fires.
+    signals.simTime += 1 / 120;
+    draw();
+    expect(spawn.mock.calls.map(call => call[1])).toEqual([style, 'disc_hit']);
+  });
+
+  it('uses one local terrain burst and keeps independent disc impacts', () => {
+    const rig = makeHC2RendererRig('PERF');
+    const { sim, signals, player } = createTestSim('velvet_shear', vec3(101, 162, 14));
+    const spawn = vi.fn();
+    rig.raw.spawnHitBurst = spawn;
+    const hit = { ...player.pos, z: player.pos.z - 2 };
+    signals.recentTerrainScrape = true;
+    signals.hitBurstPos = hit;
+    for (const overWater of [true, false]) {
+      spawn.mockClear();
+      signals.simTime += .1;
+      signals.overWater = overWater;
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, .05);
+      expect(spawn.mock.calls).toEqual([[hit, 'terrain_scrape']]);
+    }
+    for (const kind of ['remote', 'confirmed', 'ring']) {
+      spawn.mockClear();
+      signals.simTime += .1;
+      signals.recentHitConfirm = kind === 'confirmed';
+      signals.recentDiscHitRing = kind === 'ring';
+      signals.hitBurstPos = kind === 'remote' ? { ...hit, z: 300 } : hit;
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, .05);
+      expect(spawn.mock.calls.map(call => call[1])).toEqual([
+        kind === 'ring' ? 'ring_target' : 'disc_hit', 'terrain_scrape',
+      ]);
+    }
+  });
+
   it('supports rollRad, quaternion, and nearPlane clamping (>= 0.12, restore 0.08) in setExternalCameraOverride', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
@@ -577,6 +693,99 @@ describe('WorldRenderer HC2 Integration', () => {
     rig.wr.setKineticStreaksVisible(false);
     expect(rig.helmetVisor.root.visible).toBe(false);
     expect(rig.kineticStreaksGroup.visible).toBe(false);
+  });
+
+  it.each([0, 1])('refreshes Layer %i shadow coverage without a colour view', (layer) => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const renderer = rig.raw.renderer as THREE.WebGLRenderer;
+    renderer.sortObjects = true;
+    rig.wr.setCockpitVisible(layer === 1);
+    rig.sunLight.shadow.map = new THREE.WebGLRenderTarget();
+    rig.raw.lastRtSlot = 'planarReflRT';
+    rig.raw.lastShadowKind = 'sun';
+    rig.raw.mirrorHasRendered = true;
+    rig.raw.mirrorFrameCounter = 1;
+    rig.raw.cockpitShadowForceRefresh = true;
+    vi.spyOn(rig.planarReflection, 'renderIfDue').mockReturnValue(false);
+
+    // Capture the actual scratch camera, including a failure to verify cleanup.
+    let view!: THREE.ArrayCamera;
+    vi.mocked(renderer.render).mockImplementation((_scene, camera) => {
+      if (renderer.getRenderTarget() !== rig.raw.shadowScratchRT) return;
+      expect(renderer.sortObjects).toBe(false);
+      view = camera as THREE.ArrayCamera;
+      throw new Error('interrupt shadow refresh');
+    });
+    expect(() => rig.wr.render(sim, signals, 1, FIXED_DT)).toThrow('interrupt shadow refresh');
+    expect(renderer.sortObjects).toBe(true);
+    expect(view.isArrayCamera).toBe(true);
+    expect(view.cameras).toHaveLength(0);
+    expect(view.layers.mask).toBe(1 << layer);
+
+    // Exercise Three's real shadow transforms, frustum and layer traversal.
+    // Only the GPU state and final geometry submission are stubbed.
+    const submitted: string[] = [];
+    const noop = () => {};
+    const renderBufferDirect: THREE.WebGLRenderer['renderBufferDirect'] =
+      (_camera, _scene, _geometry, _material, obj) => submitted.push(obj.name);
+    const shadowMap = new WebGLShadowMap({
+      state: {
+        setBlending: noop, setScissorTest: noop, viewport: noop,
+        buffers: { color: { setClear: noop }, depth: { setTest: noop } },
+      },
+      clear: noop, getRenderTarget: () => null, setRenderTarget: noop,
+      getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+      renderBufferDirect,
+    } as unknown as THREE.WebGLRenderer, {
+      update: (obj: THREE.Mesh) => obj.geometry,
+    } as THREE.WebGLObjects, { maxTextureSize: 1024 } as THREE.WebGLCapabilities);
+    shadowMap.enabled = true;
+    shadowMap.autoUpdate = false;
+    const scene = new THREE.Scene();
+    const light = rig.cockpitSunLight;
+    light.shadow.autoUpdate = false;
+    scene.add(light, light.target);
+    const radius = light.shadow.camera.right;
+    expect(radius).toBeCloseTo(layer === 0 ? 18 : 0.92);
+    const at = (name: string, x: number) => {
+      const caster = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1));
+      caster.position.x = x;
+      caster.name = name;
+      caster.layers.set(layer);
+      caster.castShadow = true;
+      scene.add(caster);
+      return caster;
+    };
+    at('initial', 0);
+    at('other layer', 0).layers.set(1 - layer);
+    at('hidden', 0).visible = false;
+    at('receiver', 0).castShadow = false;
+    at('outside camera', radius * 0.8);
+    at('next', radius * 2.5);
+    // Face away from every caster. Only the light frustum controls coverage.
+    view.position.set(0, 0, -3);
+    view.quaternion.identity();
+    view.updateMatrixWorld();
+    const refresh = (x: number) => {
+      light.target.position.set(x, 0, 0);
+      light.position.set(x, 0, layer === 0 ? 52 : 2);
+      scene.updateMatrixWorld();
+      shadowMap.needsUpdate = light.shadow.needsUpdate = true;
+      submitted.length = 0;
+      shadowMap.render([light], scene, view);
+      expect(shadowMap.needsUpdate).toBe(false);
+      expect(light.shadow.needsUpdate).toBe(false);
+      expect(light.target.position.clone().applyMatrix4(light.shadow.matrix).x).toBeCloseTo(0.5);
+    };
+    refresh(0);
+    expect(submitted).toEqual(['initial', 'outside camera']);
+    const first = light.shadow.matrix.clone();
+    refresh(radius * 2.5);
+    expect(submitted).toEqual(['next']);
+    expect(light.shadow.matrix.equals(first)).toBe(false);
+    light.shadow.map?.dispose();
+    rig.sunLight.shadow.map.dispose();
   });
 
   it('activates real single-sun dual-cascade ±18m near-CSM (intensity=0) in exterior mode and restores ±0.92m Layer-1 in cockpit', () => {
@@ -769,6 +978,36 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.waterHandle.setCausticsChromatic).toHaveBeenLastCalledWith(false);
   });
 
+  it('blends the first valid planar pass without replaying the fade on resuming flight', () => {
+    const rig = makeHC2RendererRig('HIGH');
+    const { sim, signals } = createTestSim('velvet_shear', vec3(0, 70, 0));
+    signals.overWater = true;
+    signals.playerAgl = 46;
+    const render = (dt: number) => {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, dt);
+      return rig.waterHandle.uniforms.uPlanarReflectionFade.value;
+    };
+    let valid = 0;
+    for (let i = 0; i < 12; i++) {
+      const fade = render(1/12);
+      if (!rig.planarReflection.hasValidReflection()) {
+        expect(fade).toBe(0);
+        continue;
+      }
+      valid++;
+      expect(fade).toBeCloseTo(valid === 1 ? 7/27 : valid === 2 ? 20/27 : 1, 6);
+    }
+    expect(valid).toBeGreaterThan(3);
+    rig.wr.resetFrameClock();
+    expect(render(0)).toBe(1);
+    rig.frameGovernor.qualityTier = 'PERF';
+    expect(render(1/60)).toBe(0);
+    rig.frameGovernor.qualityTier = 'HIGH';
+    let restored = 0;
+    for (let i = 0; i < 8 && !restored; i++) restored = render(1/60);
+    expect(restored).toBe(1);
+  });
+
   it('drives clamped CPU EV100 auto-exposure from live solar occlusion without readPixels and maps quality tiers to shadow taps & caustics', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 50, 0));
@@ -859,7 +1098,7 @@ describe('WorldRenderer HC2 Integration', () => {
     (rig.raw.reentryPlasma as ReentryPlasmaVisual).dispose();
   });
 
-  it('disposes light.shadow exactly once via light.dispose() in disposeCockpit() and WorldRenderer.dispose()', () => {
+  it('disposes each light shadow once and releases surviving programs after renderer disposal', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const cockpitLight = rig.cockpitSunLight;
     const cockpitShadowSpy = vi.spyOn(cockpitLight.shadow, 'dispose');
@@ -876,6 +1115,13 @@ describe('WorldRenderer HC2 Integration', () => {
     const cLightSpy = vi.spyOn(disposeRig.cockpitSunLight, 'dispose');
     const sShadowSpy = vi.spyOn(disposeRig.sunLight.shadow, 'dispose');
     const sLightSpy = vi.spyOn(disposeRig.sunLight, 'dispose');
+    const shadowProgram = { program: {}, destroy: vi.fn() };
+    const alreadyReleased = { program: undefined, destroy: vi.fn() };
+    const backend = {
+      resetState: vi.fn(),
+      dispose: vi.fn(),
+      info: { programs: [shadowProgram, alreadyReleased] },
+    };
     Object.assign(disposeRig.raw, {
       regions: { dispose: vi.fn() },
       arrivals: { dispose: vi.fn() },
@@ -885,7 +1131,7 @@ describe('WorldRenderer HC2 Integration', () => {
       skyDome: { dispose: vi.fn() },
       skyPhenomena: { dispose: vi.fn() },
       bloomPass: { dispose: vi.fn() },
-      renderer: { dispose: vi.fn() },
+      renderer: backend,
       resonanceRingPool: [],
       hitBurstSlots: [],
       leadInRings: [],
@@ -893,6 +1139,13 @@ describe('WorldRenderer HC2 Integration', () => {
       lockBeamMat: { dispose: vi.fn() },
     });
     WorldRenderer.prototype.dispose.call(disposeRig.raw);
+    WorldRenderer.prototype.dispose.call(disposeRig.raw);
+    expect(backend.resetState).toHaveBeenCalledExactlyOnceWith();
+    expect(backend.dispose).toHaveBeenCalledExactlyOnceWith();
+    expect(shadowProgram.destroy).toHaveBeenCalledExactlyOnceWith();
+    expect(alreadyReleased.destroy).not.toHaveBeenCalled();
+    expect(backend.resetState).toHaveBeenCalledBefore(backend.dispose);
+    expect(backend.dispose).toHaveBeenCalledBefore(shadowProgram.destroy);
     expect(cLightSpy).toHaveBeenCalledTimes(1);
     expect(cShadowSpy).toHaveBeenCalledTimes(1);
     expect(sLightSpy).toHaveBeenCalledTimes(1);
@@ -1327,6 +1580,66 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.raw.nearCascadeHasRendered).toBe(true);
     expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(true);
     expect(rig.wr.getNearSunShadowState().enabled).toBe(true);
+  });
+
+  it('uses the local mirror horizon until the first rear view of this world is ready', () => {
+    const rig = makeHC2RendererRig('PERF');
+    const { sim, signals } = createTestSim('free_flight', vec3(0, 230, 110));
+    const uHasTex = { value: 1 };
+    const glass = new THREE.ShaderMaterial({ uniforms: { uMirrorTex: { value: null }, uHasTex } });
+    rig.cockpitRoot.add(new THREE.Mesh(new THREE.PlaneGeometry(), glass));
+    (WorldRenderer.prototype as unknown as { attachMirrorPlasmaVeil: (root: THREE.Group) => void })
+      .attachMirrorPlasmaVeil.call(rig.raw, rig.cockpitRoot);
+    rig.sunLight.shadow.map = null;
+    rig.cockpitSunLight.shadow.map = null;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.raw.mirrorHasRendered).toBe(false);
+    expect(uHasTex.value).toBe(0);
+    rig.sunLight.shadow.map = new THREE.WebGLRenderTarget(1, 1);
+    rig.cockpitSunLight.shadow.map = new THREE.WebGLRenderTarget(1, 1);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.raw.mirrorHasRendered).toBe(true);
+    expect(uHasTex.value).toBe(1);
+  });
+
+  it('selects the submerged rear view separately before restoring the forward cockpit view', () => {
+    const rig = makeHC2RendererRig('HIGH');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 30, 100));
+    rig.sunLight.shadow.map = new THREE.WebGLRenderTarget(1, 1);
+    rig.cockpitSunLight.shadow.map = new THREE.WebGLRenderTarget(1, 1);
+    const shell = new THREE.Sphere(new THREE.Vector3(0, 30, 100), 166);
+    const selectView = vi.fn(() => shell);
+    const selectGrids = vi.fn();
+    rig.raw.depths = { root: new THREE.Group(), update: vi.fn(), selectView };
+    rig.raw.selectGrids = selectGrids;
+    vi.spyOn(rig.planarReflection, 'renderIfDue').mockReturnValue(false);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.raw.mirrorHasRendered).toBe(true);
+    expect(selectView).toHaveBeenNthCalledWith(1, rig.raw.mirrorCamera);
+    expect(selectGrids).toHaveBeenNthCalledWith(1, rig.raw.mirrorCamera, shell);
+    expect(selectView).toHaveBeenNthCalledWith(2, rig.raw.camera);
+    expect(selectGrids).toHaveBeenNthCalledWith(2, rig.raw.camera, shell);
+  });
+
+  it('keeps the borrowed water and seabed out of the near-shadow pass and restores the submerged view', () => {
+    const rig = makeHC2RendererRig('HIGH');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 30, 100));
+    signals.playerAgl = 18;
+    sim.deployOnFoot();
+    rig.sunLight.shadow.map = new THREE.WebGLRenderTarget(1, 1);
+    rig.cockpitSunLight.shadow.map = new THREE.WebGLRenderTarget(1, 1);
+    const root = new THREE.Group();
+    root.add(new THREE.Mesh(), new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 20));
+    rig.raw.depths = { root, update: vi.fn() };
+    rig.wr.setCockpitVisible(false);
+    rig.raw.nearCascadeHasRendered = false;
+    const atShadow: boolean[] = [];
+    rig.rendererRender.mockImplementationOnce(() => { atShadow.push(root.visible); });
+    vi.spyOn(rig.planarReflection, 'renderIfDue').mockReturnValue(false);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.raw.nearCascadeHasRendered).toBe(true);
+    expect(atShadow).toEqual([false]);
+    expect(root.visible).toBe(true);
   });
 
   it('tightens aboveKarmanVacuum to pPos.y > karmanAltitudeM and gates planarReflection off above karmanAltitudeM * 0.85', () => {
@@ -3074,6 +3387,35 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(samplePose('none', 6.2)).toBe('sprinting');
   });
 
+  it('reuses secondary-pass transforms for the main pass and restores automatic updates after a render failure', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    rig.raw.shadowForceRefresh = false;
+    rig.raw.lastRtSlot = 'planarReflRT';
+    rig.sunLight.shadow.map = new THREE.WebGLRenderTarget();
+    rig.cockpitSunLight.shadow.map = new THREE.WebGLRenderTarget();
+    const parent = new THREE.Group();
+    const child = new THREE.Object3D();
+    parent.add(child);
+    parent.visible = false;
+    parent.position.x = 12;
+    rig.scene.add(parent);
+    const updates = vi.spyOn(rig.scene, 'updateMatrixWorld');
+    const update = () => {
+      if (rig.scene.matrixWorldAutoUpdate) rig.scene.updateMatrixWorld();
+    };
+    rig.rendererRender.mockImplementation(update);
+    rig.composerRender.mockImplementation(() => {
+      update();
+      throw new Error('main pass failed');
+    });
+    expect(() => WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT)).toThrow('main pass failed');
+    expect(rig.rendererRender).toHaveBeenCalled();
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(child.matrixWorld.elements[12]).toBe(12);
+    expect(rig.scene.matrixWorldAutoUpdate).toBe(true);
+  });
+
   it('Wave 11A [D8]: hides reentryPlasma.root during mirrorRT pass and restores visibility in finally (including throw & null guard)', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
@@ -3133,6 +3475,99 @@ describe('WorldRenderer HC2 Integration', () => {
     rig.raw.lastRtSlot = 'planarReflRT';
     rig.rendererRender.mockImplementation(() => {});
     expect(() => WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT)).not.toThrow();
+  });
+
+  it.each(['PERF', 'HIGH'] as const)('retains submitted world and cockpit programs through the first %s draw', tier => {
+    const rig = makeHC2RendererRig(tier);
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const terrain = new THREE.ShaderMaterial();
+    const water = new THREE.ShaderMaterial();
+    const map = new THREE.Texture();
+    const geometry = new THREE.PlaneGeometry();
+    const other = new THREE.ShaderMaterial();
+    const rock = new THREE.ShaderMaterial();
+    const panel = new THREE.MeshStandardMaterial();
+    const unlit = new THREE.MeshBasicMaterial();
+    const panelMap = new THREE.Texture();
+    const panelGeometry = new THREE.BoxGeometry();
+    const deferred = [terrain, water, rock, panel].map(resource => vi.spyOn(resource, 'dispose'));
+    const immediate = [map, geometry, other, unlit, panelMap, panelGeometry].map(resource => vi.spyOn(resource, 'dispose'));
+    Object.assign(rig.raw.renderer as object, {
+      properties: { has: (material: unknown) => material === panel || material === rock },
+    });
+    rig.raw.terrainHandle = { mesh: new THREE.Mesh(geometry, terrain) };
+    rig.raw.waterHandle = { mesh: new THREE.Mesh(geometry, water) };
+    rig.raw.encounterDisposables = [terrain, other, rock, map, geometry, water, terrain, water, map, rock];
+    const root = new THREE.Group();
+    root.add(new THREE.Mesh(panelGeometry, [panel, panel, unlit]));
+    const retireCockpit = (WorldRenderer.prototype as unknown as {
+      disposeCockpit(cockpit: { root: THREE.Group; disposableTextures: THREE.Texture[] }, reusePrograms: boolean): void;
+    }).disposeCockpit;
+    retireCockpit.call(rig.raw, { root, disposableTextures: [panelMap] }, true);
+    const retire = (WorldRenderer.prototype as unknown as {
+      disposeEncounterResources(reuseSurfacePrograms?: boolean): void;
+    }).disposeEncounterResources;
+    retire.call(rig.raw, true);
+    for (const dispose of immediate) expect(dispose).toHaveBeenCalledTimes(1);
+    for (const dispose of deferred) expect(dispose).not.toHaveBeenCalled();
+    rig.raw.terrainHandle = rig.terrainHandle;
+    rig.raw.waterHandle = rig.waterHandle;
+
+    let mainDraw = false;
+    const draw = tier === 'PERF' ? rig.rendererRender : rig.composerRender;
+    draw.mockImplementation(() => {
+      if (tier === 'PERF' && (rig.raw.renderer as THREE.WebGLRenderer).getRenderTarget()) return;
+      mainDraw = true;
+      for (const dispose of deferred) expect(dispose).not.toHaveBeenCalled();
+      if (tier === 'HIGH') throw new Error('main draw interrupted');
+    });
+    const render = () => WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    if (tier === 'HIGH') expect(render).toThrow('main draw interrupted');
+    else render();
+    expect(mainDraw).toBe(true);
+    for (const dispose of deferred) expect(dispose).toHaveBeenCalledTimes(1);
+    retire.call(rig.raw);
+    for (const dispose of [...deferred, ...immediate]) expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases deferred surface programs on another transition or shutdown without a draw', () => {
+    const retire = (WorldRenderer.prototype as unknown as {
+      disposeEncounterResources(reuseSurfacePrograms?: boolean): void;
+    }).disposeEncounterResources;
+    const first = new THREE.ShaderMaterial();
+    const second = new THREE.ShaderMaterial();
+    const a = vi.spyOn(first, 'dispose');
+    const b = vi.spyOn(second, 'dispose');
+    const host = { terrainHandle: { mesh: { material: first } }, encounterDisposables: [first] };
+    retire.call(host, true);
+    host.terrainHandle.mesh.material = second;
+    host.encounterDisposables = [second];
+    retire.call(host, true);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).not.toHaveBeenCalled();
+    retire.call(host);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a paused cockpit handover to one old selection and cleans it up on shutdown', () => {
+    const retire = (WorldRenderer.prototype as unknown as {
+      disposeCockpit(cockpit: { root: THREE.Group }, reusePrograms?: boolean): void;
+    }).disposeCockpit;
+    const host = { renderer: { properties: { has: () => true } } };
+    const selections = Array.from({ length: 3 }, () => {
+      const root = new THREE.Group();
+      const material = new THREE.MeshStandardMaterial();
+      root.add(new THREE.Mesh(new THREE.BoxGeometry(), material));
+      return { root, dispose: vi.spyOn(material, 'dispose') };
+    });
+    retire.call(host, selections[0], true);
+    expect(selections[0].dispose).not.toHaveBeenCalled();
+    retire.call(host, selections[1], true);
+    expect(selections[0].dispose).toHaveBeenCalledTimes(1);
+    expect(selections[1].dispose).not.toHaveBeenCalled();
+    retire.call(host, selections[2]);
+    for (const { dispose } of selections) expect(dispose).toHaveBeenCalledTimes(1);
   });
 
   it('Wave 11A [D10]: disposeEncounterResources disposes InstancedMesh instanceMatrix buffers without double-disposing geometry or material', () => {

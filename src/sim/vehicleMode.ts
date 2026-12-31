@@ -123,6 +123,7 @@ export interface HoverboardState {
   pitch: number;
   roll: number;
   hoverHeightM: number;
+  airGrab?: boolean;
   grounded: boolean;
   airtimeSec: number;
   carveAngle: number;
@@ -198,6 +199,8 @@ export interface BoardingTransitionState {
   parkedCraftPos: Vec3;
   parkedCraftYaw: number;
   parkedOnWater: boolean;
+  /** 0 outside the aircraft, 1 settled at the flight controls. */
+  cabinBlend?: number;
   sailSide?: 1 | -1;
 }
 
@@ -297,6 +300,9 @@ export interface OnFootState {
   active: boolean;
   walkPhase: number;
   quickTurnTimer: number;
+  /** Signed angle still to turn away from a wall, or zero for an ordinary pivot. */
+  wallTurnRad: number;
+  prevWallTurnRad: number;
   /** Monotonic counter incremented each time a ground landing resolves. */
   lastLandingSeq?: number;
 }
@@ -330,6 +336,9 @@ export interface LocomotionVisorTelemetry {
   scannerRangeM: number;
   interactPrompt: string;
   verbLabel: string;
+  /** Timed, scored action. May outlast a short movement like a wall kick. */
+  sequenceLabel?: string;
+  sequenceTiming?: string;
   /** Active world polar aurora intensity factor (0..1) for visor rim lighting. */
   worldAuroraFactor?: number;
 }
@@ -477,6 +486,8 @@ export function createEmptyOnFootState(): OnFootState {
     active: false,
     walkPhase: 0,
     quickTurnTimer: 0,
+    wallTurnRad: 0,
+    prevWallTurnRad: 0,
     lastLandingSeq: 0,
   };
 }

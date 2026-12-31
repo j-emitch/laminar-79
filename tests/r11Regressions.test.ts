@@ -1,3 +1,4 @@
+import { planDeckLaunch } from '../src/sim/deckLaunch';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
@@ -1366,41 +1367,29 @@ describe('Wave 11B main.ts regressions', () => {
       /this\.pendingHotSwapSpeed >= 4\.0 \|\| this\.pendingHotSwapChainRank > 0/
     );
 
-    // Stationary warm-chain branch launches at 48 m/s, vy = 4, and updates airspeed
-    expect(mainSource).toMatch(
-      /if \(!kineticLaunch\) \{[\s\S]*?player\.vel\.x = fx \* 48;\s*player\.vel\.y = 4;\s*player\.vel\.z = fz \* 48;\s*player\.aero\.airspeed = Math\.hypot\(player\.vel\.x, player\.vel\.y, player\.vel\.z\);/
-    );
-
-    // Jogging/kinetic branch enforces >= 32 m/s floor, >= 0.92 * srcSpeed retention, vy >= 2, and parkedCraftYaw fallback
-    expect(mainSource).toMatch(/const minTotalSpeed = Math\.max\(32, srcSpeed \* 0\.92\);/);
-    expect(mainSource).toMatch(/const vy = Math\.max\(2, vyRaw \* 0\.92\);/);
-    expect(mainSource).toMatch(/const targetHorizSpeed = Math\.max\(32, hSpeed \* 0\.92, horizForMinTotal\);/);
-    expect(mainSource).toMatch(/if \(hSpeed >= 0\.1\)/);
-
+    // Exercise the actual planner with height to spare. At low altitude
+    // the climb is steeper to clear the deck and neighboring terrain.
+    expect(mainSource).toContain('const lift = planDeckLaunch(');
+    expect(mainSource).toContain('Object.assign(player.vel, lift.vel);');
+    expect(mainSource).toContain('player.aero.airspeed = Math.hypot(lift.vel.x, lift.vel.y, lift.vel.z);');
+    const pos = vec3(12, 70, -32);
+    const flat = () => 20;
+    const cold = planDeckLaunch(pos, vec3(0, 0, 2), 0, false, flat);
+    expect(cold.vel.x).toBeCloseTo(0);
+    expect(cold.vel.y).toBe(4);
+    expect(cold.vel.z).toBe(-48);
     const computeKineticAircraftVel = (
       vx: number,
       vyRaw: number,
       vz: number,
       parkedCraftYaw: number
     ) => {
-      const hSpeed = Math.hypot(vx, vz);
-      const srcSpeed = Math.hypot(vx, vyRaw, vz);
-      const dirX = hSpeed >= 0.1 ? vx / hSpeed : -Math.sin(parkedCraftYaw);
-      const dirZ = hSpeed >= 0.1 ? vz / hSpeed : -Math.cos(parkedCraftYaw);
-      const vy = Math.max(2, vyRaw * 0.92);
-      const minTotalSpeed = Math.max(32, srcSpeed * 0.92);
-      const horizForMinTotal =
-        minTotalSpeed > vy ? Math.sqrt(minTotalSpeed * minTotalSpeed - vy * vy) : 0;
-      const targetHorizSpeed = Math.max(32, hSpeed * 0.92, horizForMinTotal);
-      const outX = dirX * targetHorizSpeed;
-      const outZ = dirZ * targetHorizSpeed;
+      const { vel: v } = planDeckLaunch(pos, vec3(vx, vyRaw, vz), parkedCraftYaw, true, flat);
       return {
-        vx: outX,
-        vy,
-        vz: outZ,
-        hSpeed: Math.hypot(outX, outZ),
-        airspeed: Math.hypot(outX, vy, outZ),
-        srcSpeed,
+        vx: v.x, vy: v.y, vz: v.z,
+        hSpeed: Math.hypot(v.x, v.z),
+        airspeed: Math.hypot(v.x, v.y, v.z),
+        srcSpeed: Math.hypot(vx, vyRaw, vz),
       };
     };
 

@@ -1,6 +1,19 @@
+import { bakeLavaVeins, LAVA_VEINS_GLSL } from './lavaVeins';
+import { SALT_PAN_GLSL, SANDSTONE_GLSL, saltWorks } from './aridMaterials';
+import { loadScan, OUTCROP_GLSL, SCAN_GLSL } from './surfaceScans';
+import { disposeBranchAtlas, retainBranchAtlas } from './branchAtlas';
+import { createAlpinePineGeometry, createCoastalPalmGeometry, createRainforestGeometry } from './treeBranches';
 import * as THREE from 'three';
 import { finishSampling } from './sampling';
-import { coastalPatch } from './coastalPatch';
+import { COAST, coastalPatch } from './coastalPatch';
+import { cloudShadowUniforms } from './cloudShadows';
+import { PIER_LIMIT, pierBreaks, riverWaterPatch } from './riverWaterPatch';
+import { type GroundCover, groundStands, terrainShelter } from './terrainShelter';
+import { courseClearance, getBiomeParkourAnchors, trackClearance } from './courseClearance';
+import { basaltBeds } from '../sim/surface/basalt';
+import { getFixedDockFootprint, getPrimaryDockOrigin } from '../sim/surface/shoreDocksData';
+import { buildTrailWear, TRAIL_GLSL } from './trailWear';
+import { waterfallCurtain } from './waterfallCurtain';
 import { computeWaterfallWindDeflection } from '../sim/atmosphereDynamics';
 import {
   CLOUD_FIELD_SPAN,
@@ -10,7 +23,7 @@ import {
   type CloudCellDef,
 } from '../sim/climate';
 import { clamp, smoothstep } from '../sim/math';
-import type { TerrainField } from '../sim/terrain';
+import type { ScenicLandmarkDef, TerrainField } from '../sim/terrain';
 import type { CalibrationRing, ClimateConfig, WaterfallDef } from '../sim/types';
 import { WATER_WAVE_DEPTH_ATTEN_M, getWaterWaveProfile } from '../surface/waterWaves';
 
@@ -72,6 +85,7 @@ export function disposeEnvironmentStaticCaches(): void {
     sharedDummyShadowTex = null;
   }
   disposeSharedCausticsTexture();
+  disposeBranchAtlas();
 }
 
 const fallbackCloudCellsCache = new Map<string, readonly SharedCloudCellLike[]>();
@@ -168,36 +182,7 @@ export function resolveSharedCloudCells(climate: ClimateConfig): readonly Shared
 }
 
 /**
- * Pack up to 24 primary Stratum-0 cumulus cells into a fixed 24-element Vector4 uniform array
- * `(cx, cz, invRadiusX, invRadiusZ)` so terrain, water, and foliage shaders cast cloud shadows
- * directly underneath the live 3D cumulus towers at (+5.2, +2.4) m/s.
- */
-function packPrimaryCloudCellsUniform(climate: ClimateConfig): THREE.Vector4[] {
-  const allCells = resolveSharedCloudCells(climate);
-  const stratum0 = allCells.filter((c) => c.stratum === 0);
-  const source = stratum0.length > 0 ? stratum0 : allCells;
-  const packed: THREE.Vector4[] = [];
-  for (let i = 0; i < 24; i++) {
-    if (i < source.length) {
-      const c = source[i];
-      packed.push(
-        new THREE.Vector4(
-          c.cx,
-          c.cz,
-          1.0 / Math.max(45, c.radiusX * 1.15),
-          1.0 / Math.max(45, c.radiusZ * 1.15)
-        )
-      );
-    } else {
-      // Inactive padding slot placed far outside with zero inverse radius
-      packed.push(new THREE.Vector4(99999.0, 99999.0, 0.0, 0.0));
-    }
-  }
-  return packed;
-}
-
-/**
- * Exact 3-iteration Newton-Raphson inverse of radialClusterCoord(u) on [-1, 1] -> [-1, 1].
+ * Four-step Newton-Raphson inverse of radialClusterCoord(u) on [-1, 1] -> [-1, 1].
  */
 function inverseRadialCluster(s: number): number {
   const sc = clamp(s, -1, 1);
@@ -230,6 +215,8 @@ export interface TerrainVisualHandle {
   mesh: THREE.Mesh;
   reflectionMesh: THREE.Mesh;
   uniforms: Record<string, THREE.IUniform>;
+  addGroundCover?: GroundCover;
+  saltStation?: ScenicLandmarkDef;
   update(
     simTime: number,
     playerPos: { x: number; y: number; z: number },
@@ -258,7 +245,8 @@ export interface WaterVisualHandle {
     playerPos: { x: number; y: number; z: number },
     playerVel: { x: number; y: number; z: number },
     playerAgl: number,
-    overWater: boolean
+    overWater: boolean,
+    surfaceBoard?: boolean
   ): void;
   setSunShadow?: (shadowMap: THREE.Texture | null, shadowMatrix: THREE.Matrix4, enabled: boolean) => void;
   setNearSunShadow?: (
@@ -472,9 +460,9 @@ vec3 evalRayleighMieSky(
   float cosTheta = dot(scatterDir, sunDir);
 
   // Crisp photographic Rayleigh sky dome gradient with deep sapphire/cobalt zenith
-  float zenithCurve = pow(mu, 0.44);
-  vec3 deepZenith = zenithCol * vec3(0.84, 0.94, 1.16);
-  vec3 rayleigh = mix(horizonCol, deepZenith, zenithCurve);
+  float zenithCurve = pow(mu, 0.34);
+  vec3 deepZenith = zenithCol * vec3(0.75, 0.89, 1.12);
+  vec3 rayleigh = mix(horizonCol * 0.72, deepZenith, zenithCurve);
   rayleigh = mix(rayleigh, deepZenith * 0.64, pow(mu, 1.42) * 0.46);
 
   // Tight natural horizon scattering band (avoids milky grey/beige wash in Pelagia & Sahara mid-sky!)
@@ -490,7 +478,7 @@ vec3 evalRayleighMieSky(
   vec3 mieTint = mix(sunCol, mix(sunCol, hazeCol, 0.42), safeDust * 0.62);
 
   vec3 sky = rayleigh;
-  sky = mix(sky, hazeCol, horDensity * (0.28 + humidity * 0.15 + safeDust * 0.18));
+  sky = mix(sky, hazeCol * 0.78, horDensity * (0.28 + humidity * 0.15 + safeDust * 0.18));
   vec3 skyMie = mieTint * (mieBroad * (0.22 + safeDust * 0.18 + humidity * 0.09) + sunAzim * horDensity * (0.22 + safeDust * 0.14));
   skyMie += sunCol * mieHalo * (0.048 + safeDust * 0.025) * smoothstep(-0.08, 0.06, effY);
   skyMie = skyMie / (vec3(1.0) + skyMie * mix(0.85, 2.25, safeDust));
@@ -499,6 +487,10 @@ vec3 evalRayleighMieSky(
   // Subtle opposing horizon alpenglow tint near sun-grazing elevation
   float lowSunFactor = 1.0 - smoothstep(0.28, 0.68, sunDir.y);
   sky += mix(sunCol, vec3(1.0, 0.76, 0.54), 0.48) * horDensity * (0.06 + 0.12 * sunBackGlow) * lowSunFactor;
+  // Warm the solar aureole and keep the opposite side of the sky cool.
+  // The same radiance is sampled by water, airborne haze and reflections.
+  vec3 duskTint = mix(vec3(0.70, 0.85, 1.04), vec3(1.06, 0.82, 0.62), sunAzim);
+  sky *= mix(vec3(1.0), duskTint, lowSunFactor * (1.0 - safeDust * 0.52));
 
   // Transition to deep nadir ONLY well below the distant ground rim (d.y < -0.18 -> -0.45)
   // so d.y in [0.0, -0.18] matches terrain/water edge-melt skyAerial luminance with zero seam!
@@ -616,7 +608,15 @@ float evalNearSunShadowMap(
   float safeNdl = clamp(ndl, 0.06, 0.9995);
   float slopeTan = clamp(tan(acos(safeNdl)), 0.0, 5.0);
 
-  vec3 offsetPos = worldPos + worldNormal * (0.045 + 0.035 * min(slopeTan, 3.0)) + sunDir * 0.03;
+  #ifdef GROUND_RECEIVER
+    // Match the 35 mm near texel on both sides of a deck-to-dirt seam.
+    vec3 offsetPos = worldPos + worldNormal * (0.017 + 0.012 * min(slopeTan, 3.0)) + sunDir * 0.009;
+    float bias = 0.00010 + 0.00012 * slopeTan;
+  #else
+    // Wave crests move relative to their mean surface normal.
+    vec3 offsetPos = worldPos + worldNormal * (0.045 + 0.035 * min(slopeTan, 3.0)) + sunDir * 0.03;
+    float bias = 0.00035 + 0.00030 * slopeTan;
+  #endif
   vec4 sc = nearShadowMatrix * vec4(offsetPos, 1.0);
   vec3 proj = sc.xyz / max(sc.w, 0.0001);
 
@@ -626,7 +626,6 @@ float evalNearSunShadowMap(
   float maxEdge = max(edgeBox, edgeZ);
   if (maxEdge >= 0.995) return 1.0;
 
-  float bias = 0.00035 + 0.00030 * slopeTan;
   float currentDepth = proj.z - bias;
   float spread = 1.45 / 1024.0;
 
@@ -686,6 +685,7 @@ float evalDualCascadeSunShadow(
 }
 
 // Direct 24-cell cumulus shadow projection locked to getSharedCloudCells() at (+5.2, +2.4) m/s
+uniform ivec4 uCloudBins[16];
 float evalSyncedCloudCellsShadow(
   vec2 worldXZ,
   float surfaceY,
@@ -702,18 +702,28 @@ float evalSyncedCloudCellsShadow(
   vec2 drifted = projXZ - vec2(5.2, 2.4) * simTime;
   vec2 driftedShifted = drifted + 1600.0;
 
-  float cellPeak = 0.0;
+  // The 400 m tiles repeat and move with the cloud field. Positive
+  // lists hold six 5-bit slots. A negative list visits all 24 cores.
+  vec2 tile = clamp(floor(mod(driftedShifted, 3200.0) * 0.0025), 0.0, 7.0);
+  int tileId = int(tile.x) + 8 * int(tile.y);
+  int candidates = uCloudBins[tileId >> 2][tileId & 3];
+  float nearestRadiusSq = 1.0;
   for (int i = 0; i < 24; i++) {
-    vec4 cell = cloudCells[i];
+    if (candidates == 0) break;
+    int slot = i;
+    if (candidates > 0) {
+      slot = (candidates & 31) - 1;
+      candidates >>= 5;
+    }
+    vec4 cell = cloudCells[slot];
     if (cell.z <= 0.00001) continue;
     vec2 d = mod(driftedShifted - cell.xy, 3200.0) - 1600.0;
     vec2 normD = d * cell.zw;
-    float r2 = dot(normD, normD);
-    if (r2 < 1.0) {
-      float w = 1.0 - r2;
-      cellPeak = max(cellPeak, w * w);
-    }
+    nearestRadiusSq = min(nearestRadiusSq, dot(normD, normD));
   }
+  // The closest point in normalized ellipse space casts the deepest shadow.
+  float w = 1.0 - nearestRadiusSq;
+  float cellPeak = w * w;
   float cellShadow = mix(1.0, 0.30, cellPeak * clamp(cloudDensity * 1.25, 0.0, 1.0));
   return min(baseShadow, cellShadow);
 }
@@ -890,6 +900,7 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
         // terrain/water reflections with zero parallax drift anywhere in the world!
         vec4 wp = vec4(position + cameraPosition, 1.0);
         gl_Position = projectionMatrix * viewMatrix * wp;
+        gl_Position.z = gl_Position.w;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -943,12 +954,17 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
 
         col += evalSkyAuroraAndEmbers(d, uTime, uAuroraIntensity, uEmberIntensity);
         gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
 
   const geo = new THREE.SphereGeometry(5200, 32, 20);
   const mesh = new THREE.Mesh(geo, mat);
+  // Draw at the far plane after opaque surfaces so covered sky pixels
+  // can skip the atmosphere, cirrus and aurora fragment shader.
+  mesh.renderOrder = 100;
   mesh.frustumCulled = false;
   enableReflectionLayer(mesh);
 
@@ -986,7 +1002,8 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
  */
 export function createClimateEnvironmentMap(
   renderer: THREE.WebGLRenderer,
-  climate: ClimateConfig
+  climate: ClimateConfig,
+  faceSize: 128 | 256 = 256
 ): THREE.WebGLRenderTarget {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
@@ -1046,6 +1063,8 @@ export function createClimateEnvironmentMap(
         );
         col += evalSkyAuroraAndEmbers(d, uTime, uAuroraIntensity, uEmberIntensity);
         gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -1053,11 +1072,13 @@ export function createClimateEnvironmentMap(
   const envDome = new THREE.Mesh(envDomeGeo, envDomeMat);
   envScene.add(envDome);
 
-  const envRT = pmrem.fromScene(envScene, 0.04);
-  envDomeGeo.dispose();
-  envDomeMat.dispose();
-  pmrem.dispose();
-  return envRT;
+  try {
+    return pmrem.fromScene(envScene, 0.04, .1, 100, { size: faceSize });
+  } finally {
+    envDomeGeo.dispose();
+    envDomeMat.dispose();
+    pmrem.dispose();
+  }
 }
 
 // ============================================================================
@@ -1095,16 +1116,25 @@ export function* sunSteps(
   const sunSlope = sdy / sHoriz;
   const raySteps = [22, 54, 102, 174, 278, 425];
 
-  // Fast bilinear height lookup into the precomputed 257×257 radial-clustered grid (for O(1) sun-horizon ray-march)
+  // A ray at step s visits the same projected X sample in every row,
+  // and the same Z sample in every column. Resolve the nonlinear axis
+  // transforms once per step. Keep doubles for the bilinear weights.
   const invHalfSpan = 1 / halfSpan;
-  const sampleGridHeight = (qx: number, qz: number): number => {
-    const sx = (qx - TERRAIN_CENTER_X) * invHalfSpan;
-    const sz = (qz - TERRAIN_CENTER_Z) * invHalfSpan;
-    if (sx < -1 || sx > 1 || sz < -1 || sz > 1) {
-      return terrain.heightAt(qx, qz);
+  const project = (v: number) => Math.abs(v) > 1 ? -1 : (inverseRadialCluster(v) * .5 + .5) * segs;
+  const stride = raySteps.length;
+  const sampleX = new Float64Array(cols * stride);
+  const sampleZ = new Float64Array(cols * stride);
+  for (let i = 0; i < cols; i++) {
+    const wx = positions[i * 3];
+    const wz = positions[i * cols * 3 + 2];
+    for (let s = 0; s < stride; s++) {
+      const d = raySteps[s];
+      sampleX[i * stride + s] = project((wx + shx * d - TERRAIN_CENTER_X) * invHalfSpan);
+      sampleZ[i * stride + s] = project((wz + shz * d - TERRAIN_CENTER_Z) * invHalfSpan);
     }
-    const fx = (inverseRadialCluster(sx) * 0.5 + 0.5) * segs;
-    const fz = (inverseRadialCluster(sz) * 0.5 + 0.5) * segs;
+  }
+
+  const sampleGridHeight = (fx: number, fz: number): number => {
     const x0 = Math.min(segs - 1, Math.max(0, Math.floor(fx)));
     const z0 = Math.min(segs - 1, Math.max(0, Math.floor(fz)));
     const tx = fx - x0;
@@ -1121,11 +1151,16 @@ export function* sunSteps(
     const wx = positions[idx * 3];
     const wz = positions[idx * 3 + 2];
     const h = heights[idx];
+    const ix = (idx % cols) * stride;
+    const iz = Math.floor(idx / cols) * stride;
     // Bake per-vertex directional sun-horizon self-shadow (6 ray-march steps along climate.sunDir)
     let maxOcc = 0;
-    for (let s = 0; s < 6; s++) {
+    for (let s = 0; s < stride; s++) {
       const d = raySteps[s];
-      const occH = sampleGridHeight(wx + shx * d, wz + shz * d);
+      const fx = sampleX[ix + s], fz = sampleZ[iz + s];
+      const occH = fx < 0 || fz < 0
+        ? terrain.heightAt(wx + shx * d, wz + shz * d)
+        : sampleGridHeight(fx, fz);
       const rayY = h + sunSlope * d;
       const excess = occH - rayY;
       if (excess > 0) {
@@ -1146,9 +1181,30 @@ export function buildLandGrid(
   return finishSampling(landSteps(terrain, climate));
 }
 
+const INLAND_WATER_SEGMENTS = 128;
+
+function waterSegments(terrain: TerrainField): number {
+  const biome = terrain.config.biome;
+  return biome === 'saturnia_spires' || biome === 'orrery_lab' ? WATER_SEGMENTS : INLAND_WATER_SEGMENTS;
+}
+
+/** Inland water uses every other terrain vertex. Carry its exact ground
+ * height and river mask through the two sampling passes. Float32 rounding
+ * before shoreline thresholds could change which cells receive foam. */
+export function* basinSteps(terrain: TerrainField, climate: ClimateConfig) {
+  const segs = waterSegments(terrain);
+  const samples = (climate.hasRiver || climate.hasOcean) && TERRAIN_SEGMENTS % segs === 0
+    ? new Float64Array((segs + 1) ** 2 * 2)
+    : undefined;
+  const land = yield* landSteps(terrain, climate, samples);
+  const water = yield* waterSteps(terrain, climate, samples);
+  return { land, water };
+}
+
 export function* landSteps(
   terrain: TerrainField,
-  climate: ClimateConfig
+  climate: ClimateConfig,
+  waterSamples?: Float64Array
 ) {
   const cfg = terrain.config;
   const segs = TERRAIN_SEGMENTS;
@@ -1177,6 +1233,9 @@ export function* landSteps(
     axisZ[g] = TERRAIN_CENTER_Z + clustered;
   }
 
+  const waterStride = segs / waterSegments(terrain);
+  let waterSample = 0;
+  const weights = { alpine: 0, jungle: 0, desert: 0, ocean: 0 };
   // Pass 1: Sample heights, biome weights & river masks across the 256×256 radial-clustered grid
   for (let gz = 0; gz < cols; gz++) {
     yield;
@@ -1186,8 +1245,12 @@ export function* landSteps(
       const wx = axisX[gx];
       const idx = rowOffset + gx;
       const h = terrain.heightAt(wx, wz);
-      const bw = terrain.biomeWeightsAt(wx, wz);
+      const bw = terrain.biomeWeightsAt(wx, wz, weights);
       const rm = terrain.riverMaskAt(wx, wz);
+      if (waterSamples && gz % waterStride === 0 && gx % waterStride === 0) {
+        waterSamples[waterSample++] = h;
+        waterSamples[waterSample++] = rm;
+      }
       const sp = terrain.saltPlayaMaskAt(wx, wz);
       heights[idx] = h;
 
@@ -1387,7 +1450,28 @@ export function buildHyperRealTerrain(
   const hazeDensity = resolveHazeDensity(climate);
   const contactAOUniforms = createContactAOUniforms();
   const planarClipUniforms = createPlanarClipUniforms(waterY);
+  const soil = loadScan(terrain.config.biome);
+  const stone = loadScan('cliff');
+  disposables.push(soil, stone);
+  const salt = saltWorks(terrain);
+  const trail = buildTrailWear(terrain);
+  const lava = bakeLavaVeins(terrain);
+  if (lava) disposables.push(lava.map);
+  if (trail) disposables.push(trail.map);
   const uniforms: Record<string, THREE.IUniform> = {
+    uSaltCentre: { value: salt.centre },
+    uSaltRows: { value: salt.rows },
+    uTrailMap: { value: trail?.map ?? null },
+    uTrailBounds: { value: trail?.bounds ?? new THREE.Vector4(0, 0, 0, 0) },
+    uTrailSoil: { value: trail?.soil ?? new THREE.Color() },
+    uTrailMarker: { value: trail?.marker ?? new THREE.Color() },
+    uSoilColor: soil.diffuse, uSoilNormal: soil.normal, uSoilParams: soil.params,
+    uStoneColor: stone.diffuse, uStoneNormal: stone.normal, uStoneParams: stone.params,
+    uSoilBalance: soil.balance, uSoilResponse: soil.response,
+    uStoneBalance: stone.balance, uStoneResponse: stone.response,
+    uShelterMap: { value: null },
+    uShelterArea: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uGrassland: { value: terrain.config.biome === 'orrery_lab' ? 1 : 0 },
     uTime: { value: 0 },
     uPlayerPos: { value: new THREE.Vector3(0, 200, 0) },
     uPlayerAgl: { value: 200 },
@@ -1422,8 +1506,10 @@ export function buildHyperRealTerrain(
     uCausticsChromatic: { value: 0.0 },
     uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
     uWaterClipY: planarClipUniforms.uWaterClipY,
-    uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
+    ...cloudShadowUniforms(resolveSharedCloudCells(climate)),
     uVolcanicFactor: { value: (climate.id as string) === 'volcanic_caldera' ? 1.0 : 0.0 },
+    uCoolingMap: { value: lava?.map ?? null },
+    uCoolingArea: { value: lava?.bounds ?? new THREE.Vector4(0, 0, 0, 0) },
     uTwilightSlateFactor: {
       value: (climate.id as string) === 'twilight_ridge' || terrain.config.biome === 'orion_ridge' ? 1.0 : 0.0,
     },
@@ -1431,11 +1517,13 @@ export function buildHyperRealTerrain(
     uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
     uContactOccluders: contactAOUniforms.uContactOccluders,
     uContactFade: contactAOUniforms.uContactFade,
+    uBootAxis: contactAOUniforms.uBootAxis,
   };
 
   const mat = new THREE.ShaderMaterial({
     fog: false,
     uniforms,
+    defines: { GROUND_RECEIVER: 1 },
     vertexShader: /* glsl */ `
       attribute vec4 aBiome;
       attribute float aRiver;
@@ -1464,6 +1552,8 @@ export function buildHyperRealTerrain(
       }
     `,
     fragmentShader: /* glsl */ `
+      ${SCAN_GLSL}
+      ${TRAIL_GLSL}
       uniform float uTime;
       uniform vec3 uPlayerPos;
       uniform float uPlayerAgl;
@@ -1485,6 +1575,9 @@ export function buildHyperRealTerrain(
       uniform float uHasOuterTerrain;
       uniform vec2 uWorldCenterXZ;
       uniform float uOuterExtent;
+      uniform sampler2D uShelterMap;
+      uniform vec4 uShelterArea;
+      uniform float uGrassland;
       uniform sampler2D uSunShadowMap;
       uniform mat4 uSunShadowMatrix;
       uniform float uHasSunShadow;
@@ -1498,6 +1591,7 @@ export function buildHyperRealTerrain(
       uniform float uWaterClipY;
       uniform vec4 uCloudCells[24];
       uniform float uVolcanicFactor;
+      ${LAVA_VEINS_GLSL}
       uniform float uTwilightSlateFactor;
       uniform float uSeaLevelTempC;
       uniform float uAuroraIntensity;
@@ -1529,12 +1623,36 @@ export function buildHyperRealTerrain(
         return sum;
       }
 
+      // The mean of the folded noise is about 0.64. Fade unresolved
+      // fractures toward that value as their cell width approaches a pixel.
+      float rockPixelM;
       float triplanarCrag(vec3 wp, vec3 tw, float sc) {
+        float resolved = 1.0 - smoothstep(0.0, 1.32, sc * rockPixelM);
+        if (resolved < 0.005) return 0.64;
         float sum = 0.0;
-        if (tw.z > 0.005) sum += ridgedNoise2(wp.xy * sc + vec2(0.0, wp.z * sc * 0.35)) * tw.z;
-        if (tw.x > 0.005) sum += ridgedNoise2(wp.zy * sc + vec2(wp.x * sc * 0.35, 0.0)) * tw.x;
-        if (tw.y > 0.005) sum += ridgedNoise2(wp.xz * sc) * tw.y;
-        return sum;
+        mat2 rot = mat2(0.936, -0.352, 0.352, 0.936);
+        if (tw.z > 0.005) sum += ridgedNoise2(rot * (wp.xy * sc)) * tw.z;
+        if (tw.x > 0.005) sum += ridgedNoise2(rot * (wp.zy * sc) + vec2(9.2, -4.6)) * tw.x;
+        if (tw.y > 0.005) sum += ridgedNoise2(rot * (wp.xz * sc)) * tw.y;
+        return mix(0.64, sum, resolved);
+      }
+
+      // A quartz vein follows a joint between successive fractures. Adjacent
+      // segments share endpoints. The two shoulders merge into a faint
+      // unresolved mineral tint as the projected width approaches a pixel.
+      float quartzSeam(vec2 p, float width, float footprint) {
+        float resolved = 1.0 - smoothstep(0.03, 0.39, footprint);
+        if (resolved < 0.005) return 0.042;
+        float layer = floor(p.x);
+        float shift = hash12(vec2(layer, 81.4));
+        float along = p.y + 3.0 * shift;
+        vec2 key = vec2(layer, floor(along));
+        float hinge = mix(hash12(key), hash12(key + vec2(0.0, 1.0)), fract(along));
+        float offset = (hinge - 0.5) * 0.51 + (shift - 0.5) * 0.16;
+        float d = fract(p.x) - 0.5 - offset;
+        float aa = min(0.11, 0.008 + footprint * 0.63);
+        float line = smoothstep(-aa, aa, d + width) - smoothstep(-aa, aa, d - width);
+        return mix(0.042, line, resolved);
       }
 
       // Shear-free triplanar conchoidal glacial ice facet noise (zero linear cross-axis shear)
@@ -1581,23 +1699,24 @@ export function buildHyperRealTerrain(
       // Vertical fluted hexagonal basalt prism face (x = cliff tangent, y = world elevation)
       // Returns vec4(verticalJoint, crossJoint, colHash, prismFacetShade)
       vec4 evalBasaltColumnFace(vec2 faceUV, float freqX) {
-        float warp = (vnoise2(faceUV * 0.045) - 0.5) * 0.38;
-        float scaledX = faceUV.x * freqX + warp;
+        float warp = (vnoise2(faceUV * vec2(0.126, 0.027)) - 0.5) * 1.46;
+        float scaledX = faceUV.x * freqX + warp + faceUV.y * 0.022;
         float colId = floor(scaledX);
         float u = fract(scaledX); // 0..1 across column width
-        float cid = hash12(vec2(colId, floor(faceUV.y * 0.025 + 11.7)));
+        float cid = hash12(vec2(colId, 11.7));
         // Slight irregular prism-to-prism width shift & recessed dark vertical seams
         float edgeDist = min(u, 1.0 - u);
         float vertJoint = 1.0 - smoothstep(0.025, 0.11, edgeDist);
         // Three-sided visible hex prism bevel profile (left flank, flat front face, right flank)
         float bevel = u < 0.24 ? -1.0 : (u > 0.76 ? 1.0 : 0.0);
         float innerEdge = 1.0 - smoothstep(0.015, 0.06, min(abs(u - 0.24), abs(u - 0.76)));
-        float seamCombined = clamp(max(vertJoint, innerEdge * 0.52), 0.0, 1.0);
+        float seamCombined = max(vertJoint, innerEdge * 0.16);
         // Staggered horizontal cooling cross-joints keyed per basalt column
-        float tierY = faceUV.y * 0.145 + cid * 3.7 + (vnoise2(vec2(colId * 0.7, faceUV.y * 0.05)) - 0.5) * 0.35;
+        float tierY = faceUV.y * mix(0.048, 0.14, cid) + cid * 3.7 + (vnoise2(vec2(colId * 0.7, faceUV.y * 0.05)) - 0.5) * 0.35;
+        tierY += u * (cid - 0.5) * 0.21;
         float fy = fract(tierY);
-        float crossJoint = 1.0 - smoothstep(0.02, 0.09, min(fy, 1.0 - fy));
-        float facetShade = 0.52 + 0.30 * bevel * (cid > 0.5 ? 1.0 : -0.8) + (cid - 0.5) * 0.28;
+        float crossJoint = 1.0 - smoothstep(0.008, 0.036, min(fy, 1.0 - fy));
+        float facetShade = 0.52 + 0.18 * bevel * (cid > 0.5 ? 1.0 : -0.8) + (cid - 0.5) * 0.22;
         return vec4(seamCombined, crossJoint, cid, clamp(facetShade, 0.12, 1.0));
       }
 
@@ -1615,24 +1734,17 @@ export function buildHyperRealTerrain(
         return accum;
       }
 
-      // Bonneville / Salar de Uyuni hexagonal salt-crust polygon ridges + glossy alkaline brine pans
-      vec3 hexSaltCrust(vec2 p) {
-        vec2 warp = vec2(
-          fbm2Fast(p * 0.042 + vec2(3.1, 7.4)),
-          fbm2Fast(p * 0.042 + vec2(11.7, 2.3))
-        ) - 0.5;
-        vec2 q = p * 0.145 + warp * 0.62;
-        vec2 hexScale = vec2(1.0, 1.7320508);
-        vec2 mid = hexScale * 0.5;
-        vec2 cellA = mod(q, hexScale) - mid;
-        vec2 cellB = mod(q - mid, hexScale) - mid;
-        vec2 gv = dot(cellA, cellA) < dot(cellB, cellB) ? cellA : cellB;
-        vec2 absGv = abs(gv);
-        float edgeDist = max(dot(absGv, HEX_EDGE_NORM), absGv.x);
-        float ridge = smoothstep(0.39, 0.495, edgeDist);
-        float brinePan = 1.0 - smoothstep(0.08, 0.38, edgeDist);
-        float microHex = smoothstep(0.42, 0.495, max(abs(fract(q.x * 2.4) - 0.5), abs(fract(q.y * 2.4) - 0.5)));
-        return vec3(ridge, brinePan, microHex);
+      ${SANDSTONE_GLSL}
+      ${SALT_PAN_GLSL}
+
+      // Small, fixed crystals. Taper the light within each cell and
+      // extinguish the sparkle as its footprint drops below a pixel.
+      float crystalPoints(vec2 p, float footprint) {
+        vec2 cell = floor(p);
+        float seed = hash12(cell);
+        vec2 local = fract(p) - 0.5 - 0.38 * (vec2(hash12(cell + 7.2), hash12(cell - 3.4)) - 0.5);
+        float disk = 1.0 - smoothstep(0.0, 0.05, dot(local, local));
+        return disk * smoothstep(0.75, 0.95, seed) * (1.0 - smoothstep(0.15, 0.69, footprint));
       }
 
       void main() {
@@ -1656,11 +1768,13 @@ export function buildHyperRealTerrain(
 
         float y = vWorldPos.y;
         float steepness = clamp(1.0 - baseN.y, 0.0, 1.0);
-        // Fragment-space geometric slope eliminates green grass bleeding onto steep cliff triangles!
+        // Material boundaries must be continuous across the grid's diagonals.
+        // The interpolated steepness retains narrow crests where averaged
+        // opposing normals would otherwise paint a stripe of meadow.
         vec3 faceN = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+        rockPixelM = max(length(dFdx(vWorldPos)), length(dFdy(vWorldPos)));
         if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
-        float fragSteep = clamp(1.0 - abs(faceN.y), 0.0, 1.0);
-        float cliffSteep = max(steepness, fragSteep * 0.96);
+        float cliffSteep = max(steepness, vDetail.y * 0.93);
         float valleyAO = vDetail.z;
         float waterDepth = vDetail.w; // > 0 underwater, < 0 above water
         float aboveWater = -waterDepth;
@@ -1681,10 +1795,13 @@ export function buildHyperRealTerrain(
 
         // Multi-scale world-space & triplanar procedural geology (ZERO planar stretching or zebra sin(y)!)
         vec2 pXZ = vWorldPos.xz;
+        vec2 groundDx = dFdx(pXZ), groundDy = dFdy(pXZ);
+        float groundFootprint = max(length(groundDx), length(groundDy));
         float fBroad = fbm2Fast(pXZ * 0.0042);
         float fMed = fbm2(pXZ * 0.021 + vec2(fBroad * 1.35));
         float fFine = midLodW > 0.005 ? mix(0.5, fbm2Fast(pXZ * 0.11), midLodW) : 0.5;
-        float fMicro = microLodW > 0.005 ? mix(0.5, vnoise2(pXZ * 0.56), microLodW) : 0.5;
+        float grainWeight = microLodW * (1.0 - smoothstep(0.22, 1.45, groundFootprint * 0.56));
+        float fMicro = grainWeight > 0.005 ? mix(0.5, vnoise2(pXZ * 0.56), grainWeight) : 0.5;
 
         // Domain-warped triplanar geological bedding & crisp vertical rock fractures (tight warp prevents blurry rings)
         vec3 warpPos = vWorldPos + vec3((fBroad - 0.5) * 11.0, (fMed - 0.5) * 6.0, (fBroad - 0.5) * 11.0);
@@ -1713,6 +1830,7 @@ export function buildHyperRealTerrain(
         // On Borealis (-14°C) tempSnowShift == 1.0 -> snowLine drops cleanly to uWaterLevel + 0.3m!
         float tempSnowShift = 1.0 - smoothstep(-4.0, 4.0, uSeaLevelTempC);
         float polarSnowShift = tempSnowShift * (1.0 - uTwilightSlateFactor);
+        float temperateAlpine = (1.0 - tempSnowShift) * (1.0 - uTwilightSlateFactor) * wAlpine;
 
         // Pre-initialize cross-biome outputs cleanly so inactive biomes skip all ALU
         vec3 alpAlbedo = vec3(0.0);
@@ -1733,8 +1851,9 @@ export function buildHyperRealTerrain(
         // ---- 1. ALPINE MOUNTAINS (Aurelia-79 & Northern Grand Traverse) ----
         // Razor-sharp Dolomite / Swiss Alps angular granite crags, vertical couloirs & tilted strata (ZERO round blobs!)
         if (evalClassicBiomes && wAlpine > 0.005) {
-          vec3 alpMeadow = mix(vec3(0.11, 0.23, 0.10), vec3(0.22, 0.35, 0.14), clamp(fFine * 0.62 + fBroad * 0.38, 0.0, 1.0));
-          alpMeadow = mix(alpMeadow, vec3(0.09, 0.18, 0.10), smoothstep(64.0, 126.0, y));
+          float meadowSun = smoothstep(0.29, 0.73, fFine * 0.45 + fMed * 0.35 + fBroad * 0.20);
+          vec3 alpMeadow = mix(vec3(0.040, 0.104, 0.055), vec3(0.142, 0.224, 0.070), meadowSun);
+          alpMeadow = mix(alpMeadow, vec3(0.07, 0.14, 0.085), smoothstep(64.0, 126.0, y));
 
           // Smooth far-horizon alpine anti-aliasing (1800..3400m) prevents salt-and-pepper speckling on distant northWall ridges
           float farAlpineLodW = 1.0 - smoothstep(1800.0, 3400.0, distToCam);
@@ -1746,7 +1865,7 @@ export function buildHyperRealTerrain(
           alpMeadow = mix(alpMeadow, farValleySlate, (1.0 - farAlpineLodW) * 0.78);
 
           // Vertical alpine couloir / avalanche-chute streaks stretched along world Y at 0.10 & 0.26
-          vec3 couloirP = vec3(vWorldPos.x, vWorldPos.y * mix(0.24, 0.78, polarSnowShift), vWorldPos.z);
+          vec3 couloirP = vec3(vWorldPos.x, vWorldPos.y * mix(0.63, 0.78, polarSnowShift), vWorldPos.z);
           float alpCouloirCoarse = mix(0.5, triplanarCrag(couloirP, triW, 0.10), farAlpineLodW);
           if (farAlpineLodW < 0.995) {
             float alpCouloirMacro = triplanarCrag(couloirP, triW, 0.032);
@@ -1785,6 +1904,10 @@ export function buildHyperRealTerrain(
           float alpCragSharp = clamp(alpStrataA * 0.46 + alpStrataB * 0.36 + alpStrataC * 0.18, 0.0, 1.0);
           float alpDihedral = smoothstep(0.44, 0.88, alpCragSharp);
           float alpCrevice = smoothstep(0.66, 0.94, max(alpCouloirFine, max(alpStrataB, alpStrataC * 0.96)));
+          // Break up steep parallel gullies where they meet a second
+          // fracture plane. Retain the sharp fine grain on exposed granite.
+          float crossJoint = smoothstep(0.65, 0.95, max(triFineCrag, triFracture * 0.90));
+          alpCrevice = mix(alpCrevice, crossJoint * 0.80, temperateAlpine * 0.33);
           if (polarSnowShift > 0.01) {
             vec3 polarRockP = vec3(vWorldPos.x * 0.58, vWorldPos.y * 1.12, vWorldPos.z * 0.58)
               + vec3((fBroad - 0.5) * 10.0, (fMed - 0.5) * 4.0, (fBroad - 0.5) * 10.0);
@@ -1802,6 +1925,11 @@ export function buildHyperRealTerrain(
           vec3 alpCliff = mix(alpGraniteCharcoal, alpGraniteSlate, smoothstep(0.16, 0.72, alpStrataA * 0.54 + alpCouloirCoarse * 0.30 + alpStrataC * 0.16));
           alpCliff = mix(alpCliff, alpGranitePale, alpDihedral * 0.64);
           alpCliff = mix(alpCliff, alpGraniteDolomite, smoothstep(0.60, 0.92, alpStrataB) * 0.44);
+          // Pale beds alternate with blue slate and rust from oxidised
+          // seams. Follow the warped rock grain, even on vertical faces.
+          float iron = smoothstep(0.39, 0.68, 0.56 * alpCleavWarp + 0.30 * triRockBase + 0.14 * alpStrataB);
+          vec3 mineral = mix(vec3(0.68, 0.85, 1.04), vec3(1.24, 0.93, 0.68), iron);
+          alpCliff *= mix(vec3(1.0), mineral, 0.78 * temperateAlpine);
           alpCliff *= 1.0 - alpCrevice * 0.50;
           alpCliff *= 0.82 + 0.26 * smoothstep(0.28, 0.84, alpCouloir);
 
@@ -1816,9 +1944,28 @@ export function buildHyperRealTerrain(
           alpAlbedo = mix(alpAlbedo, alpScree, talusZone * 0.84 * (1.0 - alpCliffMask * 0.42));
 
           // Glacial cobble riverbeds & pale turquoise silt along alpine riverbanks
-          float alpBank = (1.0 - smoothstep(-2.0, 7.5, aboveWater)) * isWaterActive;
-          vec3 alpCobble = mix(vec3(0.30, 0.34, 0.36), vec3(0.49, 0.50, 0.48), talusGravel);
-          alpAlbedo = mix(alpAlbedo, alpCobble, alpBank * 0.78);
+          float alpBank = (1.0 - smoothstep(-0.5, 4.2, aboveWater + (fFine - 0.5) * 2.5)) * isWaterActive;
+          vec3 alpCobble = mix(vec3(0.115, 0.146, 0.172), vec3(0.305, 0.295, 0.265), talusGravel);
+          if (temperateAlpine > 0.01 && aboveWater < 64.0 && alpCliffMask < 1.0) {
+            // Low heather and dried rushes give way to shingle at the
+            // high-water line. Break up the edge with small stones and
+            // use the projected cell size to keep it quiet in flight.
+            float moss = smoothstep(0.22, 0.72, fFine * 0.45 + fMed * 0.20 + fMicro * 0.35);
+            float heather = smoothstep(0.42, 0.72, 0.56 * fMed + 0.44 * fMicro);
+            float tuftFade = 1.0 - smoothstep(0.04, 0.40, groundFootprint);
+            float tufts = tuftFade > 0.005
+              ? mix(0.5, vnoise2(pXZ * vec2(3.1, 2.2) + vec2(fFine, fMicro)), tuftFade) : 0.5;
+            float lowSlope = temperateAlpine * (1.0 - alpCliffMask) * (1.0 - smoothstep(22.0, 64.0, aboveWater));
+            vec3 undergrowth = mix(vec3(0.038, 0.082, 0.043), vec3(0.14, 0.204, 0.056), moss);
+            undergrowth = mix(undergrowth, vec3(0.242, 0.163, 0.068), heather * 0.75);
+            alpAlbedo = mix(alpAlbedo, undergrowth * (0.62 + 0.72 * tufts), lowSlope * 0.83);
+            float shingleEdge = aboveWater + 7.6 * (fFine - 0.5) + 4.2 * (fMicro - 0.5) + 1.4 * (tufts - 0.5);
+            float shingle = 1.0 - smoothstep(0.6, 6.2, shingleEdge);
+            float stoneTone = smoothstep(0.19, 0.81, 0.46 * fMicro + 0.54 * tufts);
+            alpBank = mix(alpBank, shingle, lowSlope);
+            alpCobble = mix(alpCobble, mix(vec3(0.072, 0.079, 0.081), vec3(0.34, 0.30, 0.24), stoneTone), lowSlope);
+          }
+          alpAlbedo = mix(alpAlbedo, alpCobble, alpBank * 0.86);
 
           if (polarSnowShift > 0.01) {
             float polarStrata = mix(alpStrataB, alpCragSharp, polarSnowShift * 0.85);
@@ -1837,19 +1984,23 @@ export function buildHyperRealTerrain(
             vec3 slateLavender = vec3(0.41, 0.44, 0.56);
             vec3 twilightSlate = mix(slateIndigo, slateBlue, smoothstep(0.18, 0.74, slateCleav));
             twilightSlate = mix(twilightSlate, slateLavender, smoothstep(0.58, 0.92, alpDihedral) * 0.52);
-            twilightSlate *= 1.0 - alpCrevice * 0.52;
-            float qWarp = triplanarFbm(vWorldPos * 0.55 + vec3(fBroad * 6.0, 0.0, fMed * 5.0), triW, 0.06);
+            // Narrow, pale seams should catch the eye before the darker
+            // joints. Let their depth vary with the surrounding bedding.
+            twilightSlate *= 1.0 - alpCrevice * (0.24 + 0.20 * crossJoint);
+            // Two families of short mineral seams follow the folded
+            // bedding. Let each one taper out where the slate is denser.
+            float qFoot = 0.18 * rockPixelM;
             vec2 qCoord = vec2(
-              dot(pXZ, vec2(0.788, -0.616)) * 0.13 + y * 0.085 + qWarp * 2.6,
-              dot(pXZ, vec2(0.616, 0.788)) * 0.062 - y * 0.048
+              dot(vWorldPos, vec3(0.064, 0.139, -0.043)) + alpCleavWarp * 0.76 + triRockBase * 0.48,
+              dot(vWorldPos, vec3(-0.055, 0.031, 0.117)) + fMed * 0.48 + fFine * 0.27
             );
-            float qMajor = smoothstep(0.87, 0.97, ridgedNoise2(qCoord));
-            float qMinor = midLodW > 0.01
-              ? smoothstep(0.86, 0.97, ridgedNoise2(qCoord * 2.3 + vec2(3.7, -2.1))) * midLodW
-              : 0.0;
+            float qWidth = smoothstep(0.36, 0.78, triFineCrag * 0.45 + triRockBase * 0.32 + fMicro * 0.23);
+            float qMajor = quartzSeam(qCoord, qWidth * 0.042, qFoot);
+            vec2 secondary = mat2(0.788, 0.616, -0.616, 0.788) * qCoord * 2.1;
+            float qMinor = quartzSeam(secondary, qWidth * 0.031, qFoot * 2.1) * midLodW;
             quartzVeinMask = clamp(max(qMajor, qMinor * 0.65) * (0.38 + 0.62 * max(alpCliffMask, highAlpineRockZone)), 0.0, 1.0);
             vec3 quartzCol = mix(vec3(0.66, 0.72, 0.86), vec3(0.84, 0.88, 0.94), clamp(qMajor * 0.65 + fMicro * 0.35, 0.0, 1.0));
-            twilightSlate = mix(twilightSlate, quartzCol, quartzVeinMask * 0.64);
+            twilightSlate = mix(twilightSlate, quartzCol, quartzVeinMask * 0.54);
             alpAlbedo = mix(alpAlbedo, twilightSlate, uTwilightSlateFactor);
           }
 
@@ -1858,7 +2009,12 @@ export function buildHyperRealTerrain(
           float snowNoiseAmp = mix(14.0, 2.0, polarSnowShift);
           float snowLine = baseSnowLine + (alpCouloirCoarse - 0.5) * snowNoiseAmp + (fBroad - 0.5) * snowNoiseAmp * 0.35;
           float elevSnow = smoothstep(snowLine - mix(12.0, 1.5, polarSnowShift), snowLine + mix(16.0, 2.5, polarSnowShift), y);
-          float rawSlope = 1.0 - baseN.y;
+          // Opposing normals cancel at the edges of narrow fjord clefts.
+          // Keep the interpolated support for snow, with an upper bound on
+          // how much can settle on the near-vertical wall of a serac.
+          float wallScour = 1.0 - smoothstep(0.12, 0.36, abs(faceN.y));
+          float polarSlope = max(vDetail.y, 0.66 * wallScour);
+          float rawSlope = mix(steepness, polarSlope, polarSnowShift);
           float slopeSnow = 1.0 - smoothstep(mix(0.24, 0.38, polarSnowShift), mix(0.38, 0.62, polarSnowShift), rawSlope + (alpCragSharp - 0.52) * 0.14);
 
           // Wind-scoured Dolomite granite rock-outcrop noise breaks solid snow on mid-altitude exposed rock shelves
@@ -1931,7 +2087,7 @@ export function buildHyperRealTerrain(
 
           // Dual-scale anisotropic wind-carved snow sastrugi sculpted along the prevailing fjord wind
           float windSastrugi = 0.5;
-          bool inIceBand = polarSnowShift > 0.25 && aboveWater > -1.5 && aboveWater < 48.0;
+          bool inIceBand = polarSnowShift > 0.25 && aboveWater > -1.5 && aboveWater < 64.0;
           if ((alpSnowMask > 0.01 || inIceBand) && midLodW > 0.005) {
             sasWarp = fbm2Fast(sasUV * vec2(0.025, 0.065) + vec2(fBroad * 1.8, -fMed * 1.4));
             float sasPrimary = ridgedNoise2(sasUV * vec2(0.045, 0.19) + vec2(sasWarp * 1.8, fFine * 0.65));
@@ -1950,8 +2106,8 @@ export function buildHyperRealTerrain(
 
           // Borealis-9 translucent aquamarine glacial crevices & faceted blue-white tabular icebergs
           if (inIceBand) {
-            float bandTopNoise = (fBroad - 0.5) * 18.0 + (fMed - 0.5) * 8.0;
-            float nearWaterBand = (1.0 - smoothstep(18.0 + bandTopNoise, 46.0 + bandTopNoise, aboveWater)) * smoothstep(-1.5, 0.6, aboveWater);
+            float bandTopNoise = (fBroad - 0.5) * 18.0 + (fMed - 0.5) * 8.0 + (triRockBase - 0.5) * 10.0;
+            float nearWaterBand = (1.0 - smoothstep(12.0 + bandTopNoise, 46.0 + bandTopNoise, aboveWater)) * smoothstep(-1.5, 0.6, aboveWater);
             // Shear-free triplanar conchoidal glacial cleavage + horizontal ancient firn compression strata
             float cleavA = triplanarIceFacet(icePos, triW, 0.12) * 0.62 + triplanarFbm(icePos, triW, 0.10) * 0.38;
             float cleavB = cleavA;
@@ -1962,7 +2118,7 @@ export function buildHyperRealTerrain(
               cleavB = mix(cleavA, cB, iceFineLod);
             }
             float iceBands = smoothstep(0.26, 0.82, fbm2Fast(vec2(icePos.x * 0.03 + icePos.z * 0.03, icePos.y * 0.28 + cleavA * 1.4)));
-            icebergCrevice = smoothstep(0.66, 0.95, max(cleavA * 0.94, cleavB * 0.88));
+            icebergCrevice = smoothstep(0.60, 0.86, max(cleavA * 0.94, cleavB * 0.88));
 
             vec3 iceDeepSapphire = vec3(0.11, 0.27, 0.48);
             vec3 iceTranslucentAqua = vec3(0.32, 0.72, 0.86);
@@ -1976,7 +2132,7 @@ export function buildHyperRealTerrain(
             float waveNotch = 1.0 - smoothstep(0.2, 5.8, aboveWater);
             iceWallCol = mix(iceWallCol, iceDeepSapphire * 0.58 + vec3(0.03, 0.12, 0.22), waveNotch * 0.62);
 
-            float iceTopAlign = max(baseN.y, faceN.y * 0.95);
+            float iceTopAlign = 1.0 - max(cliffSteep, polarSlope);
             float iceTopCap = smoothstep(0.58, 0.82, iceTopAlign);
             icebergBevelRim = smoothstep(0.54, 0.72, iceTopAlign) * (1.0 - smoothstep(0.74, 0.90, iceTopAlign));
             vec3 bergDeckCol = mix(mix(vec3(0.73, 0.85, 0.94), iceSnowCap, 0.55 + 0.45 * windSastrugi), iceTranslucentAqua * 0.92, icebergCrevice * 0.22);
@@ -2051,6 +2207,20 @@ export function buildHyperRealTerrain(
           // Wet mossy riverbanks
           float junBank = (1.0 - smoothstep(-1.5, 6.5, aboveWater)) * isWaterActive;
           junAlbedo = mix(junAlbedo, vec3(0.09, 0.15, 0.085) * (0.72 + 0.36 * fMicro), junBank * 0.72);
+          // Flood-scoured limestone shows through in the splash zone.
+          // Moss follows the joints above the mineral lip.
+          if (aboveWater > 0.0 && aboveWater < 5.0 && rockPixelM < 0.92) {
+            float line = aboveWater + 1.18 * (triFineCrag - 0.52) + 2.3 * (rockBedding - 0.5)
+              + 1.52 * (triFracture - 0.59);
+            float damp = smoothstep(0.0, 0.32, aboveWater) * (1.0 - smoothstep(3.15, 5.0, aboveWater))
+              * (1.0 - smoothstep(0.32, 0.92, rockPixelM));
+            float wash = (1.0 - smoothstep(0.16, 0.98, abs(line - 1.10)))
+              * smoothstep(0.24, 0.76, junMicroBreakup) * junCliffMask;
+            float moss = smoothstep(0.47, 0.79, triFracture * 0.63 + fFine * 0.37)
+              * smoothstep(1.1, 2.55, line);
+            junAlbedo = mix(junAlbedo, vec3(0.084, 0.184, 0.064), moss * damp * 0.43);
+            junAlbedo = mix(junAlbedo, vec3(0.32, 0.306, 0.241), wash * damp * 0.43);
+          }
           float junWetRockRough = mix(0.44, 0.58, junMicroBreakup);
           float junWetRockWeight = clamp(junCliffMask * 0.65 + junWetWall * 0.52 + junBank * 0.55, 0.0, 1.0);
           junRough = mix(0.86, junWetRockRough, junWetRockWeight);
@@ -2064,8 +2234,8 @@ export function buildHyperRealTerrain(
         float desCliffMask = 0.0;
         float ripplePhase = 0.0;
         if (evalClassicBiomes && wDesert > 0.005) {
-          float rippleWarp = fMed * 7.2 + vnoise2(pXZ * 0.055) * 2.6;
-          ripplePhase = dot(pXZ, WIND_DIR) * 3.85 + rippleWarp + sin(dot(pXZ, CROSS_WIND) * 0.24) * 1.45;
+          float rippleWarp = fMed * 13.5 + fFine * 9.2 + fMicro * 1.8;
+          ripplePhase = dot(pXZ, WIND_DIR) * 12.8 + rippleWarp + sin(dot(pXZ, CROSS_WIND) * 0.59 + fFine * 2.4) * 1.85;
         }
         // Compute pixel-footprint derivative in uniform control flow to eliminate midground grazing moire
         float rippleFootprint = length(vec2(dFdx(ripplePhase), dFdy(ripplePhase)));
@@ -2075,31 +2245,28 @@ export function buildHyperRealTerrain(
           float windRipple = sin(ripplePhase);
           float rippleCrest = mix(0.4305, pow(max(0.5 + 0.5 * windRipple, 0.0001), 1.45), rippleAA);
 
-          vec3 sandCrest = vec3(0.89, 0.69, 0.41);
-          vec3 sandOchre = vec3(0.78, 0.53, 0.28);
-          vec3 sandSlip = vec3(0.60, 0.33, 0.15);
+          vec3 sandCrest = vec3(0.76, 0.51, 0.26);
+          vec3 sandOchre = vec3(0.62, 0.36, 0.16);
+          vec3 sandSlip = vec3(0.48, 0.23, 0.092);
           vec3 desSand = mix(sandOchre, sandCrest, smoothstep(0.26, 0.76, fBroad * 0.42 + fMed * 0.58));
           // Sharp slip-face color contrast on leeward faces
           float slipWeight = smoothstep(0.07, 0.30, cliffSteep);
           desSand = mix(desSand, sandSlip, slipWeight * 0.76);
-          desSand *= 0.90 + 0.11 * rippleCrest + (fMicro - 0.5) * 0.05;
+          desSand *= 0.94 + 0.058 * rippleCrest + (fMicro - 0.5) * 0.075;
 
-          // Crisp triplanar stratified Navajo sandstone & terracotta canyon walls (fine grain + sharp horizontal ledges)
-          float navajoLayerA = triplanarFbm(vec3(warpPos.x * 0.22, warpPos.y * 2.85, warpPos.z * 0.22), triW, 0.062);
-          float navajoLayerB = midLodW > 0.005
-            ? mix(navajoLayerA, triplanarCrag(vec3(warpPos.x * 0.34, warpPos.y * 2.15, warpPos.z * 0.34), triW, 0.125), midLodW)
-            : navajoLayerA;
-          float navajoShelf = smoothstep(0.32, 0.74, triplanarFbm(vec3(vWorldPos.x * 0.16, vWorldPos.y * 3.8 + fBroad * 2.4, vWorldPos.z * 0.16), triW, 0.072));
-          vec3 mesaDeepRed = vec3(0.41, 0.145, 0.082);
-          vec3 mesaTerra = vec3(0.69, 0.31, 0.15);
-          vec3 mesaBuff = vec3(0.83, 0.56, 0.33);
-          vec3 desCliff = mix(mesaDeepRed, mesaTerra, smoothstep(0.20, 0.76, navajoLayerA));
-          desCliff = mix(desCliff, mesaBuff, smoothstep(0.50, 0.84, navajoLayerB * 0.55 + navajoShelf * 0.30 + triFineCrag * 0.15) * 0.68);
-          desCliff *= 0.92 + 0.16 * (triFineCrag * 0.58 + fMicro * 0.42);
-          desCliff *= 1.0 - cliffFractureCrevice * 0.38;
-
+          // The same dipping beds crop out in the canyon and its arches.
+          // Skip their noise on the flat pan and the low dune faces.
           desCliffMask = smoothstep(0.15, 0.31, cliffSteep + smoothstep(72.0, 118.0, y) * 0.18);
-          desAlbedo = mix(desSand, desCliff, desCliffMask);
+          desAlbedo = desSand;
+          if (desCliffMask > 0.001) {
+            vec4 bed = sandstoneBeds(vWorldPos, fBroad, triFracture, rockPixelM);
+            vec3 mesaWall = mix(vec3(0.34, 0.106, 0.059), vec3(0.69, 0.33, 0.165), bed.x);
+            mesaWall = mix(mesaWall, vec3(0.86, 0.59, 0.334), bed.y * 0.74);
+            mesaWall *= 0.96 + 0.27 * (triRockBase - 0.5) + 0.15 * (triFineCrag - 0.5);
+            mesaWall *= 1.0 - bed.z * 0.19 - bed.w * 0.32 * smoothstep(0.20, 0.64, cliffSteep);
+            mesaWall *= 1.0 - cliffFractureCrevice * 0.38;
+            desAlbedo = mix(desSand, mesaWall, desCliffMask);
+          }
           // Coarse red sandstone talus & canyon-floor boulder scree
           vec3 desTalus = mix(vec3(0.49, 0.23, 0.125), vec3(0.71, 0.41, 0.22), talusGravel);
           desAlbedo = mix(desAlbedo, desTalus, clamp(talusZone * 0.82 + (1.0 - smoothstep(3.0, 14.0, aboveWater)) * desCliffMask * 0.45, 0.0, 0.85));
@@ -2136,12 +2303,14 @@ export function buildHyperRealTerrain(
           float sprayZone = (1.0 - smoothstep(0.4, 8.5, aboveWater)) * smoothstep(-1.0, 0.2, aboveWater);
           basaltCliff *= mix(1.0, 0.54, sprayZone * 0.82);
 
-          vec3 islandGrass = mix(vec3(0.075, 0.24, 0.10), vec3(0.17, 0.36, 0.13), fMed * 0.6 + fFine * 0.4);
-          islandGrass *= 0.72 + 0.34 * fMicro;
+          vec3 islandGrass = mix(vec3(0.055, 0.14, 0.072), vec3(0.17, 0.29, 0.095), fMed * 0.6 + fFine * 0.4);
+          float saltWind = smoothstep(0.42, 0.78, fFine * 0.43 + fMed * 0.29 + fMicro * 0.28);
+          islandGrass = mix(islandGrass, vec3(0.37, 0.32, 0.16), saltWind * 0.65);
+          islandGrass *= 0.76 + 0.32 * fMicro;
 
-          // Strictly cap island grass to genuinely flat upper shelves using fragment-space geometric steepness!
-          float beachMask = (1.0 - smoothstep(0.8, 6.8, aboveWater)) * (1.0 - smoothstep(0.08, 0.24, cliffSteep));
-          float oceanCliffMask = smoothstep(0.08, 0.22, cliffSteep);
+          // Irregular bands of damp sand follow local beach elevation.
+          float beachMask = (1.0 - smoothstep(1.5, 8.5, aboveWater + (fFine - 0.5) * 3.0 + (fMed - 0.5) * 3.6)) * (1.0 - smoothstep(0.11, 0.34, cliffSteep));
+          float oceanCliffMask = smoothstep(0.08, 0.24, cliffSteep + (triFineCrag - 0.5) * 0.075);
           ocnAlbedo = mix(islandGrass, basaltCliff, oceanCliffMask);
           ocnAlbedo = mix(ocnAlbedo, mix(vec3(0.14, 0.15, 0.165), vec3(0.26, 0.26, 0.25), talusGravel), talusZone * 0.65);
           ocnAlbedo = mix(ocnAlbedo, coralSand, clamp(beachMask, 0.0, 1.0));
@@ -2149,10 +2318,60 @@ export function buildHyperRealTerrain(
           if (waterDepth > 0.0) {
             vec3 coralShelf = mix(vec3(0.14, 0.48, 0.56), vec3(0.76, 0.82, 0.69), smoothstep(0.24, 0.78, fFine * 0.65 + fMed * 0.35));
             vec3 deepSeabed = vec3(0.02, 0.08, 0.18);
-            ocnAlbedo = mix(coralShelf, deepSeabed, smoothstep(1.0, 14.5, waterDepth));
+            vec3 reefBed = mix(coralShelf, deepSeabed, smoothstep(1.0, 14.5, waterDepth));
+            ocnAlbedo = mix(ocnAlbedo, reefBed, smoothstep(0.0, 1.2, waterDepth));
           }
           ocnRough = mix(0.84, 0.26, clamp(beachMask * 0.45 + sprayZone * oceanCliffMask * 0.82, 0.0, 1.0));
           ocnSpec = mix(0.08, 0.46, clamp(beachMask * 0.3 + sprayZone * oceanCliffMask * 0.82, 0.0, 1.0));
+        }
+
+        // Washed gravel on sloping shores. The two independent distance
+        // fields share one filtered lookup. Only near-camera stones need
+        // fine relief. Keep flat sand and sheer rock distinct.
+        float strandHeight = 0.0;
+        float rootBed = 0.0;
+        if (evalClassicBiomes && (wOcean > 0.005 || temperateAlpine > 0.01)
+            && aboveWater > 0.0 && aboveWater < 5.6 && cliffSteep > 0.015 && cliffSteep < 0.52) {
+          float face = smoothstep(0.015, 0.12, cliffSteep) * (1.0 - smoothstep(0.33, 0.52, cliffSteep));
+          float wash = aboveWater + 1.9 * (fFine - 0.5) + 1.07 * (fMicro - 0.5)
+            + 0.41 * (triFineCrag - 0.5);
+          float band = face * smoothstep(0.0, 0.43, aboveWater) * (1.0 - smoothstep(4.6, 5.6, aboveWater));
+          float strand = band * (1.0 - smoothstep(2.45, 4.55, wash));
+          float fragments = 0.52;
+          float pale = fFine;
+          float shoreLod = 1.0 - smoothstep(0.03, 0.24, rockPixelM);
+          if (shoreLod * strand > 0.001) {
+            const mat2 beach = mat2(0.316, -0.187, 0.187, 0.316);
+            vec2 bed = beach * pXZ + vec2(fMed + 0.36 * fFine - 0.19 * fMicro, fFine * 0.84 + 0.27 * fMicro);
+            vec4 pieces = textureGrad(uCausticsTex, bed, beach * groundDx, beach * groundDy);
+            float stone = smoothstep(0.085, 0.35, pieces.r + 0.46 * (pieces.a - 0.5) + 0.21 * (pieces.g - 0.3));
+            float grit = smoothstep(0.06, 0.32, pieces.g + 0.35 * (pieces.a - 0.5));
+            fragments = mix(fragments, mix(stone, grit, 0.27 + 0.54 * pieces.a), shoreLod);
+            pale = mix(pale, pieces.a, shoreLod);
+          }
+          if (wOcean > 0.005) {
+            // Broken coral piles up on the outer edge of the wet wrack.
+            float wrack = (1.0 - smoothstep(0.08, 0.67, abs(wash - 0.91)))
+              * smoothstep(0.27, 0.65, fMed * 0.37 + fFine * 0.26 + fMicro * 0.37);
+            float shells = 1.0 - smoothstep(0.21, 1.45, abs(wash - 1.70));
+            vec3 shingle = mix(vec3(0.095, 0.069, 0.039), vec3(0.42, 0.33, 0.195), fragments);
+            vec3 shellsCol = mix(vec3(0.43, 0.34, 0.225), vec3(0.86, 0.81, 0.62), fragments);
+            shingle = mix(shingle, shellsCol, smoothstep(0.22, 0.67, pale) * (0.42 + 0.58 * shells));
+            shingle = mix(shingle, vec3(0.077, 0.067, 0.031), wrack * (0.82 - 0.43 * fragments));
+            ocnAlbedo = mix(ocnAlbedo, shingle, strand * (0.63 + 0.30 * shells));
+            strandHeight = strand * wOcean * (0.015 * fragments + 0.024 * shells * fragments + 0.018 * wrack);
+            rootBed = wOcean * band * smoothstep(0.63, 1.46, aboveWater);
+          }
+          if (temperateAlpine > 0.01) {
+            // Wet, dark river cobbles with scattered quartz chips.
+            float pockets = smoothstep(0.35, 0.67, 0.61 * pale + 0.39 * triFineCrag);
+            float exposed = strand * temperateAlpine * (0.21 + 0.79 * pockets) * shoreLod;
+            vec3 gravel = mix(vec3(0.056, 0.058, 0.065), vec3(0.355, 0.316, 0.254), fragments);
+            gravel = mix(gravel, vec3(0.59, 0.58, 0.54), fragments * smoothstep(0.54, 0.74, pale));
+            alpAlbedo = mix(alpAlbedo, gravel, exposed * 0.68);
+            alpRough = mix(alpRough, 0.61, exposed * (1.0 - smoothstep(0.26, 1.57, wash)));
+            strandHeight += exposed * fragments * 0.039;
+          }
         }
 
         // ---- Combine All Biomes Smoothly ----
@@ -2169,13 +2388,15 @@ export function buildHyperRealTerrain(
         // ---- 5. VULCAN-79 OBSIDIAN CALDERA (Glossy Obsidian Glass + Triplanar Hex Basalt + Magma Veins) ----
         vec3 volcanicMagmaGlow = vec3(0.0);
         float obsidianGlossMask = 0.0;
-        float volcanicWallMask = 0.0;
+        vec3 columnBevel = vec3(0.0);
         float volcanicGlassRough = 0.25;
-        vec4 hexTri = vec4(0.0, 0.0, 0.5, 0.62);
         if (uVolcanicFactor > 0.01) {
           // True triplanar hexagonal columnar basalt (vertical fluted prisms on cliffs, hex caps on shelves)
-          if (midLodW > 0.005) {
-            hexTri = mix(hexTri, evalTriplanarHexBasalt(vWorldPos, triW), midLodW);
+          vec4 hexTri = vec4(0.0, 0.0, 0.5, 0.62);
+          float jointWeight = midLodW * (1.0 - smoothstep(0.24, 1.45, rockPixelM));
+          if (jointWeight > 0.005) {
+            vec3 bed = vWorldPos + (vec3(fMed, triRockBase, fFine) - 0.5) * vec3(4.2, 1.6, 2.4);
+            hexTri = mix(hexTri, evalTriplanarHexBasalt(bed, triW), jointWeight);
           }
           float hexVertJoint = hexTri.x;
           float hexCrossJoint = hexTri.y;
@@ -2216,12 +2437,24 @@ export function buildHyperRealTerrain(
           vec3 colBasalt = mix(basaltCrevice, basaltGunmetal, clamp(colFacet * 0.62 + triRockBase * 0.28 + colHash * 0.10, 0.0, 1.0));
           colBasalt = mix(colBasalt, basaltIronEdge, smoothstep(0.62, 0.92, colFacet) * 0.44);
           // Carve crisp dark vertical hexagonal column seams & staggered cross-joints into cliff faces
-          colBasalt *= 1.0 - hexVertJoint * 0.68;
-          colBasalt *= 1.0 - hexCrossJoint * 0.54;
+          float fluting = 0.31 + 0.69 * smoothstep(0.32, 0.75, obsFlowSheet);
+          colBasalt *= 1.0 - hexVertJoint * 0.56 * fluting;
+          colBasalt *= 1.0 - hexCrossJoint * 0.34 * fluting;
           colBasalt *= 1.0 - cliffFractureCrevice * 0.46;
 
           float basCliffMask = smoothstep(0.16, 0.38, cliffSteep);
-          volcanicWallMask = basCliffMask * uVolcanicFactor;
+          // Differentiate the sampled joints in uniform control flow. The
+          // four pixels used for derivatives can straddle the detail fade.
+          float relief = colFacet * 0.31 - max(hexVertJoint * 0.67, hexCrossJoint * 0.3);
+          vec2 jointSlope = vec2(dFdx(relief), dFdy(relief));
+          vec3 tx = dFdx(vWorldPos), ty = dFdy(vWorldPos);
+          if (microLodW > 0.01) {
+            vec3 r1 = cross(ty, baseN), r2 = cross(baseN, tx);
+            float area = dot(tx, r1);
+            vec3 grad = r1 * jointSlope.x + r2 * jointSlope.y;
+            grad *= sign(area) / max(abs(area), 1e-6);
+            columnBevel = clamp(grad * 0.25, vec3(-0.60), vec3(0.60)) * (basCliffMask * uVolcanicFactor) * microLodW;
+          }
           obsidianGlossMask = (1.0 - basCliffMask) * glassPocket * (1.0 - scoriaPocket * 0.72)
             * smoothstep(0.55, 0.88, baseN.y) * (0.16 + 0.84 * lowApron) * obsDistDamp * uVolcanicFactor;
           vec3 vCol = mix(obsCol, colBasalt, basCliffMask);
@@ -2237,8 +2470,8 @@ export function buildHyperRealTerrain(
             * smoothstep(0.56, 0.86, sulfurNoise * 0.62 + sulfurDetail * 0.38)
             * smoothstep(0.45, 0.82, baseN.y)
             * (0.28 + 0.72 * coneProximity);
-          vCol = mix(vCol, tephraAsh, ashMask * 0.46);
-          vCol = mix(vCol, sulfurCrust, sulfurMask * 0.18);
+          vCol = mix(vCol, tephraAsh, ashMask * 0.65);
+          vCol = mix(vCol, sulfurCrust, sulfurMask * 0.48);
 
           float basinElevMask = (1.0 - smoothstep(-0.5, 16.0, aboveWater)) * isWaterActive;
           float calderaZone = clamp(max(basinElevMask, coneProximity * (1.0 - smoothstep(8.0, 18.0, aboveWater))), 0.0, 1.0);
@@ -2285,6 +2518,12 @@ export function buildHyperRealTerrain(
           vec3 magmaCol = evalMagmaCrustGlowSSS(baseN, V, crustThickness, magmaCrack, pulse, uVolcanicFactor);
           volcanicMagmaGlow = magmaCol * magmaMask;
 
+          vec2 vent = coolingFractures(pXZ, vec2(fFine, obsFlowB), triFracture, obsDistDamp);
+          float incandescent = vent.r * (.66 + .41 * pulse);
+          volcanicMagmaGlow += vec3(1.48,.32,.041) * incandescent
+            + vec3(.16,.012,.003) * vent.g;
+          vCol *= 1.0 - .52 * vent.g;
+
           // Subtle warm incandescent rim bounce directly illuminating adjacent cooled basalt crack edges
           float rockRimHeat = smoothstep(0.28, 0.78, max(crackMajor, crackBranch * 0.7)) * calderaZone * (1.0 - magmaMask * 0.75) * farVolcLod;
           vCol += vec3(0.26, 0.055, 0.012) * rockRimHeat * pulse;
@@ -2295,6 +2534,7 @@ export function buildHyperRealTerrain(
           float obsRough = mix(obsRoughFloor, 0.68, clamp(scoriaPocket * 0.85 + (1.0 - glassPocket) * 0.55, 0.0, 1.0));
           float basaltRough = mix(0.48, 0.84, clamp(hexVertJoint * 0.55 + ashMask * 0.65, 0.0, 1.0));
           volcanicGlassRough = mix(obsRough, basaltRough, clamp(basCliffMask * 0.88 + ashMask * 0.58, 0.0, 1.0));
+          volcanicGlassRough = mix(volcanicGlassRough, .15, vent.g);
           float vSpec = mix(mix(mix(0.88, 0.36, 1.0 - lowApron), 0.18, scoriaPocket * 0.82 + (1.0 - glassPocket) * 0.45), 0.30, clamp(basCliffMask * 0.82 + ashMask * 0.55, 0.0, 1.0));
 
           albedo = mix(albedo, vCol, uVolcanicFactor);
@@ -2302,36 +2542,46 @@ export function buildHyperRealTerrain(
           specStrength = mix(specStrength, vSpec, uVolcanicFactor);
         }
 
-        // ---- Bonneville / Salar de Uyuni Mirror-Flat Hexagonal-Tile Salt Playa ----
-        float saltPlayaMask = clamp(vSaltPlaya * (1.0 - smoothstep(0.03, 0.22, cliffSteep)), 0.0, 1.0);
-        float saltFringe = smoothstep(0.04, 0.48, vSaltPlaya) * (1.0 - saltPlayaMask * 0.65) * (1.0 - smoothstep(0.05, 0.26, cliffSteep));
-        vec3 hexInfo = saltPlayaMask > 0.002 ? hexSaltCrust(pXZ) : vec3(0.0);
-
+        // Broken gypsum washes reach over the windward edge of the pan.
+        // Leave the route, its collision surface and the basin height intact.
+        float dryEdge = vSaltPlaya * (1.0 - vSaltPlaya);
+        float coverage = vSaltPlaya + dryEdge * ((fMed - 0.47) * 1.15 + (triRockBase - 0.5) * 0.72);
+        float saltPlayaMask = clamp(coverage * (1.0 - smoothstep(0.03, 0.22, cliffSteep)), 0.0, 1.0);
+        float saltFringe = smoothstep(0.04, 0.50, coverage) * (1.0 - saltPlayaMask)
+          * (1.0 - smoothstep(0.05, 0.26, cliffSteep));
         if (saltFringe > 0.002) {
-          vec3 gypsumMargin = mix(vec3(0.79, 0.72, 0.59), vec3(0.88, 0.85, 0.79), fFine * 0.6 + fMicro * 0.4);
-          albedo = mix(albedo, gypsumMargin, saltFringe * 0.68);
-        }
-        if (saltPlayaMask > 0.002) {
-          float hexRidge = hexInfo.x;
-          float brinePan = hexInfo.y;
-          vec3 saltPanBase = mix(vec3(0.82, 0.86, 0.90), vec3(0.90, 0.90, 0.87), fBroad * 0.45 + fMed * 0.35);
-          vec3 saltRidgeCol = mix(vec3(0.88, 0.86, 0.81), vec3(0.94, 0.93, 0.90), 0.5 + 0.5 * fMicro);
-          vec3 playaCol = mix(saltPanBase, saltRidgeCol, clamp(hexRidge * 0.82 + hexInfo.z * 0.16, 0.0, 1.0));
-          float ridgeEdgeAO = smoothstep(0.32, 0.43, hexRidge) * (1.0 - smoothstep(0.46, 0.50, hexRidge));
-          playaCol *= 1.0 - ridgeEdgeAO * 0.15;
-          albedo = mix(albedo, playaCol, saltPlayaMask);
-          float playaRough = mix(0.15, 0.44, hexRidge * 0.78 + (1.0 - brinePan) * 0.22);
-          float playaSpec = mix(0.88, 0.34, hexRidge * 0.72);
-          roughness = mix(roughness, playaRough, saltPlayaMask);
-          specStrength = mix(specStrength, playaSpec, saltPlayaMask);
+          float leached = smoothstep(0.25, 0.72, fFine * 0.45 + fMed * 0.4 + fMicro * 0.15);
+          vec3 gypsum = mix(vec3(0.48, 0.276, 0.142), vec3(0.845, 0.795, 0.686), leached);
+          albedo = mix(albedo, gypsum, saltFringe * 0.73);
         }
 
-        // Shared proceduralMaterials micro-detail grain (P1-P4) fading smoothly past 210m + decimeter triplanar close grain (<45m)
-        float pmGrain = pmMicroDetail2(pXZ * 0.42, distToCam, 35.0, 210.0);
+        vec2 glaze = vec2(0.0);
+        float saltHeight = 0.0;
+        if (saltPlayaMask > 0.002) {
+          saltSurface(pXZ, groundDx, groundDy, groundFootprint, fBroad, fMed, fFine, fMicro,
+            saltPlayaMask, albedo, roughness, specStrength, glaze, saltHeight);
+        }
+        // Salt ridges and gravel beaches both use the local height
+        // gradient. Take these derivatives once and in uniform control flow.
+        float surfaceRise = saltHeight + strandHeight;
+        vec2 ridgeDelta = vec2(dFdx(surfaceRise), dFdy(surfaceRise));
+        vec2 sedimentGrad = vec2(0.0);
+        if ((saltPlayaMask > 0.002 || strandHeight > 0.0001) && groundFootprint < 4.0) {
+          vec2 adjX = vec2(groundDy.y, -groundDy.x);
+          float det = dot(groundDx, adjX);
+          vec2 slope = ridgeDelta.x * adjX + ridgeDelta.y * vec2(-groundDx.y, groundDx.x);
+          sedimentGrad = slope * sign(det) * inversesqrt(max(det * det + 13.0 * dot(slope, slope), 1e-16))
+            * (1.0 - smoothstep(1.8, 4.0, groundFootprint)) * (1.0 - 0.62 * glaze.x);
+        }
+
+        // Fine procedural grain also covers unloaded textures. Avoid
+        // stacking two unrelated high-frequency normals once scans arrive.
+        float scanned = min(uStoneParams.z, uSoilParams.z);
+        float pmGrain = scanned > 0.5 ? 0.0 : pmMicroDetail2(pXZ * 0.42, distToCam, 35.0, 210.0);
         float closeGrainMask = (1.0 - saltPlayaMask * 0.88) * (1.0 - alpSnowMask * 0.48);
         albedo *= 1.0 + pmGrain * (0.075 * (1.0 - saltPlayaMask * 0.85) * (1.0 - alpSnowMask * 0.55));
         float pmCloseFade = 1.0 - smoothstep(14.0, 45.0, distToCam);
-        if (pmCloseFade > 0.005) {
+        if (scanned < 0.5 && pmCloseFade > 0.005) {
           float pmTriMineral = pmTriplanarMicroNoise(vWorldPos, baseN, 1.35, 4.0) * 2.0 - 1.0;
           float pmDeciGrit = pmFbm2(pXZ * 3.6 + vec2(y * 1.45, -y * 1.15), 2) * 2.0 - 1.0;
           float pmCragFleck = pmRidged2(pXZ * 2.4 + vec2(y * 1.8, -y * 1.3), 2) * 2.0 - 1.0;
@@ -2343,7 +2593,8 @@ export function buildHyperRealTerrain(
         }
         float wetShore = 0.0;
         if (uWaterLevel > -500.0) {
-          wetShore = pmWetnessFactor(y, uWaterLevel, baseN.y, 2.8, 0.22);
+          float tidemark = (fFine - 0.5) * 0.68 + (fMicro - 0.5) * 0.32;
+          wetShore = pmWetnessFactor(y + tidemark, uWaterLevel, baseN.y, 2.1, 0.22);
           PmSurfaceState shoreState;
           shoreState.albedo = albedo;
           shoreState.roughness = roughness;
@@ -2360,19 +2611,19 @@ export function buildHyperRealTerrain(
         float playaFlatScale = 1.0 - saltPlayaMask * 0.90;
         vec2 microGrad = vec2(0.0);
         float eps = 0.85;
-        if (midLodW > 0.005 && playaFlatScale > 0.02) {
+        if (midLodW > 0.005 && playaFlatScale > 0.02 && (scanned < 0.5 || distToCam > 120.0)) {
           float hC = fFine * 0.62 + fMicro * 0.38;
           float fFineX = fbm2Fast((pXZ + vec2(eps, 0.0)) * 0.11);
           float fFineZ = fbm2Fast((pXZ + vec2(0.0, eps)) * 0.11);
           float fMicroX = 0.5;
           float fMicroZ = 0.5;
-          if (microLodW > 0.005) {
-            fMicroX = mix(0.5, vnoise2((pXZ + vec2(eps, 0.0)) * 0.56), microLodW);
-            fMicroZ = mix(0.5, vnoise2((pXZ + vec2(0.0, eps)) * 0.56), microLodW);
+          if (grainWeight > 0.005) {
+            fMicroX = mix(0.5, vnoise2((pXZ + vec2(eps, 0.0)) * 0.56), grainWeight);
+            fMicroZ = mix(0.5, vnoise2((pXZ + vec2(0.0, eps)) * 0.56), grainWeight);
           }
           float hX = mix(0.5, fFineX, midLodW) * 0.62 + fMicroX * 0.38;
           float hZ = mix(0.5, fFineZ, midLodW) * 0.62 + fMicroZ * 0.38;
-          microGrad = vec2(hX - hC, hZ - hC) / eps;
+          microGrad = vec2(hX - hC, hZ - hC) / eps * mix(1.0, smoothstep(120.0, 330.0, distToCam), scanned);
         }
 
         // Triplanar vertical rock crag derivative for crisp sunlit cliff relief on vertical walls
@@ -2390,8 +2641,9 @@ export function buildHyperRealTerrain(
           }
 
           // Extra chiseled Dolomite / Alpine granite facet micro-normal on steep alpine crags
-          if (evalClassicBiomes && wAlpine > 0.05 && microLodW > 0.01 && rockCragMask > 0.005) {
+          if (evalClassicBiomes && wAlpine > 0.05 && microLodW > 0.01 && rockCragMask > 0.005 && (scanned < 0.5 || distToCam > 120.0)) {
             float alpMicroScale = wAlpine * cliffWeight * (1.0 - alpSnowMask * 0.65) * rockCragMask * 0.75 * microLodW;
+            alpMicroScale *= mix(1.0, smoothstep(120.0, 330.0, distToCam), scanned);
             vec3 alpNP = vec3(vWorldPos.x, vWorldPos.y * 0.28, vWorldPos.z);
             float alpNC = triplanarCrag(alpNP, triW, 0.22);
             cragSideX += (triplanarCrag(alpNP + vec3(eps, 0.0, 0.0), triW, 0.22) - alpNC) * alpMicroScale;
@@ -2406,7 +2658,7 @@ export function buildHyperRealTerrain(
           }
 
           // Close/mid-range (< 150m) Calypso karst & Sahara sandstone steep cliff wall 2-octave fracture micro-grain relief
-          if (evalClassicBiomes && distToCam < 150.0 && ((wJungle > 0.05 && junCliffMask > 0.05) || (wDesert > 0.05 && desCliffMask > 0.05))) {
+          if (scanned < 0.5 && evalClassicBiomes && distToCam < 150.0 && ((wJungle > 0.05 && junCliffMask > 0.05) || (wDesert > 0.05 && desCliffMask > 0.05))) {
             float rockCloseFade = 1.0 - smoothstep(45.0, 150.0, distToCam);
             float calW = wJungle * junCliffMask * rockCloseFade;
             float sahW = wDesert * desCliffMask * rockCloseFade;
@@ -2425,19 +2677,10 @@ export function buildHyperRealTerrain(
         }
 
         // Vulcan-79 crisp vertical columnar basalt prism bevel normal & conchoidal obsidian fracture relief
-        // Gated on microLodW (dist < 960m, where midLodW === 1.0) so hexTri is exact unblended base sample!
         if (uVolcanicFactor > 0.05 && microLodW > 0.01) {
-          float basEps = 0.28;
-          if (volcanicWallMask > 0.05) {
-            float hDepth = 1.0 - max(hexTri.x * 0.85, hexTri.y * 0.55);
-            vec4 hDx = evalTriplanarHexBasalt(vWorldPos + vec3(basEps, 0.0, 0.0), triW);
-            vec4 hDy = evalTriplanarHexBasalt(vWorldPos + vec3(0.0, basEps, 0.0), triW);
-            vec4 hDz = evalTriplanarHexBasalt(vWorldPos + vec3(0.0, 0.0, basEps), triW);
-            float colAmp = 1.85 * volcanicWallMask * microLodW;
-            cragSideX += ((1.0 - max(hDx.x * 0.85, hDx.y * 0.55)) - hDepth + (hDx.w - hexTri.w) * 0.35) * colAmp;
-            cragUp += ((1.0 - max(hDy.x * 0.85, hDy.y * 0.55)) - hDepth) * colAmp * 0.65;
-            cragSideZ += ((1.0 - max(hDz.x * 0.85, hDz.y * 0.55)) - hDepth + (hDz.w - hexTri.w) * 0.35) * colAmp;
-          }
+          cragSideX += columnBevel.x;
+          cragUp += columnBevel.y;
+          cragSideZ += columnBevel.z;
           if (obsidianGlossMask > 0.05) {
             vec2 obsBumpScale = vec2(0.055, 0.018);
             vec2 obsBumpP = mat2(0.866, -0.5, 0.5, 0.866) * (pXZ * obsBumpScale) + vec2(y * 0.025, -y * 0.018);
@@ -2488,35 +2731,48 @@ export function buildHyperRealTerrain(
         vec2 sandRippleGrad = vec2(0.0);
         if (evalClassicBiomes && wDesert > 0.005 && microLodW > 0.005 && rippleAA > 0.005) {
           float rippleDeriv = cos(ripplePhase) * 0.68 * rippleAA + cos(ripplePhase * 2.15 + fFine * 2.8) * 0.30 * rippleAA2;
-          sandRippleGrad = WIND_DIR * rippleDeriv * wDesert * (1.0 - desCliffMask) * (1.0 - saltPlayaMask) * 1.06 * microLodW;
-        }
-
-        // Subtle hexagonal crust ridge normal relief on Bonneville Salt Playa while brine pans stay mirror-flat
-        vec2 playaRidgeGrad = vec2(0.0);
-        if (saltPlayaMask > 0.02 && midLodW > 0.02) {
-          float hHexX = hexSaltCrust(pXZ + vec2(0.45, 0.0)).x;
-          float hHexZ = hexSaltCrust(pXZ + vec2(0.0, 0.45)).x;
-          playaRidgeGrad = vec2(hHexX - hexInfo.x, hHexZ - hexInfo.x) * 0.54 * saltPlayaMask * midLodW;
+          float rippleDepth = mix(0.022, 0.146, smoothstep(0.32, 0.71, fFine * 0.61 + fMed * 0.39));
+          sandRippleGrad = WIND_DIR * rippleDeriv * wDesert * (1.0 - desCliffMask) * (1.0 - saltPlayaMask) * rippleDepth * microLodW;
         }
 
         float xzCliffDamp = mix(1.0, mix(0.45, 0.06, polarSnowShift), cliffWeight) * (1.0 - icebergWallMask * 0.96);
         float bumpAmp = mix(0.48, 0.96, cliffWeight) * xzCliffDamp * detailFade * playaFlatScale * (1.0 - obsidianGlossMask * 0.55);
-        float triBumpAmp = 1.68 * cliffWeight * detailFade;
+        float triBumpAmp = mix(1.02, 0.63, uVolcanicFactor) * cliffWeight * detailFade;
         vec3 N = normalize(baseN + vec3(
-          -(microGrad.x * bumpAmp + cragSideX * triBumpAmp + sandRippleGrad.x + playaRidgeGrad.x + sastrugiGrad.x),
+          -(microGrad.x * bumpAmp + cragSideX * triBumpAmp + sandRippleGrad.x + sedimentGrad.x + sastrugiGrad.x),
           -cragUp * triBumpAmp * 0.85,
-          -(microGrad.y * bumpAmp + cragSideZ * triBumpAmp + sandRippleGrad.y + playaRidgeGrad.y + sastrugiGrad.y)
+          -(microGrad.y * bumpAmp + cragSideZ * triBumpAmp + sandRippleGrad.y + sedimentGrad.y + sastrugiGrad.y)
         ));
-        float calCloseBoost = evalClassicBiomes ? wJungle * junCliffMask * (0.34 + 0.32 * junWetWall) : 0.0;
-        float desCloseBoost = evalClassicBiomes ? wDesert * desCliffMask * 0.36 : 0.0;
-        float closeSlopeBoost = mix(0.68, 0.88, clamp(cliffWeight * 0.75 + uVolcanicFactor * 0.45, 0.0, 1.0)) + calCloseBoost + desCloseBoost;
-        float closeMicroBump = closeSlopeBoost * (1.0 - saltPlayaMask * 0.85) * (1.0 - obsidianGlossMask * 0.30);
-        if (distToCam < 150.0 && closeMicroBump > 0.002) {
-          bool closeSteepRock = evalClassicBiomes && distToCam < 150.0 && ((wJungle > 0.1 && junCliffMask > 0.1) || (wDesert > 0.1 && desCliffMask > 0.1));
-          float closeMicroFreq = closeSteepRock ? 3.8 : 2.6;
-          N = pmTriplanarPerturbNormal(vWorldPos, N, closeMicroFreq, closeMicroBump, 4.0, distToCam, 45.0, 150.0);
+        // Aerial views still resolve broad layers long after the grains
+        // disappear. Retain only the large diffuse footprint at that range.
+        float grainFade = 1.0 - smoothstep(160.0, 620.0, distToCam);
+        float layerFade = max(grainFade, 0.55 * (1.0 - smoothstep(340.0, 1650.0, distToCam)));
+        float fineFraction = grainFade / max(layerFade, 0.0001);
+        float scanFade = layerFade
+          * (1.0 - saltPlayaMask * (0.55 + 0.34 * glaze.x)) * (1.0 - obsidianGlossMask * 0.72)
+          * (1.0 - icebergMask * 0.76) * (1.0 - alpSnowMask * (0.83 - 0.73 * polarSnowShift));
+        float rockMix = smoothstep(0.13, 0.45, steepness + (triRockBase - 0.5) * 0.10);
+        float axisMix = smoothstep(0.12, 0.88, n2.x / max(n2.x + n2.z, 0.001));
+        // Deform the grain along the bedding, using the same smooth fields
+        // as the large strata. The smaller breaks interrupt repeated cracks
+        // across an otherwise flat stretch of slate.
+        vec2 weathering = vec2(fMed - 0.5, fBroad - 0.5)
+          + vec2(fFine - 0.5, triRockBase - 0.5) * vec2(0.17, 0.56);
+        // Drier hummocks on the open valley floor, with green channels
+        // following the same small-scale relief as the soil and outcrops.
+        if (uGrassland > 0.5 && aboveWater > 2.0 && aboveWater < 110.0 && steepness < 0.28) {
+          float exposed = smoothstep(0.34, 0.67, fFine * 0.34 + fMicro * 0.32 + fMed * 0.34);
+          float turf = smoothstep(2.0, 12.0, aboveWater) * (1.0 - smoothstep(58.0, 110.0, aboveWater))
+            * (1.0 - smoothstep(0.09, 0.28, steepness)) * (1.0 - saltPlayaMask);
+          vec3 grass = mix(vec3(0.029, 0.091, 0.048), vec3(0.19, 0.235, 0.079), exposed);
+          float straw = smoothstep(0.48, 0.82, 0.48 * fMicro + 0.52 * fFine);
+          grass = mix(grass, vec3(0.28, 0.19, 0.073), straw * 0.65);
+          albedo = mix(albedo, grass, turf * 0.58);
         }
+        applyTerrainScans(vWorldPos, scanFade, fineFraction, rockMix, axisMix, uVolcanicFactor,
+          weathering, albedo, N, roughness);
 
+        applyTrailWear(vWorldPos, baseN, distToCam, fFine, albedo, N, roughness);
         // ---- True Physical Daylight PBR Lighting + Precomputed Sun-Horizon, Dual-Cascade CSM & Live Cloud Shadows ----
         float rawNdl = dot(N, uSunDir);
         float ndl = max(rawNdl, 0.0);
@@ -2542,15 +2798,46 @@ export function buildHyperRealTerrain(
         float geomNdlFade = smoothstep(0.08, 0.28, dot(geomN, uSunDir));
         realTimeSunShadow = mix(1.0, realTimeSunShadow, geomNdlFade);
         float totalSunVis = vSunVis * mix(0.20, 1.0, realTimeSunShadow) * cloudShadow * mix(0.24, 1.0, macroShadow);
-        float contactAO = aoEvalContactOccluders(vWorldPos, baseN);
+        float soleVis;
+        float contactAO = aoEvalContactOccluders(vWorldPos, baseN, soleVis);
+        // The closest centimetres under a sole can fall inside the sun
+        // map's depth bias. Avoid darkening an existing cast shadow twice.
+        totalSunVis *= 1.0 - (1.0 - soleVis) * realTimeSunShadow * mix(0.52, 0.32, uHasNearSunShadow);
         float combinedAO = aoCombineCreviceAndContact(valleyAO, contactAO, 1.0);
+        if (uShelterArea.z > 0.0 && distToCam < 460.0) {
+          vec2 cover = (vWorldPos.xz - uShelterArea.xy) * uShelterArea.zw;
+          float edge = max(abs(cover.x), abs(cover.y));
+          if (edge < 0.5) {
+            float root = textureLod(uShelterMap, cover + 0.5, 0.0).r;
+            root *= (1.0 - smoothstep(0.41, 0.5, edge)) * (1.0 - smoothstep(185.0, 460.0, distToCam));
+            // The beach plants trap dark soil between their roots.
+            albedo *= 1.0 - vec3(0.86, 0.74, 0.94) * (rootBed * root);
+            combinedAO *= 1.0 - root * mix(0.68, 0.38, uHasSunShadow);
+            totalSunVis *= 1.0 - root * (1.0 - uHasSunShadow) * 0.42;
+          }
+        }
 
-        vec3 sunKey = uSunColor * (ndl * 1.62 * totalSunVis);
-        vec3 skyTopFill = mix(uSkyHorizon, uSkyZenith, 0.46);
+        vec3 sunKey = uSunColor * (ndl * 1.32 * totalSunVis);
+        vec3 skyTopFill = mix(uSkyHorizon, uSkyZenith, 0.54) * vec3(0.83, 0.95, 1.08);
         // Cool sky-filled shadow bounce creates dramatic photographic sunlit vs shadowed relief;
         // realTimeSunShadow softly attenuates hemiFill so pilot/platform still ground shaded caldera terrain.
         float realTimeHemiShadow = mix(0.82, 1.0, realTimeSunShadow);
         vec3 hemiFill = mix(uGroundBounce * 0.52, skyTopFill * 0.72, N.y * 0.5 + 0.5) * (0.38 + 0.62 * combinedAO) * realTimeHemiShadow;
+        // Skylight between the ridges is cooler than the direct sun.
+        float valleyLight = temperateAlpine * (1.0 - totalSunVis * ndl) * (0.35 + 0.65 * combinedAO);
+        hemiFill += vec3(0.027, 0.059, 0.086) * valleyLight * (1.0 - alpSnowMask);
+        // The cool skylight above the caldera brings out the charcoal crust
+        // in the deep red shadow and keeps unlit ridges distinct from lava.
+        hemiFill += vec3(0.17, 0.21, 0.255) * uVolcanicFactor
+          * (0.65 + 0.35 * max(N.y, 0.0)) * (0.48 + 0.52 * combinedAO);
+        // Pale reflected light from the adjacent ice and the sky opens up
+        // the blue shadows in the slate without turning the sunlit snow gray.
+        hemiFill += vec3(0.102, 0.114, 0.108) * uTwilightSlateFactor
+          * (1.0 - alpSnowMask) * (0.48 + 0.52 * combinedAO) * realTimeHemiShadow;
+        // Diffuse return from the opposite ice wall or a sunlit river.
+        float bankLight = (1.0 - ndl * totalSunVis) * (0.35 + 0.65 * combinedAO);
+        hemiFill += vec3(0.086, 0.135, 0.148) * polarSnowShift * wAlpine * (1.0 - 0.82 * alpSnowMask) * bankLight;
+        hemiFill += vec3(0.053, 0.077, 0.062) * wJungle * bankLight;
 
         // Physically balanced Blinn-Phong + Fresnel specular (obsidian glass, icebergs, snow sparkle, wet shore, sand glint)
         vec3 H = normalize(uSunDir + V);
@@ -2560,11 +2847,8 @@ export function buildHyperRealTerrain(
 
         // Crisp micro-crystalline snow/frost sparkle glint catching direct sunlight toward the sun half-vector
         float snowSparkle = 0.0;
-        if (evalClassicBiomes && wAlpine * alpSnowMask > 0.15 && microLodW > 0.02) {
-          vec2 viewShift = V.xz * 2.4;
-          float spA = hash12(floor(pXZ * 2.4 + viewShift));
-          float spB = hash12(floor(pXZ * 5.2 - viewShift * 1.3));
-          float crystalMask = max(smoothstep(0.946, 0.992, spA), smoothstep(0.956, 0.996, spB) * 0.80);
+        if (evalClassicBiomes && wAlpine * alpSnowMask > 0.15 && groundFootprint < 0.09) {
+          float crystalMask = crystalPoints(pXZ * 8.6, groundFootprint * 8.6);
           float sunAlign = pow(max(ndhPos, 0.0001), 16.0) * (0.55 + 0.45 * smoothstep(-0.2, 0.85, dot(viewDir, uSunDir)));
           snowSparkle = crystalMask * sunAlign * wAlpine * alpSnowMask * microLodW * totalSunVis * mix(0.88, 1.15, tempSnowShift);
         }
@@ -2574,9 +2858,9 @@ export function buildHyperRealTerrain(
         float o2 = oneMinusNdv * oneMinusNdv;
         float fresnel = o2 * o2;
         float fresnelIce = pow(oneMinusNdv, 2.8);
-        vec3 lit = albedo * (hemiFill + sunKey * (0.64 + 0.36 * combinedAO));
-        lit += uSunColor * (specBase * 0.82 + snowSparkle);
-        lit += mix(uSkyHorizon, uHazeColor, 0.45) * fresnel * (0.04 + wetShore * 0.32) * (0.5 + 0.5 * combinedAO);
+        vec3 lit = albedo * (hemiFill + sunKey * (0.54 + 0.46 * combinedAO));
+        lit += uSunColor * (specBase * mix(0.66, 0.24, roughness) + snowSparkle * 0.57);
+        lit += mix(uSkyZenith, uHazeColor, 0.36) * fresnel * (0.015 + wetShore * 0.17) * (0.5 + 0.5 * combinedAO);
 
         // Project dual-layer animated Voronoi caustics onto submerged seabed terrain (0 < depth < 14m)
         if (isWaterActive > 0.5 && waterDepth > 0.0 && waterDepth < 14.0 && distToCam < 420.0) {
@@ -2586,7 +2870,7 @@ export function buildHyperRealTerrain(
           vec3 bedCaustTint = mix(vec3(0.46, 0.99, 0.94), vec3(0.28, 0.86, 1.00), auroraBedW * 0.72);
           bedCaustTint = mix(bedCaustTint, vec3(1.28, 0.48, 0.12), uVolcanicFactor);
           float bedUpMask = smoothstep(0.15, 0.75, baseN.y);
-          float bedAmp = mix(mix(0.72, 0.24, auroraBedW), 0.54, uVolcanicFactor);
+          float bedAmp = mix(mix(0.30, 0.17, auroraBedW), 0.34, uVolcanicFactor);
           lit += bedCaustTint * bedCaustWeb * (bedAmp * bedUpMask * totalSunVis * combinedAO);
         }
 
@@ -2622,14 +2906,15 @@ export function buildHyperRealTerrain(
           vec3 aquaSSS = evalGlacierIceSSS(N, V, uSunDir, uSunColor, iceThick, icebergCrevice, totalSunVis, uAuroraIntensity);
           float bevelSpec = pow(max(ndhPos, 0.0001), 58.0) * icebergBevelRim * (0.35 + 0.65 * totalSunVis);
           vec3 cyanRim = vec3(0.32, 0.94, 1.00) * (fresnelIce * icebergBevelRim * 0.34 + bevelSpec * 0.56);
-          lit += (aquaSSS * (0.58 + 0.42 * icebergWallMask) + cyanRim) * icebergMask;
+          float clearIce = 0.47 + 0.29 * icebergCrevice + 0.24 * triRockBase;
+          lit += (aquaSSS * clearIce * (0.58 + 0.42 * icebergWallMask) + cyanRim) * icebergMask;
         }
 
-        // Salar de Uyuni / Bonneville mirror sky reflection & animated desert heat-shimmer micro-glint!
+        // Brine reflects the sky between dry crusts. Keep the sun shadow visible on both.
         if (saltPlayaMask > 0.005) {
           float shimmerA = sin(pXZ.x * 0.11 + uTime * 2.6 + fMed * 4.2) * cos(pXZ.y * 0.13 - uTime * 2.1);
           float shimmerB = sin(pXZ.x * 0.27 - pXZ.y * 0.21 + uTime * 3.8);
-          vec3 mirageN = normalize(N + vec3(shimmerA * 0.016, 0.0, shimmerB * 0.016) * (1.0 - hexInfo.x * 0.70));
+          vec3 mirageN = normalize(N + vec3(shimmerA, 0.0, shimmerB) * (0.004 + 0.011 * glaze.x));
           vec3 Rplaya = reflect(-V, mirageN);
           Rplaya.y = max(Rplaya.y, 0.015);
           vec3 playaSkyRefl = evalRayleighMieSky(
@@ -2644,24 +2929,26 @@ export function buildHyperRealTerrain(
             uHumidity,
             false
           );
-          playaSkyRefl *= mix(0.76, 1.0, totalSunVis);
+          playaSkyRefl *= mix(0.48, 1.0, totalSunVis) * mix(0.38, 1.0, contactAO);
           float ndvPlaya = clamp(dot(mirageN, V), 0.0, 1.0);
           float schlickPlaya = 0.08 + 0.84 * pow(max(1.0 - ndvPlaya, 0.0001), 3.6);
-          float mirrorWeight = saltPlayaMask * clamp(schlickPlaya * (0.44 + 0.56 * hexInfo.y) * (1.0 - hexInfo.x * 0.62), 0.0, 0.82);
+          float mirrorWeight = saltPlayaMask * schlickPlaya * (0.067 + 0.82 * glaze.x);
           lit = mix(lit, playaSkyRefl * 0.92, mirrorWeight);
 
           float mirageH = max(dot(mirageN, H), 0.0);
-          float sunMirrorGlint = pow(mirageH, 165.0) * 1.15 * (1.0 - hexInfo.x * 0.65);
+          float sunMirrorGlint = pow(mirageH, 165.0) * (0.17 + glaze.x) * (1.0 - 0.74 * glaze.y);
           float crystalGlint = 0.0;
-          if (microLodW > 0.02) {
-            float crystalHash = hash12(floor(pXZ * 1.65 + vec2(shimmerA * 0.35)));
-            crystalGlint = smoothstep(0.955, 0.995, crystalHash) * pow(max(mirageH, 0.0001), 18.0) * 0.78 * microLodW;
+          if (groundFootprint < 0.10) {
+            float crystalMask = crystalPoints(pXZ * 7.3, groundFootprint * 7.3);
+            crystalGlint = crystalMask * pow(max(mirageH, 0.0001), 18.0) * 0.78 * microLodW;
           }
           lit += uSunColor * (sunMirrorGlint + crystalGlint) * saltPlayaMask * totalSunVis;
         }
 
         // ---- Whisper-Subtle Natural Ground-Effect Dust/Spray Disturbance Ring (AGL < 22m) ----
-        float geVis = (1.0 - smoothstep(2.5, 22.0, uPlayerAgl)) * max(1.0 - smoothstep(6.0, 22.0, uPlayerAgl), uGroundEffect * 0.85);
+        // Ground proximity alone must not raise an aircraft dust ring
+        // around a runner or a board crossing the shoreline.
+        float geVis = (1.0 - smoothstep(2.5, 22.0, uPlayerAgl)) * uGroundEffect;
         if (geVis > 0.01 && waterDepth < 0.2) {
           float dXZ = length(pXZ - uPlayerPos.xz);
           float ringR = 11.0 + (1.0 - smoothstep(2.0, 22.0, uPlayerAgl)) * 10.0;
@@ -2745,6 +3032,8 @@ export function buildHyperRealTerrain(
         foggedLit = min(foggedLit, vec3(1.02));
         vec3 finalCol = mix(foggedLit, skyAerial, edgeMelt) + volcanicMagmaGlow * (1.0 - totalHaze * 0.70);
         gl_FragColor = vec4(finalCol, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -2773,6 +3062,7 @@ export function buildHyperRealTerrain(
     mesh,
     reflectionMesh,
     uniforms,
+    saltStation: salt.field,
     update(simTime, playerPos, playerAgl, groundEffect): void {
       followShore?.(playerPos);
       uniforms.uTime.value = simTime;
@@ -2828,16 +3118,15 @@ export function buildWaterGrid(
 
 export function* waterSteps(
   terrain: TerrainField,
-  climate: ClimateConfig
+  climate: ClimateConfig,
+  groundSamples?: Float64Array
 ) {
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
   if ((!climate.hasOcean && !climate.hasRiver) || waterY <= -900 || terrain.config.maxRelief <= 0.001) {
     return null;
   }
 
-  const isOceanSwellBiome =
-    terrain.config.biome === 'saturnia_spires' || terrain.config.biome === 'orrery_lab';
-  const segs = isOceanSwellBiome ? WATER_SEGMENTS : 128;
+  const segs = waterSegments(terrain);
   const cols = segs + 1;
   const vertCount = cols * cols;
   const halfSpan = TERRAIN_SPAN * 0.5;
@@ -2874,9 +3163,9 @@ export function* waterSteps(
     for (let gx = 0; gx < cols; gx++) {
       const wx = axisX[gx];
       const idx = rowOffset + gx;
-      const groundH = terrain.heightAt(wx, wz);
+      const groundH = groundSamples ? groundSamples[2 * idx] : terrain.heightAt(wx, wz);
       const depth = waterY - groundH;
-      const rm = terrain.riverMaskAt(wx, wz);
+      const rm = groundSamples ? groundSamples[2 * idx + 1] : terrain.riverMaskAt(wx, wz);
 
       const i3 = idx * 3;
       positions[i3] = wx;
@@ -2971,11 +3260,48 @@ export function* waterSteps(
   return geo;
 }
 
+/**
+ * A coarse elevation map for sheltered reflections when planar rendering is
+ * unavailable. Reuse the water grid's signed depths, including the dry cells.
+ * Reproject once so a reflection ray can sample in metres. The square-root
+ * encoding preserves near-bank detail in one byte per texel (64 KiB).
+ */
+function makeBankHeightMap(geo: THREE.BufferGeometry): THREE.DataTexture {
+  const depths = geo.getAttribute('aSignedDepth');
+  const stride = Math.round(Math.sqrt(depths.count));
+  const size = 256;
+  const pixels = new Uint8Array(size * size);
+  const axis = new Float32Array(size);
+  for (let i = 0; i < size; ++i) {
+    const s = (i + 0.5) / size * 2 - 1;
+    axis[i] = (inverseRadialCluster(s) + 1) * 0.5 * (stride - 1);
+  }
+  for (let y = 0; y < size; ++y) {
+    const row = Math.floor(axis[y]);
+    const fy = axis[y] - row;
+    for (let x = 0; x < size; ++x) {
+      const col = Math.floor(axis[x]);
+      const fx = axis[x] - col;
+      const i = row * stride + col;
+      const a = depths.getX(i) * (1 - fx) + depths.getX(i + 1) * fx;
+      const b = depths.getX(i + stride) * (1 - fx) + depths.getX(i + stride + 1) * fx;
+      const height = Math.max(0, -(a * (1 - fy) + b * fy));
+      pixels[y * size + x] = Math.min(255, Math.round(Math.sqrt(height) * (255 / 32)));
+    }
+  }
+  const map = new THREE.DataTexture(pixels, size, size, THREE.RedFormat);
+  map.name = 'bank_height';
+  map.magFilter = map.minFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}
+
 export function buildHyperRealWater(
   terrain: TerrainField,
   climate: ClimateConfig,
   disposables: Array<{ dispose(): void }>,
-  geo = buildWaterGrid(terrain, climate)
+  geo = buildWaterGrid(terrain, climate),
+  land?: THREE.Mesh
 ): WaterVisualHandle | null {
   if (!geo) return null;
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
@@ -2984,6 +3310,8 @@ export function buildHyperRealWater(
     terrain.config.biome === 'saturnia_spires' || terrain.config.biome === 'orrery_lab';
   const gravity = oceanGravity(terrain);
   const contactAOUniforms = createContactAOUniforms();
+  const bankMap = makeBankHeightMap(geo);
+  disposables.push(bankMap);
 
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
@@ -3007,6 +3335,7 @@ export function buildHyperRealWater(
     uPlayerSpeed: { value: 60 },
     uPlayerAgl: { value: 200 },
     uPlayerOverWater: { value: 0.0 },
+    uBoardWake: { value: 0.0 },
     uMeshCenterXZ: { value: new THREE.Vector2(TERRAIN_CENTER_X, TERRAIN_CENTER_Z) },
     uHasOuterTerrain: { value: 0.0 },
     uWorldCenterXZ: { value: new THREE.Vector2(TERRAIN_CENTER_X, TERRAIN_CENTER_Z) },
@@ -3023,15 +3352,18 @@ export function buildHyperRealWater(
     uCausticsTex: { value: getSharedCausticsTexture() },
     uCausticsChromatic: { value: 0.0 },
     uPlanarReflectionMap: { value: getSafeDummyShadowMap() },
+    uBankHeight: { value: bankMap },
+    uChannelDetail: { value: 0 },
     uPlanarReflectionMatrix: { value: new THREE.Matrix4() },
     uHasPlanarReflection: { value: 0.0 },
     uPlanarReflectionFade: { value: 1.0 },
     uWaterClipY: { value: computeWaterClipY(waterY) },
-    uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
+    ...cloudShadowUniforms(resolveSharedCloudCells(climate)),
     uVolcanicFactor: { value: (climate.id as string) === 'volcanic_caldera' ? 1.0 : 0.0 },
     uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
     uContactOccluders: contactAOUniforms.uContactOccluders,
     uContactFade: contactAOUniforms.uContactFade,
+    uBootAxis: contactAOUniforms.uBootAxis,
   };
 
   if (!useOceanSwell) {
@@ -3047,6 +3379,7 @@ export function buildHyperRealWater(
     uniforms.uWaveDepthAttenM = { value: WATER_WAVE_DEPTH_ATTEN_M };
     uniforms.uWaveDirKAmp = { value: waveDirKAmp };
     uniforms.uWaveOmegaPhase = { value: waveOmegaPhase };
+    Object.assign(uniforms, pierBreaks(terrain, waterY, waveProfile.maxAmplitude));
   }
 
   const waveVertexShader = useOceanSwell
@@ -3070,6 +3403,7 @@ export function buildHyperRealWater(
       varying float vWaveCrest;
       varying float vWaveTrough;
       varying float vWaveHeight;
+      varying float vPierImpact;
 
       void addGerstner(
         vec2 p,
@@ -3141,6 +3475,7 @@ export function buildHyperRealWater(
         vWaveCrest = clamp(disp.y * 0.62 + (1.0 - N.y) * 2.5, 0.0, 1.0) * oceanWeight;
         vWaveTrough = clamp(-disp.y * 0.48, 0.0, 1.0) * oceanWeight;
         vWaveHeight = disp.y * oceanWeight;
+        vPierImpact = 0.0;
 
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
@@ -3155,8 +3490,11 @@ export function buildHyperRealWater(
       uniform float uHasOcean;
       uniform float uWaveDepthAttenM;
       uniform vec2 uMeshCenterXZ;
+      uniform vec3 uPlayerPos;
       uniform vec4 uWaveDirKAmp[4];
       uniform vec2 uWaveOmegaPhase[4];
+      uniform vec4 uPierBounds[${PIER_LIMIT}];
+      uniform float uPierFreeboard[${PIER_LIMIT}];
 
       varying vec3 vWorldPos;
       varying vec3 vWaveNormal;
@@ -3167,6 +3505,7 @@ export function buildHyperRealWater(
       varying float vWaveCrest;
       varying float vWaveTrough;
       varying float vWaveHeight;
+      varying float vPierImpact;
 
       void addGerstner(
         vec2 p,
@@ -3208,10 +3547,11 @@ export function buildHyperRealWater(
         // Fade vertex wave components before radial grid spacing exceeds Nyquist (~lambda / 3);
         // analytical fragment ripples continue carrying crisp distant swell sparkle.
         float meshDist = length(pos.xz - uMeshCenterXZ);
-        float longWaveFade = 1.0 - smoothstep(900.0, 2100.0, meshDist);
-        float midWaveFade = 1.0 - smoothstep(450.0, 1250.0, meshDist);
-        float shortWaveFade = 1.0 - smoothstep(260.0, 820.0, meshDist);
-        float fineWaveFade = 1.0 - smoothstep(140.0, 480.0, meshDist);
+        float channelDetail = 1.0 - smoothstep(13.0, 29.0, distance(pos, uPlayerPos));
+        float longWaveFade = mix(0.42 * (1.0 - smoothstep(440.0, 1320.0, meshDist)), 1.0, channelDetail);
+        float midWaveFade = mix(0.18 * (1.0 - smoothstep(140.0, 680.0, meshDist)), 1.0, channelDetail);
+        float shortWaveFade = channelDetail;
+        float fineWaveFade = channelDetail;
 
         vec3 disp = vec3(0.0);
         vec3 tangent = vec3(1.0, 0.0, 0.0);
@@ -3222,6 +3562,31 @@ export function buildHyperRealWater(
           addGerstner(pos.xz, uWaveDirKAmp[1], uWaveOmegaPhase[1], depthAtten * midWaveFade, disp, tangent, binormal);
           addGerstner(pos.xz, uWaveDirKAmp[2], uWaveOmegaPhase[2], depthAtten * shortWaveFade, disp, tangent, binormal);
           addGerstner(pos.xz, uWaveDirKAmp[3], uWaveOmegaPhase[3], depthAtten * fineWaveFade, disp, tangent, binormal);
+        }
+
+        // Let the crest break against each low pier. Use displaced XZ so
+        // horizontal wave motion cannot carry a crest through the edge.
+        // Compress only the top of the wave and preserve its derivative
+        // at the onset. The underside shares this same vertex program.
+        vPierImpact = 0.0;
+        if (uPierBounds[0].z > 0.0 && channelDetail > 0.0 && disp.y > 0.0) {
+          float lip = disp.y;
+          for (int i = 0; i < ${PIER_LIMIT}; ++i) {
+            vec4 box = uPierBounds[i];
+            if (box.z == 0.0) break;
+            vec2 d = abs(pos.xz + disp.xz - box.xy) - box.zw;
+            float gap = max(0.0, max(d.x, d.y) - 0.75);
+            lip = min(lip, uPierFreeboard[i] - 0.50 + 0.18 * gap * gap);
+          }
+          float rise = disp.y - lip;
+          float slope = 0.36 / (0.36 + rise);
+          float zone = smoothstep(0.0, 0.48, channelDetail);
+          float broken = rise * (1.0 - slope) * zone;
+          disp.y -= broken;
+          float gradient = mix(1.0, slope * slope, zone);
+          tangent.y *= gradient;
+          binormal.y *= gradient;
+          vPierImpact = smoothstep(0.015, 0.64, broken);
         }
 
         pos += disp;
@@ -3270,6 +3635,7 @@ export function buildHyperRealWater(
       uniform float uPlayerSpeed;
       uniform float uPlayerAgl;
       uniform float uPlayerOverWater;
+      uniform float uBoardWake;
       uniform vec2 uMeshCenterXZ;
       uniform float uHasOuterTerrain;
       uniform vec2 uWorldCenterXZ;
@@ -3284,6 +3650,8 @@ export function buildHyperRealWater(
       uniform vec3 uNearShadowCenter;
       uniform float uShadowTapCount;
       uniform sampler2D uPlanarReflectionMap;
+      uniform sampler2D uBankHeight;
+      uniform float uChannelDetail;
       uniform mat4 uPlanarReflectionMatrix;
       uniform float uHasPlanarReflection;
       uniform float uPlanarReflectionFade;
@@ -3301,6 +3669,7 @@ export function buildHyperRealWater(
       varying float vWaveCrest;
       varying float vWaveTrough;
       varying float vWaveHeight;
+      varying float vPierImpact;
 
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
@@ -3310,14 +3679,39 @@ export function buildHyperRealWater(
       ${SUBSURFACE_SCATTER_GLSL}
       ${CONTACT_AO_GLSL}
 
+      // Differentiate the cubic interpolation directly. One set of four
+      // corners supplies both components of slope and the wave height.
+      vec3 rippleField(vec2 p) {
+        vec2 cell = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash12(cell);
+        float b = hash12(cell + vec2(1.0, 0.0));
+        float c = hash12(cell + vec2(0.0, 1.0));
+        float d = hash12(cell + vec2(1.0));
+        float crossTerm = a - b - c + d;
+        vec2 slope = 6.0 * f * (1.0 - f) * (vec2(b - a, c - a) + crossTerm * u.yx);
+        return vec3(slope, mix(mix(a, b, u.x), mix(c, d, u.x), u.y));
+      }
+
+      float reflectedBank(vec2 origin, vec3 ray, float reach) {
+        vec2 uv = (origin + ray.xz * reach - uWorldCenterXZ) / ${TERRAIN_SPAN.toFixed(1)} + 0.5;
+        float h = textureLod(uBankHeight, uv, 0.0).r;
+        float border = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+        float elevation = h * h * (1024.0 / reach);
+        float aboveHorizon = smoothstep(ray.y - 0.042, ray.y + 0.066, elevation);
+        return aboveHorizon * (1.0 - smoothstep(0.46, 0.5, border)) * smoothstep(0.0, 0.05, h);
+      }
+
       void main() {
         const vec2 WIND_AXIS = vec2(0.841178, 0.540758);
         const vec2 WIND_CROSS = vec2(-0.540758, 0.841178);
 
-        // In open water the opaque land depth test traces the cliff.
-        // Interpolating the old dry mask across a displaced triangle
-        // can remove an entire channel of deep water. Keep inland banks.
+        // Let the opaque land surface cut the shoreline in open water
+        // and on the local channel mesh. The coarse dry mask can otherwise
+        // pull a section out of the river next to a steep concave bank.
         float seaCoverage = uHasOcean * (1.0 - smoothstep(0.25, 0.75, vRiverMask));
+        seaCoverage = max(seaCoverage, uChannelDetail * (1.0 - smoothstep(20.0, 32.0, distance(vWorldPos, uPlayerPos))));
         if (seaCoverage <= 0.0 && vSignedDepth < -0.08) discard;
 
         vec3 toCam = cameraPosition - vWorldPos;
@@ -3330,7 +3724,7 @@ export function buildHyperRealWater(
         float oceanOpenMask = uHasOcean * (1.0 - smoothstep(0.2, 0.7, vRiverMask));
 
         vec2 pXZ = vWorldPos.xz;
-        vec2 flow = normalize(vFlowDir);
+        vec2 flow = dot(vFlowDir, vFlowDir) > 0.0001 ? normalize(vFlowDir) : WIND_AXIS;
         vec2 perpFlow = vec2(-flow.y, flow.x);
         float flowSpeed = mix(2.2, 6.4, vRiverMask);
 
@@ -3346,31 +3740,33 @@ export function buildHyperRealWater(
         float openOceanCalm = mix(1.0, openOceanDistFade, oceanOpenMask);
         float detailFade = waterMidLodW;
 
-        vec2 uv1 = pXZ * 0.16 - flow * (uTime * flowSpeed * 0.22);
-        float uv2Freq = mix(0.28, 0.20, auroraWaterMask);
-        vec2 uv2 = pXZ * uv2Freq + (flow * 0.45 + perpFlow * 0.85) * (uTime * flowSpeed * 0.17);
-
-        float rEps = 0.35;
-        float n1C = fbm2Fast(uv1);
-        float n1X = fbm2Fast(uv1 + vec2(rEps, 0.0));
-        float n1Z = fbm2Fast(uv1 + vec2(0.0, rEps));
-
-        float n2C = 0.5;
-        vec2 n2Grad = vec2(0.0);
-        if (waterMicroLodW > 0.01) {
-          n2C = vnoise2(uv2);
-          float n2X = vnoise2(uv2 + vec2(rEps, 0.0));
-          float n2Z = vnoise2(uv2 + vec2(0.0, rEps));
-          n2Grad = vec2(n2X - n2C, n2Z - n2C);
+        // Separate the advancing long waves, crossed chop and the short
+        // wind-driven ripples. Resolve only wavelengths the pixel can see.
+        vec2 windUV = vec2(dot(pXZ, WIND_AXIS), dot(pXZ, WIND_CROSS));
+        vec3 longRipples = rippleField(windUV * vec2(0.32, 0.19) - vec2(0.19, 0.048) * uTime * flowSpeed);
+        vec3 chop = rippleField(pXZ * 0.77 - (flow * 0.62 + perpFlow * 0.32) * (uTime * flowSpeed * 0.43));
+        float n1C = longRipples.z;
+        float n2C = chop.z;
+        vec2 windSlope = longRipples.xy * vec2(0.064, 0.033) * waterMidLodW;
+        float crossFootprint = min(length(dFdx(pXZ)), length(dFdy(pXZ)));
+        float waveletFade = 1.0 - smoothstep(0.055, 0.32, mix(pxFootprint, crossFootprint, 0.61));
+        float sprayDetail = n2C;
+        if (waveletFade > 0.005) {
+          vec2 uv = windUV * vec2(4.5, 1.95) + vec2(n2C, n1C) * 0.92;
+          vec3 wavelet = rippleField(uv - vec2(1.26, 0.17) * uTime);
+          windSlope += wavelet.xy * vec2(0.112, 0.061) * waveletFade;
+          sprayDetail = mix(sprayDetail, wavelet.z, waveletFade);
+          float capillaryFade = 1.0 - smoothstep(0.011, 0.059, pxFootprint);
+          if (capillaryFade > 0.005) {
+            vec2 rippleUV = windUV * vec2(19.7, 8.6) - vec2(2.4, -0.39) * uTime;
+            vec3 capillary = rippleField(rippleUV + wavelet.z * 0.76);
+            windSlope += capillary.xy * vec2(0.077, 0.042) * capillaryFade;
+            sprayDetail = mix(sprayDetail, capillary.z, 0.67 * capillaryFade);
+          }
         }
-
-        float n2Weight = mix(0.24, 0.12, auroraWaterMask) * waterMicroLodW;
-        float n1Weight = 1.0 - n2Weight;
-        float rippleFade = mix(0.08 + 0.78 * detailFade, 0.04 + 0.70 * detailFade, auroraWaterMask);
-        rippleFade *= mix(0.18 + 0.82 * distCalmFactor, 0.24 + 0.76 * openOceanDistFade, oceanOpenMask);
-        float tarnAmpCalm = mix(0.46, 1.0, oceanOpenMask);
-        float rippleAmp = (0.28 + 0.10 * vRiverMask) * tarnAmpCalm * rippleFade;
-        vec2 grad = ((vec2(n1X - n1C, n1Z - n1C) * n1Weight + n2Grad * n2Weight) / rEps) * rippleAmp;
+        float rippleAmp = mix(0.78, 1.08, oceanOpenMask) * (1.0 - auroraWaterMask * 0.38);
+        vec2 grad = (WIND_AXIS * windSlope.x + WIND_CROSS * windSlope.y
+          + chop.xy * (0.068 * waterMicroLodW)) * rippleAmp;
         float farSwellNormDamp = 1.0 - 0.78 * smoothstep(220.0, 900.0, distToCam);
         vec3 baseWaveN = normalize(mix(vec3(0.0, 1.0, 0.0), vWaveNormal, mix(0.12 + 0.88 * distCalmFactor, (0.12 + 0.88 * openOceanDistFade) * farSwellNormDamp, oceanOpenMask)));
         vec3 N = normalize(baseWaveN + vec3(-grad.x, 0.0, -grad.y));
@@ -3407,14 +3803,18 @@ export function buildHyperRealWater(
         deepSapphire = mix(deepSapphire, arcticDeep, auroraWaterMask * 0.94);
         deepSapphire *= mix(1.0, 0.66, vWaveTrough * openOceanCalm);
         vec3 shallowTint = mix(uWaterShallow, vec3(0.016, 0.16, 0.24), auroraWaterMask * 0.70);
-        vec3 waterBody = mix(shallowTint, deepSapphire, smoothstep(0.0, 0.90, absorb));
+        vec3 waterBody = mix(shallowTint * 0.62, deepSapphire, smoothstep(0.0, 0.90, absorb));
 
         // Preserve luminous turquoise coral shoal lagoons on classic ocean worlds while letting seabed caustics read through
         float depthShoal = smoothstep(0.15, 1.8, depth) * (1.0 - smoothstep(7.5, 15.5, depth));
         float distShoal = smoothstep(1.5, 9.5, vShoreDist) * (1.0 - smoothstep(26.0, 66.0, vShoreDist));
         float shoalBand = clamp(max(depthShoal, distShoal * 0.96), 0.0, 1.0);
         float reefMottle = fbm2Fast(pXZ * 0.045 + vec2(n1C * 0.85, -n2C * 0.65));
-        vec3 coralTurquoise = mix(vec3(0.02, 0.54, 0.64), vec3(0.14, 0.84, 0.80), reefMottle);
+        // Broad streaks of glacial sediment remain legible from a
+        // cockpit after the fine wind ripples are smaller than a pixel.
+        float sediment = (1.0 - oceanOpenMask) * (1.0 - volcanicMask) * (1.0 - auroraWaterMask);
+        waterBody *= 1.0 + sediment * (reefMottle - 0.5) * 0.44;
+        vec3 coralTurquoise = mix(vec3(0.006, 0.24, 0.34), vec3(0.054, 0.58, 0.55), reefMottle);
         vec3 glacialShelfTint = mix(vec3(0.012, 0.11, 0.20), vec3(0.05, 0.30, 0.40), reefMottle * 0.75 + (1.0 - smoothstep(0.3, 6.5, depth)) * 0.25);
         vec3 shoalCol = mix(coralTurquoise, glacialShelfTint, auroraWaterMask);
         float shoalStrength = mix(0.50, 0.38, auroraWaterMask);
@@ -3462,12 +3862,18 @@ export function buildHyperRealWater(
 
         // Dual-layer animated Voronoi water caustics strictly gated to depth in (0, 14m) and dist < 420m
         if (depth > 0.0 && depth < 14.0 && distToCam < 420.0) {
-          vec3 caustRgb = evalVoronoiCaustics(pXZ, flow, uTime, depth, distToCam);
-          vec3 caustWeb = caustRgb * (0.85 + 0.55 * clamp(caustRgb, 0.0, 1.4));
+          // Trace the eye ray into the shallows. Broad waves bend the
+          // image of the bed. Limit the contribution of capillary ripples
+          // so the distant web stays stable even at eye level.
+          vec3 bedRay = refract(-V, normalize(mix(baseWaveN, N, 0.16)), 0.75);
+          vec2 bedXZ = pXZ + bedRay.xz * (min(depth, 4.8) / max(-bedRay.y, 0.48));
+          vec3 caustRgb = evalVoronoiCaustics(bedXZ, flow, uTime, depth, distToCam);
+          vec3 caustWeb = caustRgb * (0.34 + 1.16 * min(caustRgb, vec3(1.12)));
           vec3 caustTint = mix(uWaterShallow, vec3(0.54, 1.00, 0.96), oceanOpenMask);
           caustTint = mix(caustTint, vec3(0.28, 0.88, 1.00), auroraWaterMask * 0.72);
           caustTint = mix(caustTint, vec3(1.32, 0.48, 0.10), volcanicMask);
-          float caustAmp = mix(mix(0.76, 0.24, auroraWaterMask), 0.58, volcanicMask);
+          float caustAmp = mix(mix(0.24 + 0.20 * oceanOpenMask, 0.14, auroraWaterMask), 0.30, volcanicMask);
+          caustAmp *= 0.32 + 0.68 * max(0.0, dot(N, uSunDir));
           waterBody += caustTint * caustWeb * caustAmp * cloudShadow * waterContactAO;
         }
 
@@ -3482,14 +3888,20 @@ export function buildHyperRealWater(
         float calmTarnMask = 1.0 - oceanOpenMask;
         float tarnReflFloor = mix(0.30, 0.42, smoothstep(0.6, 2.5, depth));
         float deepOceanFloor = mix(0.28, 0.36, smoothstep(3.5, 9.0, depth)) * smoothstep(1.8, 2.8, depth);
+        float planarWeight = uHasPlanarReflection * clamp(uPlanarReflectionFade, 0.0, 1.0);
         float planarReflFloor = mix(deepOceanFloor, tarnReflFloor, calmTarnMask) * (1.0 - volcanicMask) * (1.0 - auroraWaterMask * 0.45);
+        planarReflFloor *= mix(0.19, 0.83, planarWeight);
         fresnel = max(fresnel, max(planarReflFloor, mix(0.0, 0.14, auroraWaterMask) + volcanicMask * 0.10));
         // Cap grazing polar sky-reflection washout so Borealis arctic blue-teal retains color depth
         fresnel = min(fresnel, mix(0.92, 0.42, auroraWaterMask));
 
         // Feather grazing water-surface Fresnel/specular/foam/alpha when camera eye sits within 2.2m of uWaterLevel
         // (gated to <55m foreground so far horizon water remains solid and seamless).
-        float eyeHeightNear = abs(cameraPosition.y - uWaterLevel);
+        // A trough can carry the rider well below the mean river level.
+        // Use the displaced surface at the eye, fading back to the mean
+        // outside the local wave patch.
+        float localWave = uChannelDetail * (1.0 - smoothstep(2.5, 12.0, distToCam));
+        float eyeHeightNear = abs(cameraPosition.y - mix(uWaterLevel, vWorldPos.y, localWave));
         float meniscusHeightGate = 1.0 - smoothstep(0.05, 2.2, eyeHeightNear);
         float meniscusDistGate = 1.0 - smoothstep(8.0, 55.0, distToCam);
         float meniscusGrazing = 1.0 - smoothstep(0.0, 0.28, ndotv);
@@ -3515,30 +3927,53 @@ export function buildHyperRealWater(
           uHumidity,
           false
         );
+        // Derive a soft skyline from the banks in this reflected direction.
+        // Favour dark nearby rock and forest, then the hazier distant ridge.
+        skyRefl *= 0.69 + 0.22 * smoothstep(0.02, 0.5, R.y);
+        float bankWeight = (1.0 - planarWeight) * (1.0 - smoothstep(280.0, 710.0, distToCam))
+          * (1.0 - smoothstep(0.55, 0.85, R.y)) * (1.0 - volcanicMask * 0.55);
+        if (bankWeight > 0.001 && fresnel > 0.04) {
+          float reach = 24.0 + vShoreDist * 1.13;
+          float nearBank = max(reflectedBank(pXZ, R, reach), reflectedBank(pXZ, R, reach + 92.0));
+          float farBank = nearBank < 1.0
+            ? max(reflectedBank(pXZ, R, reach + 308.0), reflectedBank(pXZ, R, reach + 717.0))
+            : 0.0;
+          vec3 bankLight = mix(uGroundBounce, uSkyZenith, 0.32) * (0.29 + 0.15 * n2C);
+          vec3 ridgeLight = mix(bankLight, uHazeColor, 0.19 + 0.14 * n1C);
+          skyRefl = mix(skyRefl, mix(ridgeLight, bankLight, nearBank), max(nearBank, farBank) * bankWeight);
+        }
         // Smooth emerald-cyan-violet aurora ribbons reflecting cleanly across dark arctic fjord water (no harsh speckles!)
         vec3 auroraRippleGlint = vec3(0.0);
         if (auroraWaterMask > 0.01) {
-          vec2 rUv = R.xz / (R.y + 0.24);
-          float wA = fbm2Fast(rUv * 0.82 + vec2(uTime * 0.045, -uTime * 0.02));
-          float wB = fbm2Fast(rUv * 1.18 + vec2(-uTime * 0.032, uTime * 0.038));
-          float cA = exp(-pow(max(abs(sin(rUv.x * 1.9 + uTime * 0.16 + wA * 3.1)), 0.0001), 1.35) * 3.8);
-          float cB = exp(-pow(max(abs(sin(rUv.x * 2.8 - rUv.y * 1.1 - uTime * 0.13 + wB * 2.7)), 0.0001), 1.5) * 4.8);
-          float rays = 0.56 + 0.44 * vnoise2(vec2(rUv.x * 14.0 + uTime * 0.34, pXZ.y * 0.02 + uTime * 0.12));
-          vec3 aurCol = mix(vec3(0.08, 1.00, 0.58), vec3(0.60, 0.20, 0.98), smoothstep(0.10, 0.48, R.y)) * cA
-                      + mix(vec3(0.08, 0.84, 0.98), vec3(0.58, 0.22, 0.96), smoothstep(0.08, 0.44, R.y)) * cB * 0.78;
-          skyRefl += aurCol * rays * auroraWaterMask * 0.68;
+          // Match the two main curtains in evalSkyAuroraAndEmbers. Resolve
+          // steep reflected rays into their mean before they alias into dots.
+          vec2 rUv = R.xz / (R.y + 0.26);
+          float wA = fbm2Fast(rUv * 0.85 + vec2(uTime * 0.042, -uTime * 0.018));
+          float wB = fbm2Fast(rUv * 1.15 + vec2(-uTime * 0.028, uTime * 0.036));
+          float phaseA = rUv.x * 1.85 + uTime * 0.16 + wA * 3.3;
+          float phaseB = rUv.x * 2.75 - rUv.y * 1.18 - uTime * 0.13 + wB * 2.9;
+          float sharpA = 1.0 - smoothstep(0.18, 1.6, fwidth(phaseA));
+          float sharpB = 1.0 - smoothstep(0.18, 1.6, fwidth(phaseB));
+          float cA = mix(0.20, exp(-pow(max(abs(sin(phaseA)), 0.0001), 1.35) * 4.6), sharpA);
+          float cB = mix(0.17, exp(-pow(max(abs(sin(phaseB)), 0.0001), 1.55) * 5.8), sharpB);
+          float rays = 0.60 + 0.40 * vnoise2(vec2(rUv.x * 18.0 + uTime * 0.34, R.y * 1.8 - uTime * 0.14));
+          float curtain = smoothstep(0.015, 0.14, R.y) * (1.0 - smoothstep(0.36, 0.97, R.y));
+          vec3 aurCol = mix(vec3(0.08, 1.00, 0.58), vec3(0.62, 0.18, 0.98), smoothstep(0.09, 0.48, R.y)) * cA
+                      + mix(vec3(0.08, 0.84, 0.98), vec3(0.62, 0.18, 0.98), smoothstep(0.07, 0.42, R.y)) * cB * 0.74;
+          skyRefl += aurCol * mix(0.8, rays, sharpA) * auroraWaterMask * 0.66 * curtain;
           // Broad, distance-attenuated emerald-violet ripple sheen avoids noisy salt-and-pepper shimmer
           float nUp = max(dot(N, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5, 0.0001);
           float rippleShimmer = pow(max(max(cA, cB * 0.92), 0.0001), 1.5) * (nUp * nUp);
           float softSpec = smoothstep(0.38, 0.88, n1C * 0.78 + n2C * 0.22) * (0.20 + 0.80 * waterMidLodW);
-          auroraRippleGlint = mix(vec3(0.12, 0.96, 0.66), vec3(0.58, 0.28, 0.96), wB) * rippleShimmer * softSpec * auroraWaterMask * 0.22;
+          auroraRippleGlint = mix(vec3(0.12, 0.96, 0.66), vec3(0.58, 0.28, 0.96), wB) * rippleShimmer
+            * softSpec * auroraWaterMask * (0.03 + 0.065 * curtain) * (1.0 - 0.7 * planarWeight);
         }
         if (uHasPlanarReflection > 0.5 && uPlanarReflectionFade > 0.001) {
           vec4 reflProj = uPlanarReflectionMatrix * vec4(vWorldPos, 1.0);
           float clipVis = smoothstep(uWaterClipY - 1.5, uWaterClipY + 0.5, vWorldPos.y);
           if (reflProj.w > 0.001 && clipVis > 0.001) {
             vec2 reflUv = reflProj.xy / reflProj.w;
-            vec2 reflDistort = N.xz * mix(0.018, 0.010, auroraWaterMask) * (0.35 + 0.65 * waterMidLodW);
+            vec2 reflDistort = N.xz * mix(0.047, 0.024, auroraWaterMask) * (0.35 + 0.65 * waterMidLodW);
             vec2 planarUv = clamp(reflUv + reflDistort, vec2(0.002), vec2(0.998));
             float uvInBounds =
               step(0.001, reflUv.x) * step(reflUv.x, 0.999) *
@@ -3558,100 +3993,143 @@ export function buildHyperRealWater(
         skyRefl *= mix(0.76, 1.0, cloudShadow);
 
         vec3 col = mix(waterBody, skyRefl * mix(0.58, 1.0, waterContactAO), fresnel) + auroraRippleGlint;
+        // Small, sky-facing facets still catch light in the dark water
+        // below an overhanging bank. The filtered slope vanishes at range.
+        float facet = max(0.0, dot(grad, V.xz));
+        col += uSkyHorizon * (facet * facet) * ((1.0 - fresnel) * (1.0 - volcanicMask) * 0.76);
 
         // Sparkling Sun Specular Glitter Path damped cleanly on distant rivers, tarns, open ocean, and low-eye polar swim
         vec3 H = normalize(uSunDir + V);
         float ndoth = max(dot(N, H), 0.0);
         float specDistDamp = mix(0.14 + 0.86 * tarnDistFade, 0.16 + 0.84 * openOceanDistFade, oceanOpenMask);
         float polarGlintDamp = 1.0 - polarGrazingDamp * 0.72;
-        float tightExp = mix(mix(180.0, 260.0, oceanOpenMask), 140.0, auroraWaterMask);
-        float tightGain = mix(1.90, 1.25, auroraWaterMask) * (0.32 + 0.68 * waterMidLodW) * specDistDamp * mix(1.0, polarGlintDamp, 0.55);
+        float tightExp = mix(144.0, mix(510.0, 416.0, oceanOpenMask), waterMicroLodW);
+        float tightGain = mix(1.72, 0.95, auroraWaterMask) * (0.21 + 0.79 * waterMidLodW) * specDistDamp * mix(1.0, polarGlintDamp, 0.55);
         float glintTight = pow(ndoth, tightExp) * tightGain;
-        float glintPath = pow(ndoth, 46.0) * mix(0.34, 0.26, auroraWaterMask) * (0.22 + 0.78 * specDistDamp) * polarGlintDamp;
+        float glintPath = pow(ndoth, 74.0) * mix(0.22, 0.16, auroraWaterMask) * (0.22 + 0.78 * specDistDamp) * polarGlintDamp;
         col += uSunColor * (glintTight + glintPath) * (0.55 + 0.45 * fresnel) * cloudShadow * (1.0 - meniscusFeather * 0.85);
 
-        // Crisp Frothy Surf Collars Hugging Islands & Arches (footprint/distance rolled off to prevent confetti aliasing!)
-        vec2 shoreFoamUv = pXZ * 0.22 - flow * uTime * 0.62 + vec2(n2C * 0.9, -n1C * 0.75);
-        float foamDistFade = 1.0 - smoothstep(180.0, 760.0, distToCam);
-        float foamMicroW = waterMicroLodW * (1.0 - smoothstep(0.22, 0.90, pxFootprint));
-        float shoreWebA = mix(0.54, ridgedNoise2(shoreFoamUv * 1.45), foamDistFade * footprintMidFade);
-        float shoreWebB = foamMicroW > 0.01
-          ? mix(shoreWebA, ridgedNoise2(shoreFoamUv * 2.9 + vec2(n1C * 1.8)), foamMicroW)
-          : shoreWebA;
-        float shoreLace = smoothstep(mix(0.46, 0.36, auroraWaterMask), 0.88, shoreWebA * 0.56 + shoreWebB * 0.44);
-        float shoreNoise = mix(0.5, fbm2Fast(shoreFoamUv * 0.95), 0.35 + 0.65 * foamDistFade);
-
-        // Frothy white breaking surf collars strictly hugging shorelines, sea-stacks & arch footings (vShoreDist < 12m)
-        float surfDistZone = 1.0 - smoothstep(0.5, 12.0, vShoreDist);
-        float shoreZone = max(1.0 - smoothstep(0.15, 4.8, depth), surfDistZone * oceanOpenMask);
-        float surfPhase = min(depth * 2.1, vShoreDist * 0.95);
-        float swashWaveA = smoothstep(0.32, 0.78, sin(surfPhase - uTime * 2.8 + shoreNoise * 4.2) * 0.5 + 0.5);
-        float swashWaveB = smoothstep(0.38, 0.82, sin(surfPhase * 1.75 - uTime * 3.6 - shoreNoise * 3.2) * 0.5 + 0.5);
-        float shoreEdge = max(1.0 - smoothstep(0.0, 1.8, depth), (1.0 - smoothstep(0.0, 4.2, vShoreDist)) * oceanOpenMask);
-        float shoreFoam = clamp(
-          (shoreZone * max(swashWaveA, swashWaveB * 0.85) * (0.48 + 0.68 * shoreLace) + shoreEdge * 1.05) *
-          smoothstep(0.18, 0.56, shoreNoise * 0.50 + shoreLace * 0.55 + shoreEdge * 0.65),
-          0.0,
-          1.0
-        ) * (0.32 + 0.68 * foamDistFade);
-
-        // Deep open-ocean (vShoreDist > 24m): feathery wind-aligned spindrift streaks & delicate broken wave-crest whitecaps (alpha <= 0.22!)
-        float alongW = dot(pXZ, WIND_AXIS);
-        float acrossW = dot(pXZ, WIND_CROSS);
-        vec2 spindriftUv = vec2(alongW * 0.085 - uTime * 0.58, acrossW * 0.44 + (n1C - 0.5) * 2.1);
-        float spinStreakA = fbm2Fast(spindriftUv * vec2(1.0, 1.7));
-        float spinStreakB = foamMicroW > 0.01
-          ? mix(0.5, vnoise2(spindriftUv * vec2(2.8, 4.6) + vec2(-uTime * 0.35, n2C * 1.4)), foamMicroW)
-          : 0.5;
-        float windFiligree = smoothstep(0.58, 0.90, spinStreakA * 0.58 + spinStreakB * 0.42);
-
-        float crestPeak = smoothstep(0.45, 1.25, waveH) * smoothstep(0.44, 0.82, dampedWaveCrest);
-        float crestBreakup = foamMicroW > 0.01
-          ? mix(0.5, smoothstep(0.54, 0.88, ridgedNoise2(vec2(alongW * 0.34 - uTime * 0.85, acrossW * 0.62 + n2C * 2.0))), foamMicroW)
-          : 0.35;
-        float crestCaps = crestPeak * crestBreakup * (0.42 + 0.58 * spinStreakB);
-        float spindriftLines = windFiligree * smoothstep(0.24, 0.90, waveH) * 0.55;
-        float deepOceanRamp = smoothstep(12.0, 24.0, vShoreDist);
-        float openOceanFoam =
-          clamp((crestCaps * 0.20 + spindriftLines * 0.13) * (0.22 + 0.78 * detailFade), 0.0, 0.22) *
-          oceanOpenMask *
-          openOceanDistFade *
-          mix(0.38, 1.0, deepOceanRamp) *
-          mix(1.0, 0.24, auroraWaterMask);
-
-        float riverRapidFoam = vRiverMask * smoothstep(0.64, 0.92, shoreLace * 0.52 + shoreNoise * 0.48) * 0.20 * mix(1.0, 0.36, auroraWaterMask) * waterMidLodW * tarnDistFade;
-        float wakeFoamTotal = 0.0;
-
-        // Live Aircraft Ground-Effect Water Wake & Rooster-Tail Spray Trail (AGL < 24m)
+        // Bound the wake before evaluating the foam field. The longest
+        // board wake reaches 36.4 m plus its rails. The aircraft wake
+        // tapers to zero at 145 m, with a wider Kelvin angle.
         float craftHeightAboveWater = uPlayerPos.y - uWaterLevel;
         float wakeVis = uPlayerOverWater * (1.0 - smoothstep(2.5, 25.0, craftHeightAboveWater)) * (1.0 - smoothstep(4.0, 26.0, uPlayerAgl));
-        if (wakeVis > 0.01) {
-          vec2 relP = pXZ - uPlayerPos.xz;
-          vec2 fwd = normalize(uPlayerHeadingXZ);
-          vec2 right = vec2(-fwd.y, fwd.x);
-          float along = dot(relP, fwd);   // negative behind craft
+        vec2 relP = pXZ - uPlayerPos.xz;
+        float along = dot(relP, uPlayerHeadingXZ);
+        bool inWake = wakeVis > 0.01 && (uBoardWake > 0.5
+          ? along < 0.52 && dot(relP, relP) < 1600.0 && uPlayerAgl < 2.6 && uPlayerSpeed > 2.0
+          : dot(relP, relP) < 36100.0 && uPlayerSpeed > 2.5);
+
+        float surfDistZone = 1.0 - smoothstep(0.5, 7.0, vShoreDist);
+        float shoreZone = max(1.0 - smoothstep(0.15, 3.2, depth), surfDistZone * oceanOpenMask);
+        float shoreEdge = max(1.0 - smoothstep(0.0, 0.58, depth), (1.0 - smoothstep(0.0, 1.5, vShoreDist)) * oceanOpenMask);
+        float foamDistFade = 1.0 - smoothstep(180.0, 760.0, distToCam);
+        float foamMicroW = waterMicroLodW * (1.0 - smoothstep(0.22, 0.90, pxFootprint));
+        float shoreWebB = 0.54, shoreLace = 0.5, shoreNoise = 0.5;
+        if (shoreZone > 0.0 || inWake) {
+          vec2 shoreFoamUv = pXZ * 0.22 - flow * uTime * 0.62 + vec2(n2C * 0.9, -n1C * 0.75);
+          float shoreWebA = mix(0.54, ridgedNoise2(shoreFoamUv * 1.45), foamDistFade * footprintMidFade);
+          shoreWebB = foamMicroW > 0.01
+            ? mix(shoreWebA, ridgedNoise2(shoreFoamUv * 2.9 + vec2(n1C * 1.8)), foamMicroW)
+            : shoreWebA;
+          shoreLace = smoothstep(mix(0.46, 0.36, auroraWaterMask), 0.88, shoreWebA * 0.56 + shoreWebB * 0.44);
+          shoreNoise = mix(0.5, fbm2Fast(shoreFoamUv * 0.95), 0.35 + 0.65 * foamDistFade);
+        }
+
+        float shoreFoam = 0.0;
+        if (shoreZone > 0.0) {
+          float surfPhase = min(depth * 2.1, vShoreDist * 0.95);
+          float swashWaveA = smoothstep(0.32, 0.78, sin(surfPhase - uTime * 2.8 + shoreNoise * 4.2) * 0.5 + 0.5);
+          float swashWaveB = smoothstep(0.38, 0.82, sin(surfPhase * 1.75 - uTime * 3.6 - shoreNoise * 3.2) * 0.5 + 0.5);
+          shoreFoam = clamp(
+            (shoreZone * max(swashWaveA, swashWaveB * 0.85) * (0.18 + 0.72 * shoreLace) + shoreEdge * 0.77) *
+            smoothstep(0.35, 0.84, shoreNoise * 0.50 + shoreLace * 0.55 + shoreEdge * 0.27),
+            0.0,
+            1.0
+          ) * (0.26 + 0.74 * foamDistFade) * mix(0.15, 1.0, max(oceanOpenMask, volcanicMask));
+          // Reuse resolved capillary waves to break the edges of the
+          // foam. A thin line of bubbles rides up the wet bank, leaving
+          // the darker gravel visible through the gaps in the backwash.
+          float fizz = 1.0 - abs(2.0 * sprayDetail - 1.0);
+          float bubbles = mix(0.38, smoothstep(0.50, 0.96, fizz * 0.68 + shoreLace * 0.32), foamMicroW);
+          float runup = 0.12 + swashWaveA * 0.32 + (shoreNoise - 0.5) * 0.48;
+          float lip = 1.0 - smoothstep(0.028, 0.22, abs(depth - runup));
+          float lace = lip * bubbles * (0.26 + 0.34 * swashWaveB) * waterMidLodW;
+          shoreFoam *= mix(1.0, 0.17 + 0.64 * bubbles + 0.12 * swashWaveB, oceanOpenMask);
+          shoreFoam = max(shoreFoam, lace * smoothstep(-0.04, 0.08, vSignedDepth) * (1.0 - volcanicMask));
+        }
+
+        // The spindrift and crest masks are both identically zero below
+        // 24 cm. Skip all four noise layers on inland water and in troughs.
+        float openOceanFoam = 0.0;
+        if (oceanOpenMask > 0.0 && waveH > 0.24 && openOceanDistFade > 0.0) {
+          vec2 spindriftUv = windUV * vec2(0.085, 0.44) + vec2(-uTime * 0.58, (n1C - 0.5) * 2.1);
+          float spinStreakA = fbm2Fast(spindriftUv * vec2(1.0, 1.7));
+          float spinStreakB = foamMicroW > 0.01
+            ? mix(0.5, vnoise2(spindriftUv * vec2(2.8, 4.6) + vec2(-uTime * 0.35, n2C * 1.4)), foamMicroW)
+            : 0.5;
+          float windFiligree = smoothstep(0.58, 0.90, spinStreakA * 0.58 + spinStreakB * 0.42);
+          float crestPeak = smoothstep(0.45, 1.25, waveH) * smoothstep(0.44, 0.82, dampedWaveCrest);
+          float crestBreakup = foamMicroW > 0.01 && crestPeak > 0.0
+            ? mix(0.5, smoothstep(0.54, 0.88, ridgedNoise2(vec2(windUV.x * 0.34 - uTime * 0.85, windUV.y * 0.62 + n2C * 2.0))), foamMicroW)
+            : 0.35;
+          float crestCaps = crestPeak * crestBreakup * (0.42 + 0.58 * spinStreakB);
+          float spindriftLines = windFiligree * smoothstep(0.24, 0.90, waveH) * 0.55;
+          float deepOceanRamp = smoothstep(12.0, 24.0, vShoreDist);
+          openOceanFoam = clamp((crestCaps * 0.20 + spindriftLines * 0.13) * (0.22 + 0.78 * detailFade), 0.0, 0.22)
+            * oceanOpenMask * openOceanDistFade * mix(0.38, 1.0, deepOceanRamp) * mix(1.0, 0.24, auroraWaterMask);
+        }
+
+        // Even a broad lake can use the river mask. Its short whitecaps
+        // follow the chop without evaluating the five shore noise layers.
+        float rippleCrest = 1.0 - abs(2.0 * n2C - 1.0);
+        float frothField = rippleCrest * 0.46 + reefMottle * 0.36 + sprayDetail * 0.18;
+        float riverRapidFoam = vRiverMask * smoothstep(0.60, 0.90, frothField) * 0.20 * mix(1.0, 0.36, auroraWaterMask) * waterMidLodW * tarnDistFade;
+        float breaking = smoothstep(0.004, 0.025, 1.0 - N.y);
+        riverRapidFoam *= 0.16 + 0.84 * max(shoreZone, breaking);
+        riverRapidFoam *= mix(1.0, 0.12 + 0.88 * smoothstep(0.29, 0.81, sprayDetail), waveletFade);
+        if (vPierImpact > 0.0) {
+          float froth = smoothstep(0.27, 0.78, sprayDetail * 0.72 + frothField * 0.28);
+          riverRapidFoam = max(riverRapidFoam, vPierImpact * (0.12 + 0.62 * froth) * waterMicroLodW);
+        }
+        float wakeFoamTotal = 0.0;
+
+        // Board spray and aircraft downwash have very different footprints.
+        if (inWake) {
+          vec2 right = vec2(-uPlayerHeadingXZ.y, uPlayerHeadingXZ.x);
           float across = abs(dot(relP, right));
-          float dCraft = length(relP);
-
-          // Concentric ground-effect rotor/wing wash directly beneath craft
-          float downwash = exp(-(dCraft * dCraft) / (26.0 * 26.0));
-          float washWave = 0.5 + 0.5 * sin(dCraft * 0.55 - uTime * 11.5);
-          float washRipples = washWave * washWave;
-          float centerFoam = downwash * (0.45 + 0.55 * washRipples) * smoothstep(0.20, 0.64, shoreLace * 0.5 + shoreNoise * 0.5 + 0.22);
-
-          // Expanding Kelvin V-wake & frothy rooster-tail spray trailing behind craft!
           float behind = max(0.0, -along);
-          float wakeLenFade = (1.0 - smoothstep(12.0, 145.0, behind)) * smoothstep(0.0, 10.0, behind);
-          float kelvinHalfW = 4.5 + behind * 0.28;
-          float vArmDelta = (across - kelvinHalfW) / (3.4 + behind * 0.045);
-          float vArm = exp(-vArmDelta * vArmDelta);
-          float roosterDelta = across / (3.2 + behind * 0.055);
-          float roosterCore = exp(-roosterDelta * roosterDelta) * (1.0 - smoothstep(6.0, 95.0, behind));
-          float speedFactor = smoothstep(2.5, 18.0, uPlayerSpeed) * clamp(uPlayerSpeed / 55.0, 0.25, 1.25);
-          wakeFoamTotal = wakeVis * speedFactor * (
-            centerFoam * 0.94 +
-            wakeLenFade * (vArm * 0.76 + roosterCore * 0.88) * smoothstep(0.22, 0.70, shoreLace * 0.55 + shoreNoise * 0.45 + 0.20)
-          );
+          if (uBoardWake > 0.5) {
+            // A board throws spray off its rails and leaves a narrow
+            // broken trail behind the foil. Keep the view ahead clear.
+            float glide = smoothstep(2.0, 15.0, uPlayerSpeed) * (1.0 - smoothstep(0.9, 2.6, uPlayerAgl));
+            float wakeLength = 9.0 + min(uPlayerSpeed, 38.0) * 0.72;
+            float tail = (1.0 - smoothstep(3.2, wakeLength, behind)) * (1.0 - smoothstep(-0.65, 0.52, along));
+            float froth = sprayDetail * 0.75 + shoreWebB * 0.25;
+            float arm = abs(across - 0.32 - behind * 0.22 - (n2C + froth - 1.0) * 0.35);
+            float foamArm = 1.0 - smoothstep(0.015, 0.21 + behind * 0.072, arm);
+            float core = (1.0 - smoothstep(0.12, 0.51 + behind * 0.093, across))
+              * (1.0 - smoothstep(1.2, wakeLength * 0.57, behind));
+            float bubbles = smoothstep(0.34, 0.71, froth);
+            wakeFoamTotal = glide * tail * (0.75 * foamArm + 0.64 * core) * (0.05 + 0.95 * bubbles);
+          } else {
+            float dCraft = length(relP);
+            float downwash = exp(-(dCraft * dCraft) / (26.0 * 26.0));
+            float washWave = 0.5 + 0.5 * sin(dCraft * 0.55 - uTime * 11.5);
+            float centerFoam = downwash * (0.45 + 0.55 * washWave * washWave)
+              * smoothstep(0.20, 0.64, shoreLace * 0.5 + shoreNoise * 0.5 + 0.22);
+            float wakeLenFade = (1.0 - smoothstep(12.0, 145.0, behind)) * smoothstep(0.0, 10.0, behind);
+            float kelvinHalfW = 4.5 + behind * 0.28;
+            float vArmDelta = (across - kelvinHalfW) / (3.4 + behind * 0.045);
+            float vArm = exp(-vArmDelta * vArmDelta);
+            float roosterDelta = across / (3.2 + behind * 0.055);
+            float roosterCore = exp(-roosterDelta * roosterDelta) * (1.0 - smoothstep(6.0, 95.0, behind));
+            float speedFactor = smoothstep(2.5, 18.0, uPlayerSpeed) * clamp(uPlayerSpeed / 55.0, 0.25, 1.25);
+            wakeFoamTotal = wakeVis * speedFactor * (
+              centerFoam * 0.94 +
+              wakeLenFade * (vArm * 0.76 + roosterCore * 0.88) * smoothstep(0.22, 0.70, shoreLace * 0.55 + shoreNoise * 0.45 + 0.20)
+            );
+          }
         }
 
         float nearAndWakeFoam = clamp(max(shoreFoam * mix(0.88, 0.52, auroraWaterMask), max(riverRapidFoam, wakeFoamTotal * 0.88)), 0.0, 0.90);
@@ -3711,11 +4189,19 @@ export function buildHyperRealWater(
         float shallowClear = shoalBand * oceanOpenMask * (1.0 - volcanicMask) * (1.0 - auroraWaterMask);
         float lagoonClear = (1.0 - smoothstep(4.5, 9.5, depth)) * oceanOpenMask * (1.0 - volcanicMask) * (1.0 - auroraWaterMask);
         float stdAlpha = mix(mix(0.84, 0.54, shallowClear), 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
+        float clearBank = (1.0 - smoothstep(0.1, 3.0, depth)) * calmTarnMask * (1.0 - volcanicMask);
+        stdAlpha *= 1.0 - 0.56 * clearBank * (1.0 - fresnel) * (1.0 - foamAlpha);
+        // Feather the last few centimetres over wet shingle, retaining
+        // grazing reflections and a broken film of foam at the waterline.
+        float film = (1.0 - smoothstep(0.0, 0.86, depth)) * clearBank;
+        stdAlpha *= mix(1.0, 0.16 + 0.49 * fresnel + 0.35 * foamAlpha, film);
         float lagoonAlpha = mix(0.48, 0.58, clamp(depth / 8.0, 0.0, 1.0));
         lagoonAlpha = mix(lagoonAlpha, 0.96, clamp(foamAlpha * 0.85, 0.0, 1.0));
         float baseAlpha = coverage * mix(stdAlpha, lagoonAlpha, lagoonClear) * (1.0 - meniscusFeather * 0.82);
         float alpha = mix(baseAlpha, 1.0, edgeMelt);
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -3725,11 +4211,16 @@ export function buildHyperRealWater(
   mesh.frustumCulled = false;
   mesh.receiveShadow = true;
   mesh.renderOrder = 1;
+  const shoal = !useOceanSwell && land?.getObjectByName(COAST);
+  const refineChannel = useOceanSwell ? undefined : riverWaterPatch(
+    mesh, disposables, land?.geometry, shoal instanceof THREE.Mesh ? shoal.geometry : undefined
+  );
 
   return {
     mesh,
     uniforms,
-    update(simTime, playerPos, playerVel, playerAgl, overWater): void {
+    update(simTime, playerPos, playerVel, playerAgl, overWater, surfaceBoard = false): void {
+      uniforms.uChannelDetail.value = refineChannel?.(playerPos) ? 1 : 0;
       uniforms.uTime.value = simTime;
       (uniforms.uPlayerPos.value as THREE.Vector3).set(playerPos.x, playerPos.y, playerPos.z);
       const horizSpeed = Math.hypot(playerVel.x, playerVel.z);
@@ -3742,6 +4233,7 @@ export function buildHyperRealWater(
       uniforms.uPlayerSpeed.value = horizSpeed;
       uniforms.uPlayerAgl.value = playerAgl;
       uniforms.uPlayerOverWater.value = overWater ? 1.0 : 0.0;
+      uniforms.uBoardWake.value = surfaceBoard ? 1.0 : 0.0;
     },
     setSunShadow(shadowMap, shadowMatrix, enabled): void {
       uniforms.uSunShadowMap.value = shadowMap ?? getSafeDummyShadowMap();
@@ -3819,6 +4311,9 @@ export function* buildWaterfallsAndMistSteps(
   const aMistOrigin = new Float32Array(totalMistPuffs * 4);
   const aMistDir = new Float32Array(totalMistPuffs * 4);
   const aMistSeed = new Float32Array(totalMistPuffs * 4);
+  const mistBounds = new THREE.Box3();
+  const center = new THREE.Vector3();
+  let widestPuff = 0;
 
   let rng = 541979 >>> 0;
   const nextRand = (): number => {
@@ -3838,90 +4333,9 @@ export function* buildWaterfallsAndMistSteps(
     const px = -fz; // lateral tangent along cliff lip
     const pz = fx;
 
-    // Sample the verified 12-segment terrain-cleared parabolic waterfall profile from Round 2A!
     const profile = terrain.sampleWaterfallClearProfile(wf, 12);
-    const profMaxIdx = profile.length - 1;
-
-    // Helper to build a clearance-guaranteed plunging cascade curtain (main sheet or outer spray veil)
-    const buildCurtainMesh = (forwardOffset: number, isOuterVeil: boolean): THREE.Mesh => {
-      const segU = 14;
-      const segV = 20;
-      const cols = segU + 1;
-      const rows = segV + 1;
-      const posArr = new Float32Array(cols * rows * 3);
-      const uvArr = new Float32Array(cols * rows * 2);
-
-      for (let iv = 0; iv < rows; iv++) {
-        const v = iv / segV; // 0 at cliff lip, 1 plunging into water
-        const pf = v * profMaxIdx;
-        const p0 = Math.min(profMaxIdx, Math.floor(pf));
-        const p1 = Math.min(profMaxIdx, p0 + 1);
-        const pt = pf - p0;
-
-        const baseX =
-          profile[p0].curtainPos.x + (profile[p1].curtainPos.x - profile[p0].curtainPos.x) * pt;
-        const baseY =
-          profile[p0].curtainPos.y + (profile[p1].curtainPos.y - profile[p0].curtainPos.y) * pt;
-        const baseZ =
-          profile[p0].curtainPos.z + (profile[p1].curtainPos.z - profile[p0].curtainPos.z) * pt;
-
-        // Extend top lip +1.6m cleanly over lip & plunge bottom 3.5m into pool so zero seam gaps appear
-        const y = v < 0.08 ? baseY + (1.0 - v / 0.08) * 1.6 : baseY - v * 3.5;
-        const widthSpread = width * (isOuterVeil ? 1.02 + v * 0.34 : 0.94 + v * 0.26);
-
-        for (let iu = 0; iu < cols; iu++) {
-          const u = iu / segU;
-          const lat = (u - 0.5) * widthSpread;
-          const rockBulge =
-            Math.sin(u * Math.PI * 3.0 + wIdx * 1.7) * 1.15 * (1.0 - v * 0.35) +
-            Math.cos(u * Math.PI * 5.0 - v * 4.0) * 0.45;
-          let vx = baseX + px * lat + fx * (rockBulge + forwardOffset);
-          let vz = baseZ + pz * lat + fz * (rockBulge + forwardOffset);
-
-          // Strictly guarantee EVERY plunging vertex clears the carved horseshoe cliff face by >= 1.5m!
-          if (v > 0.03 && v < 0.96) {
-            const minClear = isOuterVeil ? 3.2 : 1.75;
-            for (let pushStep = 0; pushStep < 12; pushStep++) {
-              const rockY = terrain.heightAt(vx, vz);
-              if (y - rockY >= minClear) break;
-              vx += fx * 1.6;
-              vz += fz * 1.6;
-            }
-          }
-
-          const idx = iv * cols + iu;
-          posArr[idx * 3] = vx;
-          posArr[idx * 3 + 1] = y;
-          posArr[idx * 3 + 2] = vz;
-
-          uvArr[idx * 2] = u;
-          uvArr[idx * 2 + 1] = v;
-        }
-      }
-
-      const idxArr = new Uint16Array(segU * segV * 6);
-      let p = 0;
-      for (let iv = 0; iv < segV; iv++) {
-        for (let iu = 0; iu < segU; iu++) {
-          const a = iv * cols + iu;
-          const b = a + 1;
-          const c = (iv + 1) * cols + iu;
-          const d = c + 1;
-          idxArr[p++] = a;
-          idxArr[p++] = c;
-          idxArr[p++] = b;
-          idxArr[p++] = b;
-          idxArr[p++] = c;
-          idxArr[p++] = d;
-        }
-      }
-
-      const curtainGeo = new THREE.BufferGeometry();
-      curtainGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-      curtainGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
-      curtainGeo.setIndex(new THREE.BufferAttribute(idxArr, 1));
-      curtainGeo.computeVertexNormals();
-
+    const buildCurtainMesh = (isOuterVeil: boolean): THREE.Mesh => {
+      const curtainGeo = waterfallCurtain(terrain, wf, profile, wIdx, isOuterVeil);
       const windDriftVec = new THREE.Vector3(0, 0, 0);
       const curtainUniforms: Record<string, THREE.IUniform> = {
         uTime: { value: 0 },
@@ -3960,7 +4374,8 @@ export function* buildWaterfallsAndMistSteps(
             vUv = uv;
             vec4 wp = modelMatrix * vec4(position, 1.0);
             // Physical parabolic wind bending (displacement ~ t_fall^2 ~ v^2); outer spray veil bends further!
-            float bend = uv.y * uv.y * (1.0 + uVeilMode * 0.65);
+            float fall = max(uv.y, 0.0);
+            float bend = fall * fall * (1.0 + uVeilMode * 0.65);
             float gust = 0.86 + 0.14 * sin(uTime * 1.45 + uSeed + uv.y * 4.2);
             wp.x += uWindDrift.x * bend * gust;
             wp.z += uWindDrift.z * bend * gust;
@@ -3997,18 +4412,27 @@ export function* buildWaterfallsAndMistSteps(
             float distToCam = length(toCam);
             vec3 viewDir = -toCam / max(distToCam, 0.001);
 
-            // Domain-warped organic lateral borders split the sheet into ragged plunging braids & tendrils
-            // instead of razor-straight white rectangular tape billboards!
-            float accelV = pow(max(vUv.y, 0.001), 0.74);
-            float edgeWarp = (fbm2Fast(vec2(vUv.y * 5.2 - uTime * 1.4, vUv.x * 3.0 + uSeed)) - 0.5) * 0.24;
-            float fineEdge = (fbm2Fast(vec2(vUv.y * 12.4 - uTime * 2.7, vUv.x * 6.8 - uSeed * 0.6)) - 0.5) * 0.09;
-            float uWarped = vUv.x + edgeWarp + fineEdge * (0.45 + 0.55 * vUv.y);
-            float margin = mix(0.11, 0.19, vUv.y);
+            // Keep the lip in its notch. The flow separates into filaments as
+            // it accelerates, with a shared phase across the top of the fall.
+            float fall = max(vUv.y, 0.0);
+            float accelV = min(vUv.y, 0.0) * 2.5 + sqrt(fall + 0.04) - 0.2;
+            float edgeWarp = (fbm2Fast(vec2(accelV * 5.2 - uTime * 1.4, vUv.x * 3.0 + uSeed)) - 0.5) * 0.24;
+            float fineEdge = (fbm2Fast(vec2(accelV * 12.4 - uTime * 2.7, vUv.x * 6.8 - uSeed * 0.6)) - 0.5) * 0.09;
+            float uWarped = vUv.x + (edgeWarp + fineEdge) * (0.28 + 0.72 * smoothstep(0.0, 0.68, fall));
+            float margin = mix(0.09, 0.19, fall);
             float sideFade =
               smoothstep(margin * 0.25, margin + 0.11, uWarped) *
               (1.0 - smoothstep(1.0 - margin - 0.11, 1.0 - margin * 0.25, uWarped));
-            float crestWarp = edgeWarp * 0.36 + fineEdge * 0.20 + (fbm2Fast(vec2(uWarped * 5.2 + uSeed, uTime * 0.85)) - 0.5) * 0.14;
-            float topLip = smoothstep(0.02, 0.30, vUv.y + crestWarp);
+            // The ledge divides the flow into persistent channels. Keep their
+            // source fixed while foam and spray move through them.
+            float flow = fbm2Fast(vec2(uWarped * 4.3 + uSeed, fall * 1.6 + uSeed * 0.14));
+            float crestWarp = edgeWarp * 0.36 + fineEdge * 0.20 + (flow - 0.5) * 0.14;
+            float channel = smoothstep(0.23, 0.64, flow);
+            float throat = 1.0 - smoothstep(0.015, 0.46, fall);
+            float topLip = uVeilMode > 0.5
+              ? smoothstep(0.04, 0.25, fall + crestWarp * 0.48)
+              : smoothstep(-0.19, -0.106, vUv.y + crestWarp * 0.22);
+            topLip *= 1.0 - 0.64 * (1.0 - channel) * throat;
             float bottomPlunge = (1.0 - smoothstep(0.76, 0.99, vUv.y - fineEdge * 0.24));
 
             // Distinct braided plunging stream channels so glistening dark wet cliff rock shows between ribbons!
@@ -4017,6 +4441,7 @@ export function* buildWaterfallsAndMistSteps(
             float braidMacro = fbm2Fast(vec2(bx * 6.4 + uSeed, accelV * 1.45 - uTime * 1.28));
             float braidRibbons = ridgedNoise2(vec2(bx * 9.8 - uSeed * 0.4, accelV * 2.55 - uTime * 1.98));
             float streamCore = smoothstep(0.28, 0.76, braidMacro * 0.56 + braidRibbons * 0.54);
+            streamCore = mix(streamCore, channel, 0.58 * throat);
 
             // Multi-layer gravity-accelerating plunging aerated foam streaks & water filaments
             float s1 = fbm2Fast(vec2(bx * 14.0 + uSeed, accelV * 6.0 - uTime * 2.75));
@@ -4025,7 +4450,8 @@ export function* buildWaterfallsAndMistSteps(
 
             float streaks = clamp(s1 * 0.42 + s2 * 0.32 + s3 * 0.34, 0.0, 1.0);
             float aerated = smoothstep(uVeilMode > 0.5 ? 0.44 : 0.34, 0.84, streaks * (0.44 + 0.66 * streamCore));
-            float lipRoll = smoothstep(0.05, 0.16, vUv.y + crestWarp * 0.55) * (1.0 - smoothstep(0.16, 0.34, vUv.y + crestWarp * 0.35)) * (0.28 + 0.72 * streamCore);
+            float lipRoll = smoothstep(-0.086, 0.026, vUv.y + crestWarp * 0.25)
+              * (1.0 - smoothstep(0.02, 0.21, vUv.y + crestWarp * 0.46)) * (0.28 + 0.72 * streamCore);
             // Soft churning whitewater impact collar where plunging ribbons melt into the plunge pool!
             float plungeCollar = smoothstep(0.68, 0.94, vUv.y) * (0.42 + 0.58 * smoothstep(0.22, 0.82, s1 * 0.54 + s3 * 0.46));
             float foamMask = clamp(aerated * 0.86 + lipRoll * 0.62 + plungeCollar * 0.84, 0.0, 1.0);
@@ -4040,6 +4466,8 @@ export function* buildWaterfallsAndMistSteps(
             vec3 foamTint = mix(vec3(0.76, 0.91, 0.96), vec3(0.99, 1.0, 1.0), clamp(foamMask * 0.78 + plungeCollar * 0.34, 0.0, 1.0));
             float foamMix = clamp(pow(foamMask, 1.24) * 0.86 + plungeCollar * 0.28, 0.0, 0.94);
             vec3 waterCol = mix(translucentCore, foamTint, foamMix);
+            float feeder = 1.0 - smoothstep(-0.035, 0.094, vUv.y);
+            waterCol *= 1.0 - 0.54 * (1.0 - channel) * feeder;
             vec3 col = waterCol * mix(vec3(0.66, 0.78, 0.88), uSunColor * 1.14, sunLit * 0.72);
 
             float effDist = max(0.0, distToCam - 420.0);
@@ -4073,166 +4501,29 @@ export function* buildWaterfallsAndMistSteps(
               0.0,
               0.46
             );
+            mainAlpha = max(mainAlpha, feeder * (0.32 + 0.54 * channel));
             float baseAlpha = uVeilMode > 0.5 ? veilAlpha : mainAlpha;
             float alpha = sideFade * topLip * bottomPlunge * baseAlpha * (1.0 - fogFactor * 0.28);
             if (alpha < 0.015) discard;
             gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
           }
         `,
       });
 
       disposables.push(curtainGeo, curtainMat);
       const curtainMesh = new THREE.Mesh(curtainGeo, curtainMat);
-      curtainMesh.frustumCulled = false;
       curtainMesh.renderOrder = isOuterVeil ? 4 : 3;
       uniformsList.push(curtainUniforms);
       windEntries.push({ uniform: windDriftVec, wf });
       return curtainMesh;
     };
 
-    // 4A. Dual-Layer Plunging Waterfall Curtain + Dark Glistening Wet-Rock Seep Lip Channel!
-    // Elevated >= +0.35m above local cliff rock at every vertex and sloping smoothly forward
-    // toward the cliff drop-off (`normal`) so NO wet-rock channel ever buries underground!
-    const lipOrigin = profile[0].curtainPos;
-    const seepGeo = new THREE.PlaneGeometry(width * 1.48, 22, 10, 6);
-    seepGeo.rotateX(-Math.PI * 0.5);
+    group.add(buildCurtainMesh(false));
+    group.add(buildCurtainMesh(true));
 
-    const seepCenterX = lipOrigin.x - fx * 6.5;
-    const seepCenterZ = lipOrigin.z - fz * 6.5;
-    const centerRockY = terrain.heightAt(seepCenterX, seepCenterZ);
-    const topPosRockY = terrain.heightAt(wf.topPos.x, wf.topPos.z);
-    const lipRockY = terrain.heightAt(lipOrigin.x, lipOrigin.z);
-    const seepCenterY = Math.max(lipOrigin.y, wf.topPos.y, centerRockY, topPosRockY, lipRockY) + 0.45;
-
-    const seepPosAttr = seepGeo.getAttribute('position') as THREE.BufferAttribute;
-    for (let vi = 0; vi < seepPosAttr.count; vi++) {
-      const lx = seepPosAttr.getX(vi);
-      const lz = seepPosAttr.getZ(vi);
-      // In rotation.y = atan2(fx, fz), local (lx, lz) maps to world (lx * fz + lz * fx, -lx * fx + lz * fz)
-      const wx = seepCenterX + lx * fz + lz * fx;
-      const wz = seepCenterZ - lx * fx + lz * fz;
-      const h0 = terrain.heightAt(wx, wz);
-      const h1 = terrain.heightAt(wx + fx * 1.6, wz + fz * 1.6);
-      const h2 = terrain.heightAt(wx - fx * 1.6, wz - fz * 1.6);
-      const h3 = terrain.heightAt(wx + px * 1.6, wz + pz * 1.6);
-      const h4 = terrain.heightAt(wx - px * 1.6, wz - pz * 1.6);
-      const localRockMax = Math.max(h0, h1, h2, h3, h4);
-      const forwardFrac = clamp((lz + 11.0) / 22.0, 0.0, 1.0);
-      // Slope smoothly forward toward the cliff drop-off while staying strictly >= +0.38m above local rock!
-      const targetWorldY = Math.max(
-        localRockMax + 0.42,
-        lipOrigin.y + 0.36 + (1.0 - forwardFrac) * 0.52
-      );
-      seepPosAttr.setY(vi, targetWorldY - seepCenterY);
-    }
-    seepPosAttr.needsUpdate = true;
-    seepGeo.computeVertexNormals();
-
-    const seepMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      fog: false,
-      uniforms: {
-        uTime: { value: 0 },
-        uWaterTint: { value: shallowCol.clone() },
-        uSunDir: { value: sunVec.clone() },
-        uSunColor: { value: sunCol.clone() },
-        uSkyZenith: { value: skyZenithCol.clone() },
-        uSkyHorizon: { value: skyHorizonCol.clone() },
-        uHazeColor: { value: hazeCol.clone() },
-        uHazeDensity: { value: hazeDensity },
-        uValleyBaseY: { value: valleyBaseY },
-        uGroundBounce: { value: groundBounceCol.clone() },
-        uDustFactor: { value: climate.dustIntensity },
-        uHumidity: { value: climate.baseHumidity },
-        uCloudDensity: { value: climate.cloudDensity },
-        uCloudBaseY: { value: climate.cloudBaseY },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-        void main() {
-          vUv = uv;
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform vec3 uWaterTint;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uSkyZenith;
-        uniform vec3 uSkyHorizon;
-        uniform vec3 uHazeColor;
-        uniform float uHazeDensity;
-        uniform float uValleyBaseY;
-        uniform vec3 uGroundBounce;
-        uniform float uDustFactor;
-        uniform float uHumidity;
-        uniform float uCloudDensity;
-        uniform float uCloudBaseY;
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-        ${NOISE_GLSL}
-        ${SKY_SCATTER_GLSL}
-        void main() {
-          vec3 toCam = cameraPosition - vWorldPos;
-          float distToCam = length(toCam);
-          vec3 viewDir = -toCam / max(distToCam, 0.001);
-
-          float edgeJit = (fbm2Fast(vec2(vUv.y * 4.5 - uTime * 0.8, vUv.x * 3.5)) - 0.5) * 0.24;
-          float lat = abs(vUv.x - 0.5 + edgeJit * 0.45) * 2.0;
-          float rockMask = (1.0 - smoothstep(0.32, 1.0, lat)) * smoothstep(0.0, 0.34, vUv.y) * (1.0 - smoothstep(0.60, 1.0, vUv.y));
-          float streamMask = (1.0 - smoothstep(0.18, 0.78, lat)) * smoothstep(0.0, 0.32, vUv.y) * (1.0 - smoothstep(0.56, 1.0, vUv.y));
-          float flowFoam = smoothstep(0.42, 0.82, fbm2Fast(vec2(vUv.x * 7.5, vUv.y * 5.0 - uTime * 2.2)));
-          float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
-          vec3 wetRock = vec3(0.07, 0.075, 0.085) * mix(0.65, 1.0, cloudShadow);
-          vec3 streamCol = mix(uWaterTint * 0.75, vec3(0.92, 0.96, 1.0) * uSunColor, flowFoam * 0.75) * mix(0.68, 1.0, cloudShadow);
-          vec3 col = mix(wetRock, streamCol, streamMask);
-
-          float effDist = max(0.0, distToCam - 420.0);
-          float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-          float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-          float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-          float fogFactor = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
-          vec3 skyAerial = evalRayleighMieSky(
-            vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
-            uSunDir,
-            uSunColor,
-            uSkyZenith,
-            uSkyHorizon,
-            uHazeColor,
-            uGroundBounce,
-            uDustFactor,
-            uHumidity,
-            false
-          );
-          vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-          vec3 hazeTint = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, fogFactor));
-          col = mix(min(col, vec3(0.94)), hazeTint, fogFactor);
-
-          float alpha = clamp(max(rockMask * 0.86, streamMask * 0.92) * (1.0 - fogFactor * 0.36), 0.0, 0.92);
-          if (alpha < 0.02) discard;
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
-    });
-    disposables.push(seepGeo, seepMat);
-    const seepMesh = new THREE.Mesh(seepGeo, seepMat);
-    seepMesh.position.set(seepCenterX, seepCenterY, seepCenterZ);
-    seepMesh.rotation.y = Math.atan2(fx, fz);
-    seepMesh.renderOrder = 2;
-    group.add(seepMesh);
-    uniformsList.push(seepMat.uniforms);
-    group.add(buildCurtainMesh(0.0, false));
-    group.add(buildCurtainMesh(2.4, true));
-
-    // 4B. Boiling Splash Plunge-Pool Collar at exact profile plunge impact point
-    const lastProf = profile[profMaxIdx];
+    const lastProf = profile[profile.length - 1];
     const poolX = lastProf.curtainPos.x + fx * 3.5;
     const poolZ = lastProf.curtainPos.z + fz * 3.5;
     const poolY = (waterDatumY > -900 ? waterDatumY : wf.topPos.y - drop) + 0.42;
@@ -4298,6 +4589,8 @@ export function* buildWaterfallsAndMistSteps(
           float alpha = clamp(boil * (1.0 - smoothstep(0.30, 0.98, r)) * 0.84, 0.0, 0.86);
           if (alpha < 0.01) discard;
           gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
         }
       `,
     });
@@ -4383,6 +4676,8 @@ export function* buildWaterfallsAndMistSteps(
           float alpha = clamp(bandEnv * archFade * mistDrift * glintAngle * distVis * hazeAtten * 0.28, 0.0, 0.30);
           if (alpha < 0.005) discard;
           gl_FragColor = vec4(bowCol, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
         }
       `,
     });
@@ -4418,6 +4713,15 @@ export function* buildWaterfallsAndMistSteps(
       aMistDir[i4 + 1] = 8.0 + nextRand() * Math.min(22, drop * 0.20); // low pool-hugging vapor rise
       aMistDir[i4 + 2] = spreadDirZ;
       aMistDir[i4 + 3] = 24.0 + nextRand() * 34.0; // wide outward surface drift across plunge pool
+
+      // Instance matrices are identity. The shader moves each centre between
+      // these two bounds with monotone rise and drift, plus a lateral sway.
+      mistBounds.expandByPoint(center.fromArray(aMistOrigin, i4));
+      center.x += aMistDir[i4] * aMistDir[i4 + 3];
+      center.y += aMistDir[i4 + 1];
+      center.z += aMistDir[i4 + 2] * aMistDir[i4 + 3];
+      mistBounds.expandByPoint(center);
+      widestPuff = Math.max(widestPuff, aMistOrigin[i4 + 3]);
 
       aMistSeed[i4] = nextRand(); // phase
       aMistSeed[i4 + 1] = 0.09 + nextRand() * 0.065; // cycle speed
@@ -4535,6 +4839,8 @@ export function* buildWaterfallsAndMistSteps(
         float alpha = clamp(vLifeEnv * softEdge * nearFade * vPeakAlpha, 0.0, 0.17);
         if (alpha < 0.006) discard;
         gl_FragColor = vec4(mistCol, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -4542,7 +4848,8 @@ export function* buildWaterfallsAndMistSteps(
   disposables.push(mistBaseGeo, mistMat);
   const mistMesh = new THREE.InstancedMesh(mistBaseGeo, mistMat, totalMistPuffs);
   disposables.push(mistMesh);
-  mistMesh.frustumCulled = false;
+  mistMesh.boundingSphere = mistBounds.getBoundingSphere(new THREE.Sphere());
+  mistMesh.boundingSphere.radius += widestPuff * (0.62 + 1.06) * 1.38 + Math.hypot(4.8, 4.8 * 0.45);
   mistMesh.renderOrder = 4;
   const ident = new THREE.Matrix4();
   for (let i = 0; i < totalMistPuffs; i++) {
@@ -4597,7 +4904,7 @@ interface RawMeshBuilder {
   norm: number[];
   part: number[]; // 0 = trunk/bark, 0.5 = desert rock, 1 = foliage crown
   hFrac: number[]; // 0..1 normalized height for wind sway & snow tips
-  leafStyle: number[]; // 0 = trunk/rock/conifer/flat palm frond, 1 = smooth broadleaf/deciduous dome
+  leafStyle: number[]; // Distance from the outer rim of a distant spruce
 }
 
 function pushTri(
@@ -4639,93 +4946,38 @@ function pushTri(
   b.leafStyle.push(0.0, 0.0, 0.0);
 }
 
-function addFrustum(
+// Neighbouring strata share one complete edge ring. Jittering each segment
+// independently leaves daylight between the ledges when seen from above.
+function addIrregularProfile(
   b: RawMeshBuilder,
   sides: number,
-  x0: number,
-  y0: number,
-  z0: number,
-  r0: number,
-  x1: number,
-  y1: number,
-  z1: number,
-  r1: number,
-  part: number,
-  hMax: number
-): void {
-  for (let i = 0; i < sides; i++) {
-    const a0 = (i / sides) * Math.PI * 2;
-    const a1 = ((i + 1) / sides) * Math.PI * 2;
-    const c0 = Math.cos(a0);
-    const s0 = Math.sin(a0);
-    const c1 = Math.cos(a1);
-    const s1 = Math.sin(a1);
-
-    const ax0 = x0 + c0 * r0;
-    const az0 = z0 + s0 * r0;
-    const bx0 = x0 + c1 * r0;
-    const bz0 = z0 + s1 * r0;
-    const ax1 = x1 + c0 * r1;
-    const az1 = z1 + s0 * r1;
-    const bx1 = x1 + c1 * r1;
-    const bz1 = z1 + s1 * r1;
-
-    if (r0 > 0.01) {
-      pushTri(b, ax0, y0, az0, bx1, y1, bz1, bx0, y0, bz0, part, hMax);
-    }
-    if (r1 > 0.01) {
-      pushTri(b, ax0, y0, az0, ax1, y1, az1, bx1, y1, bz1, part, hMax);
-    }
-  }
-}
-
-function addIrregularFrustum(
-  b: RawMeshBuilder,
-  sides: number,
-  x0: number,
-  y0: number,
-  z0: number,
-  rx0: number,
-  rz0: number,
-  x1: number,
-  y1: number,
-  z1: number,
-  rx1: number,
-  rz1: number,
   part: number,
   hMax: number,
   seed: number,
-  jaggedness = 0.28
+  profile: [x: number, y: number, z: number, rx: number, rz: number, roughness: number][],
 ): void {
-  const jitter = (k: number, layer: number): number => {
-    const v = Math.sin(k * 12.9898 + layer * 78.233 + seed * 37.719) * 43758.5453;
-    const f = v - Math.floor(v);
-    return 1.0 + (f - 0.5) * 2.0 * jaggedness;
+  type Point = [number, number, number];
+  const noise = (i: number, layer: number) => {
+    const h = Math.sin(i * 12.9898 + layer * 78.233 + seed * 37.719) * 43758.5453;
+    return (h - Math.floor(h)) * 2 - 1;
   };
-  for (let i = 0; i < sides; i++) {
-    const iNext = (i + 1) % sides;
-    const a0 = (i / sides) * Math.PI * 2;
-    const a1 = (iNext / sides) * Math.PI * 2;
-    const j0a = jitter(i, 0);
-    const j0b = jitter(iNext, 0);
-    const j1a = jitter(i, 1);
-    const j1b = jitter(iNext, 1);
-
-    const ax0 = x0 + Math.cos(a0) * rx0 * j0a;
-    const az0 = z0 + Math.sin(a0) * rz0 * j0a;
-    const bx0 = x0 + Math.cos(a1) * rx0 * j0b;
-    const bz0 = z0 + Math.sin(a1) * rz0 * j0b;
-    const ax1 = x1 + Math.cos(a0) * rx1 * j1a;
-    const az1 = z1 + Math.sin(a0) * rz1 * j1a;
-    const bx1 = x1 + Math.cos(a1) * rx1 * j1b;
-    const bz1 = z1 + Math.sin(a1) * rz1 * j1b;
-
-    if (rx0 + rz0 > 0.02) {
-      pushTri(b, ax0, y0, az0, bx1, y1, bz1, bx0, y0, bz0, part, hMax);
+  let lower: Point[] = [];
+  for (const [layer, [x, y, z, rx, rz, roughness]] of profile.entries()) {
+    const upper: Point[] = [];
+    for (let i = 0; i < sides; i++) {
+      const angle = (i / sides) * Math.PI * 2;
+      const radius = 1 + roughness * noise(i, layer);
+      const relief = part === 0 ? 0 : Math.min(0.9, rz * 0.23) * noise(i + sides, layer);
+      upper.push([x + Math.cos(angle) * rx * radius, y + relief, z + Math.sin(angle) * rz * radius]);
     }
-    if (rx1 + rz1 > 0.02) {
-      pushTri(b, ax0, y0, az0, ax1, y1, az1, bx1, y1, bz1, part, hMax);
+    if (layer > 0) {
+      for (let i = 0; i < sides; i++) {
+        const j = (i + 1) % sides;
+        pushTri(b, ...lower[i], ...upper[j], ...lower[j], part, hMax);
+        if (rx > 0) pushTri(b, ...lower[i], ...upper[i], ...upper[j], part, hMax);
+      }
     }
+    lower = upper;
   }
 }
 
@@ -4815,313 +5067,34 @@ function addSmoothBarkFrustum(
   }
 }
 
-function addDroopingBoughSkirt(
-  b: RawMeshBuilder,
-  sides: number,
-  cx: number,
-  yRim: number,
-  cz: number,
-  rOuter: number,
-  yApex: number,
-  rInner: number,
-  hMax: number,
-  seed: number,
-  scallopAmp: number,
-  droopM: number,
-  addUnderside = false
-): void {
-  const slopeNy = (rOuter - rInner) / Math.max(0.5, yApex - yRim);
-  const tipHash = (idx: number, salt: number): number => {
-    const v = Math.sin(idx * 17.31 + seed * 43.17 + salt * 9.73) * 43758.5453;
-    return (v - Math.floor(v)) * 2.0 - 1.0;
-  };
-  const rimVert = (i: number): [number, number, number, number, number, number] => {
-    const idx = i % sides;
-    const jR = tipHash(idx, 1.0);
-    const jY = tipHash(idx, 2.0);
-    const jAng = tipHash(idx, 3.0) * (0.14 / Math.max(sides, 4));
-    const phi = (idx / sides) * Math.PI * 2 + seed * 0.37 + jAng;
-    const lobeWave = Math.cos(idx * Math.PI + seed) * 0.52 + Math.sin(phi * 3.0 + seed * 1.3) * 0.48;
-    const r = rOuter * (1.0 + lobeWave * scallopAmp + jR * 0.085);
-    const py = yRim - Math.max(0, lobeWave) * droopM + Math.max(0, -lobeWave) * droopM * 0.42 + jY * droopM * 0.16;
-    const c = Math.cos(phi);
-    const s = Math.sin(phi);
-    // Soft radial normal blend eliminates faceted flat-cone highlights on close-up spruces
-    const nx = c * 0.78 + (-s) * jR * 0.14;
-    const ny = Math.max(0.24, Math.min(0.76, slopeNy * 0.58 + 0.22 - lobeWave * 0.10 + jY * 0.06));
-    const nz = s * 0.78 + c * jR * 0.14;
-    const nLen = Math.hypot(nx, ny, nz) || 1;
-    return [cx + c * r, py, cz + s * r, nx / nLen, ny / nLen, nz / nLen];
-  };
-  const topVert = (i: number): [number, number, number, number, number, number] => {
-    const idx = i % sides;
-    const jAng = tipHash(idx, 3.0) * (0.08 / Math.max(sides, 4));
-    const phi = (idx / sides) * Math.PI * 2 + seed * 0.37 + jAng;
-    const c = Math.cos(phi);
-    const s = Math.sin(phi);
-    const nx = c * 0.62;
-    const ny = Math.max(0.54, Math.min(0.92, slopeNy * 0.65 + 0.42));
-    const nz = s * 0.62;
-    const nLen = Math.hypot(nx, ny, nz) || 1;
-    return [cx + c * rInner, yApex, cz + s * rInner, nx / nLen, ny / nLen, nz / nLen];
-  };
-  for (let i = 0; i < sides; i++) {
-    const a0 = rimVert(i);
-    const b0 = rimVert(i + 1);
-    const a1 = topVert(i);
-    const b1 = topVert(i + 1);
-    pushSmoothPropTri(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], b0[0], b0[1], b0[2], b0[3], b0[4], b0[5], 1.0, hMax);
-    if (rInner > 0.08) {
-      pushSmoothPropTri(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], 1.0, hMax);
-    }
-    if (addUnderside) {
-      const uY = yRim + 0.92;
-      const phiA = (i / sides) * Math.PI * 2 + seed * 0.37;
-      const phiB = ((i + 1) / sides) * Math.PI * 2 + seed * 0.37;
-      const phiMid = ((i + 0.5) / sides) * Math.PI * 2 + seed * 0.37;
-      // Softly angled outward-down normals prevent harsh black geometric underside triangles
-      const uRad = 0.62;
-      const uNy = -0.58;
-      const uLen = Math.hypot(uRad, uNy);
-      const uRN = uRad / uLen;
-      const uNN = uNy / uLen;
-      pushSmoothPropTri(
-        b,
-        a0[0], a0[1], a0[2], Math.cos(phiA) * uRN, uNN, Math.sin(phiA) * uRN,
-        b0[0], b0[1], b0[2], Math.cos(phiB) * uRN, uNN, Math.sin(phiB) * uRN,
-        cx, uY, cz, Math.cos(phiMid) * uRN, uNN, Math.sin(phiMid) * uRN,
-        1.0,
-        hMax
-      );
-    }
-  }
-}
-
-function createAlpinePineGeometry(): THREE.BufferGeometry {
-  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
-  const hMax = 24.5;
-  // Flared fluted root buttress (9 smooth segs) + gently bowed tapered bark trunk (8 smooth segs)
-  addSmoothBarkFrustum(b, 9, 0, -2.6, 0, 1.36, 0.02, 1.5, -0.01, 0.68, hMax, 1.7, 0.22);
-  addSmoothBarkFrustum(b, 9, 0.02, 1.5, -0.01, 0.68, 0.06, 6.8, -0.04, 0.45, hMax, 3.1, 0.06);
-  addSmoothBarkFrustum(b, 8, 0.06, 6.8, -0.04, 0.45, 0.09, 14.5, -0.05, 0.24, hMax, 4.9, 0.03);
-  // 6 fuller layered drooping scalloped bough whorl skirts (+ spire apex) with soft underside tuck on lowest 2 whorls
-  addDroopingBoughSkirt(b, 10, 0.04, 3.9, -0.02, 5.85, 9.8, 0.62, hMax, 1.1, 0.27, 1.48, true);
-  addDroopingBoughSkirt(b, 9, 0.05, 7.2, -0.03, 5.15, 13.0, 0.54, hMax, 2.3, 0.25, 1.32, true);
-  addDroopingBoughSkirt(b, 9, 0.06, 10.6, -0.04, 4.35, 16.2, 0.44, hMax, 3.7, 0.23, 1.08, false);
-  addDroopingBoughSkirt(b, 8, 0.07, 13.9, -0.04, 3.4, 19.0, 0.32, hMax, 5.2, 0.22, 0.88, false);
-  addDroopingBoughSkirt(b, 7, 0.08, 17.0, -0.05, 2.38, 21.6, 0.18, hMax, 6.8, 0.19, 0.62, false);
-  addDroopingBoughSkirt(b, 6, 0.09, 19.8, -0.05, 1.42, 24.5, 0.04, hMax, 8.1, 0.16, 0.38, false);
-  return finalizePropGeometry(b);
-}
-
-/** Compact distant alpine pine silhouette (46 tris) for non-shadow-casting far batches (> 520m). */
+/** Four overlapping, deeply notched whorls at the cost of 41 triangles. */
 function createAlpinePineFarGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 24.5;
-  addSmoothBarkFrustum(b, 6, 0, -2.5, 0, 0.92, 0.05, 8.6, -0.03, 0.42, hMax, 2.0, 0.10);
-  addDroopingBoughSkirt(b, 6, 0.04, 4.6, -0.02, 5.2, 12.2, 0.48, hMax, 1.4, 0.20, 0.95, false);
-  addDroopingBoughSkirt(b, 6, 0.06, 9.8, -0.04, 3.9, 18.0, 0.32, hMax, 3.8, 0.18, 0.72, false);
-  addDroopingBoughSkirt(b, 5, 0.08, 15.2, -0.05, 2.4, 24.5, 0.05, hMax, 6.2, 0.15, 0.42, false);
-  return finalizePropGeometry(b);
-}
-
-/**
- * Build a genuinely organic, multi-lobed rainforest canopy crown with varied horizontal/vertical
- * eccentricity, scalloped leafy bough-tufts, and smooth perturbed normals (NEVER spherical green
- * "broccoli" balls or faceted low-poly hexagons!).
- */
-function addSmoothCanopyDome(
-  b: RawMeshBuilder,
-  cx: number,
-  cy: number,
-  cz: number,
-  rx: number,
-  ry: number,
-  rz: number,
-  hMax: number,
-  seed: number,
-  segU = 14,
-  segV = 8
-): void {
-  const hash1 = (k: number): number => {
-    const h = Math.sin(k * 127.1 + seed * 311.7) * 43758.5453;
-    return h - Math.floor(h);
-  };
-  const jitter = (u: number, v: number): number => {
-    const h = Math.sin(u * 12.9898 + v * 78.233 + seed * 37.719) * 43758.5453;
-    const f = h - Math.floor(h);
-    return 0.78 + f * 0.42;
-  };
-
-  // Per-crown organic eccentricity, asymmetric twist, and gentle wind-lean break up spherical symmetry
-  const twistAng = hash1(1.3) * Math.PI * 2;
-  const cosTw = Math.cos(twistAng);
-  const sinTw = Math.sin(twistAng);
-  const eccX = 0.84 + hash1(2.7) * 0.40;
-  const eccZ = 0.72 + hash1(4.1) * 0.42;
-  const eccY = 0.74 + hash1(5.9) * 0.34;
-  const leanX = (hash1(7.3) - 0.5) * rx * 0.24;
-  const leanZ = (hash1(8.9) - 0.5) * rz * 0.24;
-  const ph3 = hash1(11.1) * Math.PI * 2;
-  const ph5 = hash1(13.7) * Math.PI * 2;
-  const ph7 = hash1(17.3) * Math.PI * 2;
-
-  const ringVert = (iu: number, iv: number): [number, number, number, number, number, number] => {
-    const uIdx = iu % segU;
-    const phi = (uIdx / segU) * Math.PI * 2;
-    const theta = (iv / segV) * Math.PI; // 0 top pole -> PI bottom pole
-    const sinT = Math.sin(theta);
-    const cosT = Math.cos(theta);
-    const nx = sinT * Math.cos(phi);
-    let ny = cosT;
-    const nz = sinT * Math.sin(phi);
-
-    // Multi-harmonic leafy bough-tuft scalloping breaks circular outline into irregular foliage bays
-    const lobe3 = Math.sin(phi * 3.0 + ph3) * 0.16;
-    const lobe5 = Math.cos(phi * 5.0 + ph5 + cosT * 2.1) * 0.12;
-    const lobe7 = Math.sin(phi * 7.0 + ph7 - theta * 1.7) * 0.08;
-    const radialScallop = 1.0 + (lobe3 + lobe5 + lobe7) * (0.28 + 0.72 * sinT);
-
-    // Sculpt spreading rainforest umbrella top (flattened/undulating crown) + ragged draping lower skirt
-    if (ny > 0.35) {
-      ny = 0.35 + (ny - 0.35) * 0.74 + (lobe3 * 0.32 + lobe5 * 0.26);
-    } else if (ny < -0.22) {
-      ny = -0.22 + (ny + 0.22) * 0.56 - Math.abs(lobe5) * 0.18;
+  addSmoothBarkFrustum(b, 5, 0, -2.6, 0, 0.95, 0.05, 8.6, -0.03, 0.42, hMax, 2.0, 0.10);
+  for (let tier = 0; tier < 4; tier++) {
+    const sides = tier === 3 ? 7 : 8;
+    const size = 5.85 - tier * 1.12;
+    const height = 5.5 + tier * 4.12;
+    const tip = Math.min(hMax, height + 6.95 + 0.24 * Math.cos(tier * 2.7));
+    const rim = (i: number): [number, number, number, number, number, number] => {
+      const k = i % sides;
+      const seed = k * 19.99 + tier * 4.81;
+      const angle = k * Math.PI * 2 / sides + tier * 1.08 + 0.15 * Math.sin(seed);
+      const dx = Math.cos(angle), dz = Math.sin(angle);
+      const notch = k % 2;
+      const radius = size * (1.04 - 0.34 * notch + 0.12 * Math.cos(seed * 0.68));
+      const y = height + (notch - 0.5) * 2.05 + 0.66 * Math.sin(seed * 1.7);
+      const ny = 0.41 + 0.20 * notch + 0.12 * Math.sin(seed * 1.1);
+      const side = Math.sqrt(1 - ny * ny);
+      return [dx * radius, y, dz * radius, dx * side, ny, dz * side];
+    };
+    for (let i = 0; i < sides; i++) {
+      const left = rim(i), right = rim(i + 1);
+      pushSmoothPropTri(b, ...left, 0, tip, 0, 0, 1, 0, ...right, 1, hMax);
+      // Retain the distance from each bough tip for filtering at grazing angles.
+      b.leafStyle[b.leafStyle.length - 2] = 1;
     }
-
-    const j = iv === 0 || iv === segV ? 1.0 : jitter(uIdx, iv);
-    const localX = nx * rx * eccX * radialScallop * j;
-    const localZ = nz * rz * eccZ * radialScallop * j;
-    // Rotate eccentric horizontal ellipse by per-crown twist angle + asymmetric crown lean
-    const rotX = localX * cosTw - localZ * sinTw + leanX * (0.5 + 0.5 * ny);
-    const rotZ = localX * sinTw + localZ * cosTw + leanZ * (0.5 + 0.5 * ny);
-    const vx = cx + rotX;
-    const vy = cy + ny * ry * eccY * (0.90 + 0.18 * j + lobe5 * 0.22);
-    const vz = cz + rotZ;
-
-    // Smooth tuft-perturbed normals (avoids billiard-ball shading while keeping zero flat polygon creases)
-    const tangN = (lobe5 * 0.42 + lobe7 * 0.34) * sinT;
-    const nrx = nx * cosTw - nz * sinTw - nz * tangN;
-    const nrz = nx * sinTw + nz * cosTw + nx * tangN;
-    const nry = ny * 1.18 + (lobe3 * 0.16);
-    const nLen = Math.hypot(nrx, nry, nrz) || 1;
-    return [vx, vy, vz, nrx / nLen, nry / nLen, nrz / nLen];
-  };
-
-  for (let iv = 0; iv < segV; iv++) {
-    for (let iu = 0; iu < segU; iu++) {
-      const v00 = ringVert(iu, iv);
-      const v10 = ringVert(iu + 1, iv);
-      const v01 = ringVert(iu, iv + 1);
-      const v11 = ringVert(iu + 1, iv + 1);
-
-      const pushSmoothTri = (
-        a: [number, number, number, number, number, number],
-        c: [number, number, number, number, number, number],
-        d: [number, number, number, number, number, number]
-      ) => {
-        b.pos.push(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
-        b.norm.push(a[3], a[4], a[5], c[3], c[4], c[5], d[3], d[4], d[5]);
-        b.part.push(1.0, 1.0, 1.0);
-        b.hFrac.push(
-          clamp(a[1] / hMax, 0, 1),
-          clamp(c[1] / hMax, 0, 1),
-          clamp(d[1] / hMax, 0, 1)
-        );
-        b.leafStyle.push(1.0, 1.0, 1.0);
-      };
-
-      if (iv > 0) pushSmoothTri(v00, v10, v01);
-      if (iv < segV - 1) pushSmoothTri(v10, v11, v01);
-    }
-  }
-}
-
-/**
- * Multi-tier emergent Amazonian / Roraima rainforest giant (Kapok / Ceiba) with buttress roots,
- * staggered lower-, mid-, and upper-trunk boughs, and 3 cascading asymmetric umbrella canopy tiers
- * so Tepui crests & delta islands read as lush, irregular tropical rainforests (never smooth broccoli balls!).
- */
-function createJungleEmergentGeometry(): THREE.BufferGeometry {
-  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
-  const hMax = 37;
-  // Buttressed leaning Kapok / Ceiba trunk (16 tris wood)
-  addIrregularFrustum(b, 4, 0, -4.2, 0, 2.35, 2.15, 0.35, 9.2, -0.2, 1.15, 1.08, 0.0, hMax, 71, 0.16);
-  addIrregularFrustum(b, 4, 0.35, 9.2, -0.2, 1.15, 1.08, 0.9, 23.0, -0.45, 0.68, 0.65, 0.0, hMax, 79, 0.12);
-
-  // 3 broad scalloped umbrella canopy tiers (72 tris foliage; total = 88 tris vs 164 previously)
-  addSmoothCanopyDome(b, -4.6, 14.5, 3.2, 9.6, 5.2, 8.2, hMax, 83, 6, 3);
-  addSmoothCanopyDome(b, 0.8, 26.2, -0.5, 12.6, 6.0, 10.4, hMax, 131, 6, 3);
-  addSmoothCanopyDome(b, 6.6, 23.8, -2.6, 9.8, 5.2, 8.8, hMax, 149, 6, 3);
-  return finalizePropGeometry(b);
-}
-
-/** Lightweight distant emergent canopy (40 tris) for outer non-shadow-casting rings. */
-function createJungleEmergentFarGeometry(): THREE.BufferGeometry {
-  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
-  const hMax = 37;
-  addIrregularFrustum(b, 4, 0, -4.2, 0, 2.2, 2.0, 0.8, 22.8, -0.4, 0.72, 0.68, 0.0, hMax, 71, 0.14);
-  addSmoothCanopyDome(b, -3.2, 16.0, 2.2, 10.4, 5.4, 9.2, hMax, 83, 4, 3);
-  addSmoothCanopyDome(b, 1.4, 25.8, -1.0, 13.4, 6.2, 11.4, hMax, 131, 4, 3);
-  return finalizePropGeometry(b);
-}
-
-/**
- * Dense multi-tiered emerald rainforest mid-story tree with spreading asymmetric canopy tufts
- * designed to interlock seamlessly into a tangled, layered living Amazon / Tepui jungle curtain!
- */
-function createJungleMidstoryGeometry(): THREE.BufferGeometry {
-  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
-  const hMax = 25;
-  addFrustum(b, 4, 0, -3.2, 0, 1.38, 0.3, 13.4, -0.2, 0.60, 0.0, hMax);
-
-  // Broad undulating upper umbrella + cascading flanking lower bay (44 tris foliage; total = 52 tris vs 112 previously)
-  addSmoothCanopyDome(b, 3.6, 8.8, -2.0, 9.2, 4.8, 7.8, hMax, 193, 5, 3);
-  addSmoothCanopyDome(b, -0.4, 15.0, 0.2, 11.8, 5.6, 10.2, hMax, 211, 6, 3);
-  return finalizePropGeometry(b);
-}
-
-/** Lightweight distant mid-story canopy (24 tris) for outer non-shadow-casting rings. */
-function createJungleMidstoryFarGeometry(): THREE.BufferGeometry {
-  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
-  const hMax = 25;
-  addFrustum(b, 4, 0, -3.2, 0, 1.35, 0.3, 13.0, -0.2, 0.60, 0.0, hMax);
-  addSmoothCanopyDome(b, 0.2, 14.2, -0.1, 13.2, 6.2, 11.4, hMax, 211, 4, 3);
-  return finalizePropGeometry(b);
-}
-
-function createCoastalPalmGeometry(): THREE.BufferGeometry {
-  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
-  const hMax = 21;
-  // Gracefully arching segmented palm trunk (6 radial sides for crisp silhouette within tri budget)
-  addFrustum(b, 6, 0, -2.4, 0, 0.88, 0.55, 4.5, 0.22, 0.66, 0.0, hMax);
-  addFrustum(b, 6, 0.55, 4.5, 0.22, 0.66, 1.68, 11.2, 0.52, 0.48, 0.0, hMax);
-  addFrustum(b, 6, 1.68, 11.2, 0.52, 0.48, 2.95, 17.6, 0.82, 0.35, 0.0, hMax);
-
-  // 8 arching feathered date/coastal palm fronds at crown top (2.95, 17.6, 0.82)
-  const cx = 2.95;
-  const cy = 17.6;
-  const cz = 0.82;
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2 + 0.25;
-    const dx = Math.cos(a);
-    const dz = Math.sin(a);
-    const px = -dz;
-    const pz = dx;
-    const midR = 3.8;
-    const tipR = 7.8;
-    const w = 1.25;
-    const mx = cx + dx * midR;
-    const my = cy + 1.65 + (i % 2) * 0.45;
-    const mz = cz + dz * midR;
-    const tx = cx + dx * tipR;
-    const ty = cy - 1.45 - (i % 2) * 0.35;
-    const tz = cz + dz * tipR;
-
-    pushTri(b, cx, cy, cz, mx + px * w, my, mz + pz * w, mx - px * w, my, mz - pz * w, 1.0, hMax);
-    pushTri(b, mx + px * w, my, mz + pz * w, tx, ty, tz, mx - px * w, my, mz - pz * w, 1.0, hMax);
-    pushTri(b, cx, cy, cz, mx - px * w, my, mz - pz * w, mx + px * w, my, mz + pz * w, 1.0, hMax);
-    pushTri(b, mx - px * w, my, mz - pz * w, tx, ty, tz, mx + px * w, my, mz + pz * w, 1.0, hMax);
   }
   return finalizePropGeometry(b);
 }
@@ -5133,16 +5106,20 @@ function createCoastalPalmGeometry(): THREE.BufferGeometry {
 function createSandstoneSpireGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 30;
-  // Wide angular talus base embedded deeply into slope
-  addIrregularFrustum(b, 6, 0, -5.0, 0, 7.4, 5.2, 0.8, 3.8, -0.5, 5.4, 3.6, 0.5, hMax, 307, 0.32);
-  // Stepped mid-strata sandstone column with canted lean
-  addIrregularFrustum(b, 6, 0.8, 3.8, -0.5, 5.4, 3.6, -0.6, 12.6, 0.4, 3.8, 2.3, 0.5, hMax, 313, 0.34);
-  // Sheared upper spire rib + fractured pinnacle peak
-  addIrregularFrustum(b, 5, -0.6, 12.6, 0.4, 3.8, 2.3, -1.4, 21.8, 0.9, 2.1, 1.3, 0.5, hMax, 331, 0.36);
-  addIrregularFrustum(b, 5, -1.4, 21.8, 0.9, 2.1, 1.3, -1.9, 28.6, 1.2, 0.28, 0.22, 0.5, hMax, 347, 0.30);
-  // Secondary jagged shoulder buttress flanking the main spire
-  addIrregularFrustum(b, 5, 3.2, -3.5, 1.4, 4.2, 3.1, 2.8, 8.2, 1.1, 2.6, 1.9, 0.5, hMax, 359, 0.32);
-  addIrregularFrustum(b, 4, 2.8, 8.2, 1.1, 2.6, 1.9, 2.1, 14.4, 0.7, 0.35, 0.28, 0.5, hMax, 373, 0.28);
+  // Broad caprock rests on an eroded neck. Keep the summit low over
+  // its last ring so distant outcrops read as towers from any heading.
+  addIrregularProfile(b, 6, 0.5, hMax, 307, [
+    [0, -5.0, 0, 7.4, 5.2, 0.32],
+    [-0.2, 4.6, -0.2, 6.5, 4.8, 0.22],
+    [-1.2, 10.8, 0.9, 3.8, 2.8, 0.23],
+    [-1.4, 26.9, 0.5, 4.3, 3.1, 0.28],
+    [-2.8, 28.6, 1.8, 0, 0, 0],
+  ]);
+  addIrregularProfile(b, 5, 0.5, hMax, 359, [
+    [3.4, -3.5, 2.1, 5.2, 3.6, 0.32],
+    [3.9, 14.7, 2.8, 2.3, 2.2, 0.32],
+    [2.6, 18.3, 2.1, 0, 0, 0],
+  ]);
   return finalizePropGeometry(b);
 }
 
@@ -5153,11 +5130,18 @@ function createSandstoneSpireGeometry(): THREE.BufferGeometry {
 function createSandstoneCliffFinGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 24;
-  // Elongated blade-like sandstone fin (wide along X, narrow fractured rib along Z)
-  addIrregularFrustum(b, 6, 0, -4.5, 0, 10.2, 3.4, -0.8, 5.2, 0.3, 8.6, 2.5, 0.5, hMax, 409, 0.28);
-  addIrregularFrustum(b, 6, -0.8, 5.2, 0.3, 8.6, 2.5, -1.6, 13.8, 0.6, 6.2, 1.7, 0.5, hMax, 419, 0.32);
-  addIrregularFrustum(b, 5, -1.6, 13.8, 0.6, 6.2, 1.7, -2.5, 20.5, 0.9, 2.6, 0.75, 0.5, hMax, 431, 0.34);
-  addIrregularFrustum(b, 5, -2.5, 20.5, 0.9, 2.6, 0.75, -3.1, 23.2, 1.0, 0.35, 0.18, 0.5, hMax, 443, 0.26);
+  // Offset the fractured rib along Z to break the end-on silhouette.
+  addIrregularProfile(b, 6, 0.5, hMax, 409, [
+    [0, -4.5, 0, 10.2, 3.4, 0.28],
+    [-0.4, 5.2, 0.1, 9.1, 3.1, 0.19],
+    [-2.3, 19.8, 0.8, 6.2, 2.0, 0.30],
+    [-5.8, 23.2, 0.4, 0, 0, 0],
+  ]);
+  addIrregularProfile(b, 4, 0.5, hMax, 433, [
+    [2.8, -4.0, -2.5, 5.2, 3.1, 0.31],
+    [3.9, 9.2, -3.0, 3.8, 2.6, 0.23],
+    [4.5, 12.6, -2.7, 0, 0, 0],
+  ]);
   return finalizePropGeometry(b);
 }
 
@@ -5174,9 +5158,11 @@ function createSandstoneTalusBoulderGeometry(): THREE.BufferGeometry {
     [-4.2, -0.4, -2.4, 3.8, 4.6, 5.8, 541, 6],
   ];
   for (const [rx, ry, rz, wx, wz, rh, sd, sides] of rocks) {
-    // Broad anchored 6-7 sided plinth -> chamfered low beveled mesa-boulder cap (zero pointy pyramids)
-    addIrregularFrustum(b, sides, rx, ry - 3.2, rz, wx * 1.15, wz * 1.15, rx + 0.3, ry + rh * 0.56, rz - 0.2, wx * 0.86, wz * 0.82, 0.5, hMax, sd, 0.25);
-    addIrregularFrustum(b, sides, rx + 0.3, ry + rh * 0.56, rz - 0.2, wx * 0.86, wz * 0.82, rx + 0.55, ry + rh * 0.78, rz - 0.32, 0.01, 0.01, 0.5, hMax, sd + 9, 0.20);
+    addIrregularProfile(b, sides, 0.5, hMax, sd, [
+      [rx, ry - 3.2, rz, wx * 1.15, wz * 1.15, 0.25],
+      [rx + 0.3, ry + rh * 0.56, rz - 0.2, wx * 0.86, wz * 0.82, 0.20],
+      [rx + 0.55, ry + rh * 0.78, rz - 0.32, 0, 0, 0],
+    ]);
   }
   return finalizePropGeometry(b);
 }
@@ -5191,6 +5177,7 @@ interface PropPlacement {
   tintG: number;
   tintB: number;
   snowAmt: number;
+  groundSun?: number;
 }
 
 function createPropInstancedMesh(
@@ -5200,12 +5187,15 @@ function createPropInstancedMesh(
   valleyBaseY: number,
   isDeciduous: boolean,
   disposables: Array<{ dispose(): void }>,
-  castShadow = true
+  castShadow = true,
+  stone?: TerrainVisualHandle['uniforms']
 ): { mesh: THREE.InstancedMesh; uniforms: Record<string, THREE.IUniform> } {
+  const atlas = baseGeo.hasAttribute('uv') ? retainBranchAtlas() : undefined;
+  if (atlas) disposables.push(atlas);
   const count = placements.length;
   const aTransform = new Float32Array(count * 4);
   const aMeta = new Float32Array(count * 4); // r, g, b tint + yaw
-  const aExtra = new Float32Array(count * 2); // snowAmt, swayPhase
+  const aExtra = new Float32Array(count * 3); // snow amount, sway phase, sun visibility at the root
 
   for (let i = 0; i < count; i++) {
     const p = placements[i];
@@ -5220,17 +5210,24 @@ function createPropInstancedMesh(
     aMeta[i4 + 2] = p.tintB;
     aMeta[i4 + 3] = p.yaw;
 
-    aExtra[i * 2] = p.snowAmt;
-    aExtra[i * 2 + 1] = (i * 0.6180339) % 6.283185;
+    aExtra[i * 3] = p.snowAmt;
+    aExtra[i * 3 + 1] = (i * 0.6180339) % 6.283185;
+    aExtra[i * 3 + 2] = p.groundSun ?? 1;
   }
 
   baseGeo.setAttribute('aTransform', new THREE.InstancedBufferAttribute(aTransform, 4));
   baseGeo.setAttribute('aMeta', new THREE.InstancedBufferAttribute(aMeta, 4));
-  baseGeo.setAttribute('aExtra', new THREE.InstancedBufferAttribute(aExtra, 2));
+  baseGeo.setAttribute('aExtra', new THREE.InstancedBufferAttribute(aExtra, 3));
 
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uIsDeciduous: { value: isDeciduous ? 1.0 : 0.0 },
+    ...(atlas && { uBranchAtlas: { value: atlas.texture } }),
+    ...(stone && {
+      uStoneColor: stone.uStoneColor, uStoneNormal: stone.uStoneNormal,
+      uStoneParams: stone.uStoneParams, uStoneBalance: stone.uStoneBalance, uStoneResponse: stone.uStoneResponse,
+    }),
+    uPalm: { value: baseGeo.name === 'palm' ? 1.0 : 0.0 },
     uSunDir: { value: new THREE.Vector3(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z).normalize() },
     uSunColor: { value: new THREE.Color(climate.sunColorHex) },
     uSkyZenith: { value: new THREE.Color(climate.skyZenithHex) },
@@ -5238,7 +5235,9 @@ function createPropInstancedMesh(
     uHazeColor: { value: new THREE.Color(climate.hazeColorHex) },
     uHazeDensity: { value: resolveHazeDensity(climate) },
     uValleyBaseY: { value: valleyBaseY },
-    uGroundBounce: { value: new THREE.Color(climate.groundBounceHex) },
+    // The volcanic outcrops receive the same cool skylight as the crater.
+    uGroundBounce: { value: climate.id === 'volcanic_caldera'
+      ? new THREE.Color(0.39, 0.51, 0.62) : new THREE.Color(climate.groundBounceHex) },
     uDustFactor: { value: climate.dustIntensity },
     uHumidity: { value: climate.baseHumidity },
     uCloudDensity: { value: climate.cloudDensity },
@@ -5247,11 +5246,13 @@ function createPropInstancedMesh(
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
     uShadowTapCount: { value: 9.0 },
-    uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
+    ...cloudShadowUniforms(resolveSharedCloudCells(climate)),
   };
 
   const mat = new THREE.ShaderMaterial({
     fog: false,
+    defines: atlas ? { FROND_SPRAYS: 1 } : {},
+    side: atlas ? THREE.DoubleSide : THREE.FrontSide,
     uniforms,
     vertexShader: /* glsl */ `
       attribute float aPart;
@@ -5259,16 +5260,21 @@ function createPropInstancedMesh(
       attribute float aLeafStyle;
       attribute vec4 aTransform;
       attribute vec4 aMeta;
-      attribute vec2 aExtra;
+      attribute vec3 aExtra;
       uniform float uTime;
 
       varying vec3 vWorldPos;
+      varying vec3 vRestPos;
       varying vec3 vWorldNormal;
       varying float vPart;
       varying float vHFrac;
       varying float vLeafStyle;
+      #ifdef FROND_SPRAYS
+        varying vec2 vFrond;
+      #endif
       varying vec3 vTint;
       varying float vSnow;
+      varying float vRootSun;
 
       void main() {
         float yaw = aMeta.w;
@@ -5276,13 +5282,6 @@ function createPropInstancedMesh(
         float sy = sin(yaw);
 
         vec3 lp = position * aTransform.w;
-        // Subtle natural wind sway on tree foliage tops (never on desert sandstone rocks)
-        if (aPart > 0.75) {
-          float sway = sin(uTime * 1.65 + aExtra.y + aTransform.x * 0.025) * 0.52 * aHFrac * aTransform.w;
-          lp.x += sway;
-          lp.z += sway * 0.45;
-        }
-
         vec3 rotP = vec3(
           lp.x * cy + lp.z * sy,
           lp.y,
@@ -5294,20 +5293,39 @@ function createPropInstancedMesh(
           -normal.x * sy + normal.z * cy
         ));
 
+        // Bend the trunk with its crown. The leaves sample their rest
+        // coordinates so their pattern travels with them in the breeze.
         vec3 wp = aTransform.xyz + rotP;
+        vRestPos = wp;
+        if (aPart < 0.25 || aPart > 0.75) {
+          float phase = aExtra.y + aTransform.x * 0.025 + aTransform.z * 0.018;
+          float sway = sin(uTime * 1.38 + phase) * 0.34 * aHFrac * aHFrac;
+          #ifdef FROND_SPRAYS
+            sway += sin(uTime * 2.63 + phase + position.x * 0.53) * 0.17 * aLeafStyle * aLeafStyle;
+          #endif
+          wp.xz += vec2(1.0, 0.45) * (sway * aTransform.w);
+        }
         vWorldPos = wp;
         vWorldNormal = rotN;
         vPart = aPart;
         vHFrac = aHFrac;
         vLeafStyle = aLeafStyle;
+        #ifdef FROND_SPRAYS
+          vFrond = uv;
+        #endif
         vTint = aMeta.xyz;
         vSnow = aExtra.x;
+        vRootSun = mix(aExtra.z, 1.0, smoothstep(0.0, 0.74, aHFrac));
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uIsDeciduous;
+      uniform float uPalm;
+      #ifdef FROND_SPRAYS
+        uniform sampler2D uBranchAtlas;
+      #endif
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uSkyZenith;
@@ -5327,14 +5345,20 @@ function createPropInstancedMesh(
       uniform vec4 uCloudCells[24];
 
       varying vec3 vWorldPos;
+      varying vec3 vRestPos;
       varying vec3 vWorldNormal;
       varying float vPart;
       varying float vHFrac;
       varying float vLeafStyle;
+      #ifdef FROND_SPRAYS
+        varying vec2 vFrond;
+      #endif
       varying vec3 vTint;
       varying float vSnow;
+      varying float vRootSun;
 
       ${NOISE_GLSL}
+      ${stone ? OUTCROP_GLSL : ''}
       ${SKY_SCATTER_GLSL}
       ${SUN_SHADOW_AND_CLOUD_CELLS_GLSL}
       ${AERIAL_FOG_GLSL}
@@ -5351,7 +5375,7 @@ function createPropInstancedMesh(
         float branchAO = 1.0;
         if (vPart < 0.25) {
           // Triplanar-safe furrowed vertical bark plates, root-collar AO, subtle lichen & close-up normal relief
-          vec2 barkUV = abs(baseN.x) > abs(baseN.z) ? vWorldPos.zy : vWorldPos.xy;
+          vec2 barkUV = abs(baseN.x) > abs(baseN.z) ? vRestPos.zy : vRestPos.xy;
           float barkPlate = ridgedNoise2(vec2(barkUV.x * 4.2, barkUV.y * 0.58));
           float barkFissure = ridgedNoise2(vec2(barkUV.x * 9.5 + barkPlate * 0.85, barkUV.y * 1.45));
           float barkGrain = fbm2Fast(vec2(barkUV.x * 2.2, barkUV.y * 1.25));
@@ -5362,6 +5386,18 @@ function createPropInstancedMesh(
           float lichenPatch = smoothstep(0.62, 0.84, barkGrain) * (1.0 - smoothstep(0.35, 0.72, barkPlate)) * (1.0 - vHFrac * 0.6);
           albedo = mix(albedo, vec3(0.18, 0.22, 0.15), lichenPatch * 0.34);
           albedo *= 0.58 + 0.42 * rootAO;
+          if (uPalm > 0.5) {
+            // Old leaf scars at uneven intervals around a coconut trunk.
+            float scarY = vHFrac * 73.0 + barkGrain * 0.61 + barkPlate * 0.16;
+            float scarFade = 1.0 - smoothstep(0.19, 0.65, fwidth(scarY));
+            float collar = smoothstep(0.28, 0.48, abs(fract(scarY) - 0.5));
+            albedo *= vec3(0.96, 0.98, 1.02) * (1.20 - 0.46 * collar * scarFade);
+            albedo = mix(albedo, vec3(0.18, 0.17, 0.064), 0.56 * smoothstep(0.69, 0.81, vHFrac));
+          } else if (uIsDeciduous > 0.5) {
+            // Pale bark and mossy streaks on the older trunks.
+            albedo *= vec3(0.79, 0.92, 1.06) * (0.93 + 0.18 * barkGrain);
+            albedo = mix(albedo, vec3(0.13, 0.15, 0.072), 0.52 * lichenPatch);
+          }
           float barkRelief = 1.0 - smoothstep(18.0, 62.0, distToCam);
           if (barkRelief > 0.01) {
             float bEps = 0.09;
@@ -5381,62 +5417,52 @@ function createPropInstancedMesh(
           vec3 buffLayer = vTint * vec3(1.18, 1.12, 1.04);
           albedo = mix(darkLayer, buffLayer, smoothstep(0.24, 0.80, bedding));
           albedo *= 0.86 + 0.26 * crag;
+          ${stone ? 'weatherOutcrop(vRestPos, baseN, distToCam, bedding, albedo, N);' : ''}
         } else {
-          // High-frequency multi-octave leaf-tuft normal relief (dFdx/dFdy + 3D clusters) + shadowed micro-branch AO!
-          float leafMacro = fbm3Fast(vWorldPos * 0.20);
-          float leafCluster = fbm3Fast(vWorldPos * 0.68);
-          float leafFine = vnoise3(vWorldPos * 1.85);
-          float leafMicro = vnoise3(vWorldPos * 4.15);
+          #ifdef FROND_SPRAYS
+            vec2 branch = texture2D(uBranchAtlas, vFrond).rg;
+            // Mips preserve the coverage of fine pinnae. Use a taper where
+            // the projected footprint reaches the boundary of a coarse mip.
+            float crosswise = abs(vFrond.y * 4.0 - 3.0 + 2.0 * uIsDeciduous);
+            float rim = smoothstep(0.55, 0.99, max(crosswise, abs(vLeafStyle * 2.0 - 1.0)));
+            float footprint = max(fwidth(vFrond.y), fwidth(vFrond.x));
+            float tiny = smoothstep(0.036, 0.23, footprint) * smoothstep(18.0, 78.0, distToCam);
+            if (branch.g < 0.36 + 0.13 * rim - 0.19 * tiny) discard;
 
-          // Grazing rimView serrated alpha-fringe applies ONLY to broadleaf/deciduous canopies
-          // and NEVER Swiss-cheeses flat palm fronds or conifer needles when viewed edge-on!
-          if (uIsDeciduous > 0.5 && vLeafStyle > 0.5) {
-            float rimView = 1.0 - clamp(abs(dot(baseN, -viewDir)), 0.0, 1.0);
-            float leafClusterEdge = leafCluster * 0.42 + leafFine * 0.36 + leafMicro * 0.22;
-            if (rimView > 0.30 && distToCam < 860.0) {
-              float cutThresh = smoothstep(0.30, 0.92, rimView) * 0.76;
-              if (leafClusterEdge < cutThresh) discard;
-            }
-          }
-
-          // Multi-octave 3D leaf-tuft normal perturbation + screen-space dFdx/dFdy micro-leaf relief
-          float detailAtten = (1.0 - smoothstep(65.0, 980.0, distToCam));
-          vec3 leafPerturb = vec3(
-            (vnoise3(vWorldPos * 0.92 + vec3(3.1, 0.0, 0.0)) - 0.5) * 0.68 + (vnoise3(vWorldPos * 2.45 + vec3(1.7, 0.0, 0.0)) - 0.5) * 0.42,
-            (vnoise3(vWorldPos * 0.92 + vec3(0.0, 5.7, 0.0)) - 0.5) * 0.68 + (vnoise3(vWorldPos * 2.45 + vec3(0.0, 3.9, 0.0)) - 0.5) * 0.42,
-            (vnoise3(vWorldPos * 0.92 + vec3(0.0, 0.0, 8.3)) - 0.5) * 0.68 + (vnoise3(vWorldPos * 2.45 + vec3(0.0, 0.0, 6.1)) - 0.5) * 0.42
-          ) * (0.86 * detailAtten);
-
-          float leafRelief = leafCluster * 0.52 + leafFine * 0.33 + leafMicro * 0.15;
-          vec3 dPdx = dFdx(vWorldPos);
-          vec3 dPdy = dFdy(vWorldPos);
-          vec3 r1 = cross(dPdy, baseN);
-          vec3 r2 = cross(baseN, dPdx);
-          float det = dot(dPdx, r1);
-          vec3 dLeafGrad = vec3(0.0);
-          if (abs(det) > 1e-6) {
-            float dRdx = dFdx(leafRelief);
-            float dRdy = dFdy(leafRelief);
-            dLeafGrad = clamp((r1 * dRdx + r2 * dRdy) / det, vec3(-1.4), vec3(1.4));
-          }
-          N = normalize(baseN + leafPerturb - dLeafGrad * (0.44 * detailAtten));
-
-          // Shadowed interior micro-branch occlusion (branchAO): darkens inner foliage cavities & twig crevices!
-          float tuftCavity = smoothstep(0.22, 0.78, leafMacro * 0.50 + leafCluster * 0.50);
-          float rawUnderCrown = smoothstep(-0.55, 0.62, baseN.y);
-          float underCrown = mix(max(rawUnderCrown, 0.34), rawUnderCrown, uIsDeciduous);
-          float microTwigGap = smoothstep(0.16, 0.74, leafFine * 0.64 + leafMicro * 0.36);
-          branchAO = clamp(
-            0.24 + 0.76 * (tuftCavity * 0.44 + underCrown * 0.36 + vHFrac * 0.20) * (0.60 + 0.40 * microTwigGap),
-            0.22,
-            1.0
-          );
-
-          float leafDapple = 0.44 + 0.28 * leafMacro + 0.24 * leafCluster + 0.18 * leafFine + 0.12 * leafMicro;
-          // Rich crown depth: shadowed dark-emerald inner branch pockets rising into warm sunlit leafy tips!
-          vec3 innerBarkEmerald = mix(vec3(0.04, 0.08, 0.04), vTint * 0.38, 0.68);
-          vec3 leafSunTint = vTint * vec3(1.24, 1.20, 0.76);
-          albedo = mix(innerBarkEmerald, leafSunTint, clamp(branchAO * 0.76 + leafFine * 0.28, 0.0, 1.0)) * leafDapple;
+            float surface = branch.r / branch.g;
+            float wood = 1.0 - smoothstep(0.12, 0.23, surface);
+            float tip = vLeafStyle;
+            float spruce = 1.0 - uPalm - uIsDeciduous;
+            float pocket = vnoise3(vRestPos * 0.52);
+            float lobe = (surface - 0.49) * (1.0 - wood);
+            N = normalize(baseN + vec3(0.98 * lobe, pocket * 0.6 - 0.32, -0.86 * lobe));
+            // Most skylight reaches the outer twigs and the young leader.
+            // In the shaded interior the warm carotenoid colour recedes.
+            branchAO = clamp(0.19 + tip * 0.39 + vHFrac * 0.28 + pocket * 0.25
+              + 0.18 * lobe + baseN.y * 0.08, 0.22, 1.0);
+            vec3 sunlit = mix(vec3(0.94, 0.65, 0.61), vec3(0.82, 0.56, 0.54), uPalm);
+            sunlit = mix(sunlit, vec3(0.95, 0.72, 0.66), spruce);
+            vec3 hue = mix(vec3(0.50, 0.44, 0.56), sunlit, smoothstep(0.26, 0.93, branchAO + lobe * 0.39));
+            albedo = vTint * hue * (0.35 + lobe * 1.32 + 0.43 * pocket + 0.36 * tip);
+            float dry = uPalm * (1.0 - smoothstep(0.58, 0.78, vHFrac)) * smoothstep(0.16, 0.86, tip);
+            albedo = mix(albedo, vec3(0.16, 0.088, 0.036) * (0.8 + lobe), dry * 0.89);
+            albedo = mix(albedo, vec3(0.14, 0.086, 0.047), wood);
+            if (!gl_FrontFacing) albedo *= vec3(0.67, 0.74, 0.72);
+          #else
+            // Distant spruces retain the cheaper opaque whorls. Trim only
+            // the outer fans, where even a small break affects the skyline.
+            float whorl = 1.04 - 0.56 * smoothstep(0.22, 0.79, vLeafStyle);
+            float pocket = fbm3Fast(vRestPos * 0.42);
+            float rim = 1.0 - smoothstep(0.09, 0.50, abs(dot(vWorldNormal, viewDir)));
+            float fringe = smoothstep(0.31, 0.73, pocket) * (0.37 + 0.35 * rim);
+            if (vLeafStyle < fringe * (1.0 - smoothstep(135.0, 460.0, distToCam))) discard;
+            branchAO = clamp(0.31 + pocket * 0.41 + 0.24 * vHFrac, 0.22, 1.0);
+            albedo = vTint * vec3(0.51, 0.67, 0.76) * whorl * (0.62 + 0.42 * pocket);
+          #endif
+          // Preserve diffuse light under overlapping evergreen boughs,
+          // including the branch roots where almost no direct sun reaches.
+          float rawUnderCrown = branchAO;
+          branchAO = mix(max(rawUnderCrown, 0.34), rawUnderCrown, uIsDeciduous);
           if (vSnow > 0.02) {
             float topSnow = smoothstep(0.18, 0.72, N.y) * smoothstep(0.32, 0.85, vHFrac) * vSnow;
             albedo = mix(albedo, vec3(0.92, 0.96, 1.0), topSnow * 0.86);
@@ -5445,7 +5471,7 @@ function createPropInstancedMesh(
 
         float cloudShadow = evalSyncedCloudCellsShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY, uCloudCells);
         float sunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, N, uSunDir, distToCam, uShadowTapCount);
-        float totalSunVis = cloudShadow * mix(0.24, 1.0, sunShadow);
+        float totalSunVis = cloudShadow * mix(0.24, 1.0, sunShadow) * vRootSun;
         float ndl = max(dot(N, uSunDir), 0.0);
         // Foliage crown warm wrap-lighting + physical chlorophyll back-scatter translucency modulated by branchAO
         float foliageWrap = mix(0.48, 0.36, uIsDeciduous);
@@ -5458,6 +5484,13 @@ function createPropInstancedMesh(
         vec3 rockHemiFloor = max(hemiFill, mix(uGroundBounce, uSkyHorizon, 0.35) * 0.36 + vec3(0.055, 0.058, 0.070));
         float foliageHemiFloor = vPart > 0.75 ? mix(0.56, 0.44, uIsDeciduous) : 0.44;
         vec3 effectiveHemi = mix(hemiFill * (foliageHemiFloor + (1.0 - foliageHemiFloor) * vHFrac), rockHemiFloor * (0.68 + 0.32 * vHFrac), isRockPart);
+        effectiveHemi += mix(uSkyHorizon, uGroundBounce, 0.28) * ((1.0 - vRootSun) * 0.18);
+        if (vPart < 0.25) {
+          // Cool fill from the exposed side of the bole gives the bark
+          // relief even when all direct sunlight falls on the far side.
+          effectiveHemi += mix(uSkyHorizon, vec3(0.42, 0.48, 0.52), 0.56) * (0.21 + uPalm * 0.14);
+          wrapNdl *= 0.76;
+        }
         float foliageSssGain = mix(0.68, 0.52, uIsDeciduous);
         vec3 lit = albedo * (effectiveHemi * mix(0.54, 1.0, branchAO) + uSunColor * (wrapNdl * 1.48 * mix(0.60, 1.0, branchAO) * totalSunVis)) + leafSSS * foliageSssGain;
 
@@ -5494,10 +5527,18 @@ function createPropInstancedMesh(
         );
         col = min(col, vec3(1.02));
         gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
 
+  if (atlas) {
+    // Three derives its depth material from the color pass' alpha map.
+    // Feeding it the same mask lets sunlight pass through the leaves.
+    Object.assign(mat, { alphaMap: atlas.texture });
+    mat.alphaTest = 0.36;
+  }
   disposables.push(baseGeo, mat);
   const mesh = new THREE.InstancedMesh(baseGeo, mat, count);
   disposables.push(mesh);
@@ -5523,6 +5564,15 @@ function createPropInstancedMesh(
     mesh.setMatrixAt(i, instMat);
   }
   mesh.instanceMatrix.needsUpdate = true;
+  // The shadow matrix matches the shader transform. Bound each spatial
+  // batch once and reserve enough room for the displaced canopy.
+  mesh.computeBoundingSphere();
+  if (mesh.boundingSphere) {
+    let maxScale = 1;
+    for (const placement of placements) maxScale = Math.max(maxScale, placement.scale);
+    mesh.boundingSphere.radius += maxScale * 0.65;
+    mesh.frustumCulled = true;
+  }
   return { mesh, uniforms };
 }
 
@@ -5959,9 +6009,9 @@ export function* biomeSteps(
           z,
           scale: 0.62 + nextRand() * 1.15,
           yaw,
-          tintR: 0.145 * shade,
-          tintG: 0.142 * shade,
-          tintB: 0.168 * shade,
+          tintR: 0.064 * shade,
+          tintG: 0.084 * shade,
+          tintB: 0.138 * shade,
           snowAmt: 0,
         };
         if (steep > 0.24 && nextRand() < 0.42) {
@@ -6200,6 +6250,125 @@ export function* biomeSteps(
       }
     }
   }
+  // Prune only after the seeded pass so removing a tree from a landing
+  // leaves the surrounding forest stable. Include the side-lane geometry.
+  const clearsCourse = courseClearance(terrain);
+  const stands = [
+    [pines, 6.1], [palms, 5.0], [jungleEmergents, 15.4], [jungleMidstory, 12.1],
+    [sandstoneSpires, 9.2], [sandstoneFins, 8.6], [sandstoneTalus, 8.4],
+  ] as const;
+  function thin(clear: typeof clearsCourse) {
+    for (const [batch, footprint] of stands) {
+      let keep = 0;
+      for (const p of batch) {
+        if (clear(p.x, p.z, footprint * p.scale)) batch[keep++] = p;
+      }
+      batch.length = keep;
+    }
+  }
+  thin(clearsCourse);
+
+  // A small number of younger trees sprout in the lee of older stands.
+  // Clusters differ in both size and value even on a level tropical shelf.
+  if (biomeStr === 'aurelia_mesa' || biomeStr === 'saturnia_spires') {
+    const coastal = biomeStr === 'saturnia_spires';
+    const forest = coastal ? palms : pines;
+    const route = getBiomeParkourAnchors(cfg.biome);
+    const adults = forest.length;
+    const allowance = coastal ? 10 : 14;
+    for (let i = 0; i < adults; i++) {
+      const p = forest[i];
+      const hue = nextRand();
+      const vigour = nextRand();
+      if (coastal) {
+        p.scale *= 0.63 + vigour * 0.37;
+        p.tintR *= 0.53 + hue * 0.49;
+        p.tintG *= 0.63 + hue * 0.18;
+        p.tintB *= 0.81 + (1 - hue) * 0.17;
+      } else {
+        const treeline = 91 + 16 * Math.sin(0.034 * p.x + 0.018 * p.z);
+        p.scale *= (0.83 + vigour * 0.17) * (1 - 0.45 * smoothstep(treeline, 125, p.y));
+        p.tintR *= 0.65 + hue * 0.39;
+        p.tintG *= 0.65 + hue * 0.15;
+        p.tintB *= 0.73 + (1 - hue) * 0.18;
+      }
+    }
+    // Walk in from both ends so a dense launch area cannot consume the
+    // whole sapling allowance before the finish comes into view.
+    for (let i = 0; i < adults && forest.length < adults + allowance; i++) {
+      const p = forest[i % 2 ? adults - 1 - (i >> 1) : i >> 1];
+      if (p.scale < 0.65 ||
+          !route.some(a => (a.x - p.x) ** 2 + (a.z - p.z) ** 2 < 70 ** 2)) continue;
+      const shoots = 1 + Math.floor(nextRand() * (coastal ? 2 : 4));
+      for (let k = 0; k < shoots && forest.length < adults + allowance; k++) {
+        const angle = nextRand() * Math.PI * 2;
+        const reach = 3.7 + 6.8 * nextRand();
+        const x = p.x + reach * Math.cos(angle), z = p.z + reach * Math.sin(angle);
+        const scale = (coastal ? 0.22 : 0.17) + 0.37 * nextRand();
+        if (!clearsCourse(x, z, 8 * scale) || isLandmarkOrWaterfallBlocked(x, z)) continue;
+        const y = terrain.heightAt(x, z);
+        if (y < waterY + 3 || y > 116 || isGateBlocked3D(x, y, z) ||
+            terrain.riverMaskAt(x, z) > 0.36 || terrain.normalAt(x, z).y < 0.78 ||
+            forest.some(t => (t.x - x) ** 2 + (t.z - z) ** 2 < 3.1 ** 2)) continue;
+        forest.push({ ...p, x, y, z, yaw: angle, scale, tintG: p.tintG * 1.14 });
+      }
+    }
+    if (!coastal && route.length) {
+      // Loose granite at the foot of the moraine, from small stones at
+      // the high-water line to larger, partly buried blocks farther up.
+      // Each instance is three fractured stones in the same unshadowed draw.
+      const pocket = (x0: number, z0: number, limit: number, highBank: boolean) => {
+        const count = 1 + Math.floor(3 * nextRand());
+        for (let i = 0; i < count && sandstoneTalus.length < limit; i++) {
+          const x = x0 + (nextRand() - 0.5) * 5, z = z0 + (nextRand() - 0.5) * 14;
+          const y = terrain.heightAt(x, z);
+          if (y < waterY + (highBank ? 3.2 : 0.22) || y > waterY + (highBank ? 14 : 27) ||
+              isGateBlocked3D(x, y, z) || isLandmarkOrWaterfallBlocked(x, z)) continue;
+          const spread = highBank ? 0.14 : 0.115 + 0.20 * smoothstep(0, 13, y - waterY);
+          const scale = 0.055 + spread * nextRand() ** 1.25;
+          if (!clearsCourse(x, z, 10 * scale) ||
+              sandstoneTalus.some(p => (p.x - x) ** 2 + (p.z - z) ** 2 < (4 * (p.scale + scale)) ** 2)) continue;
+          const n = terrain.normalAt(x, z);
+          if (n.y < 0.67) continue;
+          const slope = Math.hypot(n.x, n.z) / n.y;
+          const shade = (0.69 + 0.54 * nextRand()) * (0.66 + 0.34 * smoothstep(0, 2, y - waterY));
+          sandstoneTalus.push({
+            x, y: y - scale * (0.44 + 2.2 * slope), z, scale,
+            yaw: Math.atan2(n.x, n.z) + (nextRand() - 0.5) * 1.5,
+            tintR: 0.20 * shade, tintG: 0.233 * shade, tintB: 0.255 * shade, snowAmt: 0,
+          });
+        }
+      };
+      const start = route[0];
+      for (let i = 0; i < 52 && sandstoneTalus.length < 27; i++) {
+        const z = start.z + 8 - nextRand() * 134;
+        pocket(start.x + 10 + (start.z - z) * 0.11 + 29 * nextRand() ** 2, z, 27, false);
+      }
+      // Keep the sailing approach free from rocks. Smaller hummocks
+      // collect under the spruces above the western high-water mark.
+      const west = getPrimaryDockOrigin(cfg.biome);
+      const limit = sandstoneTalus.length + 9;
+      if (west) for (let i = 0; i < 32 && sandstoneTalus.length < limit; i++) {
+        const dz = 27 + 108 * nextRand();
+        pocket(west.x + 29 + dz * 0.26 + 21 * nextRand(), west.z + dz, limit, true);
+      }
+    }
+  }
+  // The seeded saplings and stones must stay put if a rail is moved.
+  if (stands.some(([batch]) => batch.length)) {
+    const clearTrack = trackClearance(terrain, climate);
+    const pad = getFixedDockFootprint(cfg.biome);
+    const cos = Math.cos(pad?.yawRad ?? 0), sin = Math.sin(pad?.yawRad ?? 0);
+    thin((x, z, radius) => {
+      // Keep the landing area, crew and the windsock's swing clear.
+      if (pad) {
+        const dx = x - pad.x, dz = z - pad.z;
+        if (Math.abs(dx * cos - dz * sin) < pad.widthM * 0.5 + radius + 3 &&
+            Math.abs(dx * sin + dz * cos) < pad.lengthM * 0.5 + radius + 3) return false;
+      }
+      return clearTrack(x, z, radius);
+    });
+  }
   return { pines, jungleEmergents, jungleMidstory, palms, sandstoneSpires, sandstoneFins, sandstoneTalus };
 }
 
@@ -6208,11 +6377,13 @@ export function buildInstancedBiomeProps(
   climate: ClimateConfig,
   rings: CalibrationRing[],
   disposables: Array<{ dispose(): void }>,
-  placements = placeBiomeProps(terrain, climate, rings)
+  placements = placeBiomeProps(terrain, climate, rings),
+  land?: TerrainVisualHandle
 ): BiomePropsHandle | null {
   if (!placements) return null;
-  const { pines, jungleEmergents, jungleMidstory, palms, sandstoneSpires, sandstoneFins, sandstoneTalus } = placements;
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  const stands = land ? groundStands(placements, land.mesh.geometry, waterY) : placements;
+  const { pines, jungleEmergents, jungleMidstory, palms, sandstoneSpires, sandstoneFins, sandstoneTalus } = stands;
   const valleyBaseY = waterY > -900 ? waterY : terrain.config.baseAltitude;
   const meshes: THREE.InstancedMesh[] = [];
   const uniformsList: Record<string, THREE.IUniform>[] = [];
@@ -6224,11 +6395,39 @@ export function buildInstancedBiomeProps(
     castShadow = true
   ): void => {
     if (batch.length === 0) return;
-    const built = createPropInstancedMesh(geoFactory(), batch, climate, valleyBaseY, isDeciduous, disposables, castShadow);
-    meshes.push(built.mesh);
-    uniformsList.push(built.uniforms);
+    // Only split dense stands. Limit each species/LOD to four cells, so
+    // looking down at a whole valley still has a bounded draw-call cost.
+    const cells: PropPlacement[][] = [[], [], [], []];
+    const rock = geoFactory === createSandstoneSpireGeometry || geoFactory === createSandstoneCliffFinGeometry ||
+      geoFactory === createSandstoneTalusBoulderGeometry;
+    for (const tree of batch) {
+      const cell = batch.length < 80 ? 0 :
+        (tree.x > TERRAIN_CENTER_X ? 1 : 0) + (tree.z > TERRAIN_CENTER_Z ? 2 : 0);
+      cells[cell].push(tree);
+    }
+    for (const cell of cells) {
+      if (cell.length === 0) continue;
+      const built = createPropInstancedMesh(geoFactory(), cell, climate, valleyBaseY, isDeciduous, disposables,
+        castShadow, rock ? land?.uniforms : undefined);
+      meshes.push(built.mesh);
+      uniformsList.push(built.uniforms);
+    }
   };
 
+  // Keep the full silhouette through the ground routes as well as the
+  // central flyover. Fixed batches avoid mesh swaps during traversal.
+  const course = getBiomeParkourAnchors(terrain.config.biome);
+  const dock = getPrimaryDockOrigin(terrain.config.biome);
+  if (land) {
+    const rocks = terrain.config.biome === 'obsidian_caldera' ? basaltBeds : undefined;
+    const shelter = terrainShelter(stands, dock ? [...course, dock] : course, rocks, land.saltStation);
+    if (shelter) {
+      land.uniforms.uShelterMap.value = shelter.map;
+      land.uniforms.uShelterArea.value = shelter.transform;
+      land.addGroundCover = shelter.addGroundCover;
+      disposables.push(shelter.map);
+    }
+  }
   const splitNearFar = (
     batch: PropPlacement[],
     nearRadiusM: number
@@ -6240,7 +6439,9 @@ export function buildInstancedBiomeProps(
       const p = batch[i];
       const dx = p.x - TERRAIN_CENTER_X;
       const dz = p.z - -350;
-      if (dx * dx + dz * dz <= rSq) {
+      const besideCourse = course.some(a => (p.x - a.x) ** 2 + (p.z - a.z) ** 2 < 90 ** 2);
+      const besideDock = dock && (p.x - dock.x) ** 2 + (p.z - dock.z) ** 2 < 135 ** 2;
+      if (dx * dx + dz * dz <= rSq || besideCourse || besideDock) {
         near.push(p);
       } else {
         far.push(p);
@@ -6254,16 +6455,17 @@ export function buildInstancedBiomeProps(
   addPropBatch(createAlpinePineFarGeometry, farPines, false, false);
 
   const [nearEmergents, farEmergents] = splitNearFar(jungleEmergents, 360);
-  addPropBatch(createJungleEmergentGeometry, nearEmergents, true, true);
-  addPropBatch(createJungleEmergentFarGeometry, farEmergents, true, false);
-
   const [nearMidstory, farMidstory] = splitNearFar(jungleMidstory, 360);
-  addPropBatch(createJungleMidstoryGeometry, nearMidstory, true, true);
-  addPropBatch(createJungleMidstoryFarGeometry, farMidstory, true, false);
+  const openStand = nearEmergents.length + nearMidstory.length <= 48;
+  addPropBatch(() => createRainforestGeometry(true, true, openStand), nearEmergents, true, true);
+  addPropBatch(() => createRainforestGeometry(true, false), farEmergents, true, false);
+
+  addPropBatch(() => createRainforestGeometry(false, true, openStand), nearMidstory, true, true);
+  addPropBatch(() => createRainforestGeometry(false, false), farMidstory, true, false);
 
   const [nearPalms, farPalms] = splitNearFar(palms, 360);
   addPropBatch(createCoastalPalmGeometry, nearPalms, false, true);
-  addPropBatch(createCoastalPalmGeometry, farPalms, false, false);
+  addPropBatch(() => createCoastalPalmGeometry(false), farPalms, false, false);
 
   const [nearSpires, farSpires] = splitNearFar(sandstoneSpires, 360);
   addPropBatch(createSandstoneSpireGeometry, nearSpires, false, true);
@@ -6684,6 +6886,8 @@ export function buildVolumetricGodRays(
         );
         if (alpha < 0.003) discard;
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -7009,6 +7213,8 @@ export function buildVolumetricCloudDeck(
         float topSoftCap = mix(1.0, 0.72 + 0.28 * smoothstep(0.20, 0.82, topBreakup), topDownView);
         float alpha = clamp(softSilhouette * vOpacity * nearDissolve * farFade * (0.58 + 0.32 * uCloudDensity) * topSoftCap, 0.0, 0.86);
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -7184,6 +7390,8 @@ export function buildVolumetricCloudDeck(
         float topSoftCap = mix(1.0, 0.38 + 0.62 * smoothstep(0.28, 0.78, topBreakup), topDownView);
         float alpha = clamp(softEdge * vOpacity * nearFade * farFade * (0.45 + 0.35 * uCloudDensity) * topSoftCap, 0.0, 0.58);
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -7339,6 +7547,8 @@ export function buildVolumetricCloudDeck(
 
         float alpha = clamp(softFilament * vOpacity * nearFade * farFade, 0.0, 0.38);
         gl_FragColor = vec4(cirrusCol, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -7652,6 +7862,8 @@ export function buildClimateWeatherParticles(
         float soft = exp(-r2 * 2.6);
         vec3 col = min(vTint * mix(vec3(0.84), uSunColor, 0.45), vec3(0.85));
         gl_FragColor = vec4(col, vAlpha * soft);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });

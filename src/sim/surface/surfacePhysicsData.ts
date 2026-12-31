@@ -335,6 +335,36 @@ function findInnerGridCell(axis: Float64Array, v: number): number {
   return lo < 0 ? 0 : lo >= INNER_GRID_SEGMENTS ? INNER_GRID_SEGMENTS - 1 : lo;
 }
 
+// A board normally takes dozens of physics steps to cross one cell.
+// reset() replaces the config even if the terrain instance is reused.
+const rideCell = {
+  config: null as TerrainField['config'] | null,
+  sample: null as TerrainField['heightAt'] | null,
+  extended: false, gx: -1, gz: -1, a: 0, b: 0, c: 0, d: 0,
+};
+
+/** The analytic surface can fall below a triangle crossing a steep bank.
+ * Preserve launch ramps, dock tops, breakers and the ride clearance. */
+export function speederFloorY(terrain: TerrainField, x: number, z: number, surfaceY: number): number {
+  return Math.max(surfaceY, sampleRenderedInnerGridHeight(terrain, x, z, true));
+}
+
+/** Support under an individual boot, including the sloped ends of landing pads.
+ * The grid alone only represents bare ground. Test each boot independently so
+ * they can straddle the seam between a dock, a jump and the terrain. */
+export function sampleFootingHeight(
+  terrain: TerrainField, docks: readonly LandingDockDef[], x: number, z: number
+): number {
+  const ramp = sampleGroundRamp(terrain.config.biome, x, z, _rampScratch);
+  const dock = sampleDockSurface(docks, x, z, _dockScratch);
+  if (ramp.isRamp || dock) {
+    const top = terrain.heightAt(x, z) + ramp.heightAdd;
+    if (dock && dock.deckY >= top - DOCK_ELEVATION_EPS_M) return Math.max(dock.deckY, top);
+    if (ramp.isRamp) return top;
+  }
+  return sampleRenderedInnerGridHeight(terrain, x, z, true);
+}
+
 /**
  * Pure-TS, zero-GC exact triangle height query matching the rendered 256x256
  * radial-clustered inner terrain mesh (`environmentBuilders.ts:1065-1194`).
@@ -344,7 +374,8 @@ function findInnerGridCell(axis: Float64Array, v: number): number {
 export function sampleRenderedInnerGridHeight(
   terrain: TerrainField,
   x: number,
-  z: number
+  z: number,
+  cacheCell = false
 ): number {
   const fallback = finiteOr(terrain.config.baseAltitude, 0);
   if (!Number.isFinite(x) || !Number.isFinite(z)) {
@@ -371,6 +402,24 @@ export function sampleRenderedInnerGridHeight(
 
   // Triangle winding matches environmentBuilders.ts:1187-1192:
   // tri 1: (a, c, b) for u + v <= 1; tri 2: (b, c, d) for u + v > 1.
+  if (cacheCell) {
+    const r = rideCell;
+    if (r.gx !== gx || r.gz !== gz || r.config !== terrain.config ||
+        r.extended !== terrain.extended || r.sample !== terrain.heightAt) {
+      r.config = terrain.config;
+      r.extended = terrain.extended;
+      r.sample = terrain.heightAt;
+      r.gx = gx;
+      r.gz = gz;
+      r.a = finiteOr(terrain.heightAt(x0, z0), fallback);
+      r.b = finiteOr(terrain.heightAt(x1, z0), fallback);
+      r.c = finiteOr(terrain.heightAt(x0, z1), fallback);
+      r.d = finiteOr(terrain.heightAt(x1, z1), fallback);
+    }
+    return u + v <= 1
+      ? r.a + u * (r.b - r.a) + v * (r.c - r.a)
+      : r.d + (1 - u) * (r.c - r.d) + (1 - v) * (r.b - r.d);
+  }
   const hb = finiteOr(terrain.heightAt(x1, z0), fallback);
   const hc = finiteOr(terrain.heightAt(x0, z1), fallback);
   if (u + v <= 1) {

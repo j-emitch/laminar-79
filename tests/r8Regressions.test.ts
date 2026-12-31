@@ -149,6 +149,7 @@ function createRecordingCanvas2DContext() {
     translate: vi.fn(),
     rotate: vi.fn(),
     scale: vi.fn(),
+    transform: vi.fn<CanvasRenderingContext2D['transform']>(),
     setTransform: vi.fn(),
     resetTransform: vi.fn(),
     drawImage: vi.fn(),

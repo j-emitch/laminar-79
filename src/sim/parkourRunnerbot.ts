@@ -1,3 +1,4 @@
+import { columnDistance, onFootprint } from './surface/columnProfile';
 import type { FlightWorld } from './flightMastery';
 import {
   CAPSULE_RADIUS,
@@ -163,6 +164,7 @@ function horizontalDistToOBB(x: number, z: number, obb: WorldOBB): number {
   const relZ = z - obb.cz;
   const lx = relX * obb.rx + relZ * obb.rz;
   const lz = relX * obb.fx + relZ * obb.fz;
+  if (obb.profile) return Math.max(0, columnDistance(obb.profile, lx, lz));
   const dx = Math.max(0, Math.abs(lx) - obb.hx);
   const dz = Math.max(0, Math.abs(lz) - obb.hz);
   return Math.hypot(dx, dz);
@@ -185,7 +187,7 @@ function isPointInsideOBBXZ(x: number, z: number, obb: WorldOBB, pad = 0): boole
   const relZ = z - obb.cz;
   const lx = relX * obb.rx + relZ * obb.rz;
   const lz = relX * obb.fx + relZ * obb.fz;
-  return Math.abs(lx) <= obb.hx + pad && Math.abs(lz) <= obb.hz + pad;
+  return onFootprint(obb, lx, lz, pad);
 }
 
 function samplePieceDeckBelow(
@@ -465,6 +467,13 @@ function advanceWaypoints(
     const wpRadius = wp.radius ?? (wp.action === 'springboard' || wp.action === 'thermal_vent' ? 1.85 : 2.35);
     const hDist = Math.hypot(wp.x - state.x, wp.z - state.z);
     const vDiff = state.y - wp.y;
+
+    // Approach markers lie on the takeoff side of a suspended line.
+    // Once attached from either side, aim the release at the far bank.
+    if (wp.action === 'vine_swing' && state.mode === 'vine_swing' && state.activePieceId === wp.pieceId) {
+      bumpWp();
+      continue;
+    }
 
     // Hold wall_run waypoints until the bot actually latches a wall-run on that piece
     // (unless it has already run past the far end of the wall).
@@ -758,6 +767,17 @@ export function runCourseWithBot(
       }
     }
 
+    // A roll can take the runner past the takeoff stripe to one side.
+    // Lead with the hanging line instead of turning back into the gap.
+    if (activeWp?.action === 'vine_swing' && wpPiece?.kind === 'vine_anchor') {
+      const past = (state.x - targetX) * (wpPiece.x - targetX) +
+        (state.z - targetZ) * (wpPiece.z - targetZ);
+      if (past >= 0) {
+        targetX = wpPiece.x;
+        targetZ = wpPiece.z;
+      }
+    }
+
     const toX = targetX - state.x;
     const toZ = targetZ - state.z;
     const toDist = Math.hypot(toX, toZ);
@@ -886,9 +906,9 @@ export function runCourseWithBot(
     } else if (state.mode === 'vine_swing') {
       mem.vineHoldTimer += safeDt;
       moveForward = 1;
-      const fwdSign = state.vineDirX * toUnitX + state.vineDirZ * toUnitZ >= 0 ? 1 : -1;
-      const signedTheta = state.vineTheta * fwdSign;
-      const signedOmega = state.vineOmega * fwdSign;
+      const alignment = state.vineDirX * toUnitX + state.vineDirZ * toUnitZ;
+      const signedTheta = Math.asin(Math.sin(state.vineTheta) * alignment);
+      const signedOmega = (state.vx * toUnitX + state.vz * toUnitZ) / state.vineLength;
       const readyToRelease =
         mem.vineHoldTimer >= 0.14 &&
         ((signedTheta >= 0.30 && signedOmega > 0.1) ||

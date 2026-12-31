@@ -1,4 +1,5 @@
-import type { ResolvedParkourPiece, WorldOBB } from './surface/parkourTypes';
+import { columnDistance, columnExit, onFootprint, sweepColumn } from './surface/columnProfile';
+import { snowSurfaceAt, type ResolvedParkourPiece, type WorldOBB } from './surface/parkourTypes';
 
 /** Fixed 120 Hz parkour physics step (matches engine.ts FIXED_DT without circular import). */
 export const PARKOUR_FIXED_DT = 1 / 120;
@@ -27,6 +28,7 @@ export const COIL_JUMP_BONUS = 1.08;
 // Buffers & timing windows
 export const UP_BUFFER_SEC = 0.165;
 export const COYOTE_SEC = 0.135;
+const VAULT_PLANT_SEC = .125;
 export const ROLL_PRE_WINDOW_SEC = 0.30;
 export const ROLL_POST_WINDOW_SEC = 0.12;
 export const ROLL_TRIGGER_VY = -7.5;
@@ -177,6 +179,7 @@ export interface ParkourState {
   wallDirX: number;
   wallDirZ: number;
   wallRunMaxDuration: number;
+  wallReleaseTimer: number;
   wallRunSpeedMult: number;
   wallSideSign: number; // -1 left wall, +1 right wall, 0 perpendicular
   climbStartY: number;
@@ -202,8 +205,14 @@ export interface ParkourState {
   vaultStartY: number;
   vaultStartZ: number;
   vaultDuration: number;
+  vaultLowCatch: boolean;
+  /** How much of the first part of this crossing is needed to lift the knees. */
+  vaultPlantWeight: number;
   vaultExitVx: number;
   vaultExitVz: number;
+  vaultPlantTimer: number;
+  vaultPlantSpeed: number;
+  vaultPlantId: string;
   vaultHandX: number;
   vaultHandY: number;
   vaultHandZ: number;
@@ -216,6 +225,11 @@ export interface ParkourState {
   vineDirX: number;
   vineDirZ: number;
   vineLength: number;
+  vineRestLength: number;
+  vineRadialSpeed: number;
+  vineSideSpeed: number;
+  vineForwardX: number;
+  vineForwardZ: number;
   vineTheta: number;
   vineOmega: number;
 
@@ -253,6 +267,9 @@ export interface ParkourStepOutput {
   wallSideSign: number; // -1 left, +1 right, 0 none
   quickTurnDeltaRad: number;
   jumpedThisTick: boolean;
+  sideHitThisTick: boolean;
+  timedPushThisTick: boolean;
+  reboundThisTick: boolean;
   vaultTriggeredThisTick: boolean;
   wallRunStartedThisTick: boolean;
   wallClimbStartedThisTick: boolean;
@@ -305,6 +322,7 @@ interface FaceProbeScratch {
 // Module-level zero-GC scratch structures (overwritten synchronously before every read).
 const _hitScratch: SweptOBBHit = { hit: false, toi: 1, nx: 0, ny: 0, nz: 0, penetration: 0 };
 const _bestHitScratch: SweptOBBHit = { hit: false, toi: 1, nx: 0, ny: 0, nz: 0, penetration: 0 };
+const _columnNormal = { nx: 0, nz: 0 };
 const _faceScratch: FaceProbeScratch = {
   found: false,
   dist: Infinity,
@@ -367,6 +385,7 @@ export function createParkourState(x = 0, y = 0, z = 0, yawRad = 0): ParkourStat
     wallDirX: 0,
     wallDirZ: 0,
     wallRunMaxDuration: WALL_RUN_BASE_DURATION_SEC,
+    wallReleaseTimer: 0,
     wallRunSpeedMult: 1,
     wallSideSign: 0,
     climbStartY: 0,
@@ -390,8 +409,13 @@ export function createParkourState(x = 0, y = 0, z = 0, yawRad = 0): ParkourStat
     vaultStartY: 0,
     vaultStartZ: 0,
     vaultDuration: 0.22,
+    vaultLowCatch: false,
+    vaultPlantWeight: 0,
     vaultExitVx: 0,
     vaultExitVz: 0,
+    vaultPlantTimer: 0,
+    vaultPlantSpeed: 0,
+    vaultPlantId: '',
     vaultHandX: 0,
     vaultHandY: 0,
     vaultHandZ: 0,
@@ -403,6 +427,11 @@ export function createParkourState(x = 0, y = 0, z = 0, yawRad = 0): ParkourStat
     vineDirX: 0,
     vineDirZ: -1,
     vineLength: 3.6,
+    vineRestLength: 0,
+    vineRadialSpeed: 0,
+    vineSideSpeed: 0,
+    vineForwardX: 0,
+    vineForwardZ: -1,
     vineTheta: 0,
     vineOmega: 0,
     flowLevel: 0,
@@ -438,6 +467,9 @@ export function createParkourOutput(): ParkourStepOutput {
     wallSideSign: 0,
     quickTurnDeltaRad: 0,
     jumpedThisTick: false,
+    sideHitThisTick: false,
+    timedPushThisTick: false,
+    reboundThisTick: false,
     vaultTriggeredThisTick: false,
     wallRunStartedThisTick: false,
     wallClimbStartedThisTick: false,
@@ -517,7 +549,7 @@ function computeLowGWallRunMult(gravity: number): number {
   return clampVal(Math.pow(STANDARD_GRAVITY / g, 0.35), 0.72, 1.32);
 }
 
-function computeJumpSpeed(gravity: number): number {
+export function computeJumpSpeed(gravity: number): number {
   const g = Math.max(1.0, gravity);
   // Matches onFootLocomotion.ts computeGravityLocomotionProfile: slight pushoff-work advantage in low-G
   // (constant muscle stroke against lighter weight) using clamped (g0 / g)^0.08.
@@ -537,6 +569,110 @@ function computeApproachDegFromNormal(dirX: number, dirZ: number, nx: number, nz
   const cosIntoWall = -((dirX * inv) * nx + (dirZ * inv) * nz);
   if (cosIntoWall <= 0) return 90 + Math.acos(clampVal(-cosIntoWall, -1, 1)) * RAD_TO_DEG;
   return Math.acos(clampVal(cosIntoWall, -1, 1)) * RAD_TO_DEG;
+}
+
+/** Redirect existing momentum, limited by lateral acceleration. A reversal
+ * still needs a brake or wall contact. Rotation alone never adds energy. */
+function steerMomentum(state: ParkourState, x: number, z: number, speed: number, lateralDv: number): void {
+  const dot = state.vx * x + state.vz * z;
+  if (speed < 0.1 || dot < -0.25 * speed) return;
+  const cross = state.vx * z - state.vz * x;
+  const theta = clampVal(Math.atan2(cross, dot), -lateralDv / speed, lateralDv / speed);
+  const sin = Math.sin(theta);
+  const cos = Math.cos(theta);
+  const vx = state.vx;
+  state.vx = vx * cos - state.vz * sin;
+  state.vz = vx * sin + state.vz * cos;
+}
+
+/** A fresh jump just before touchdown lets the planted foot cut across
+ * the incoming line. Recycle at most a third of the downward kinetic
+ * energy. A wall, a hard fall and a reversal each need their own move. */
+function tryRebound(state: ParkourState, wishX: number, wishZ: number, impactVy: number): boolean {
+  if (impactVy > -2.8 || impactVy <= ROLL_TRIGGER_VY || state.upBufferTimer < UP_BUFFER_SEC - .115) return false;
+  const speed = Math.hypot(state.vx, state.vz);
+  if (speed < 4.8) return false;
+  const cos = (state.vx * wishX + state.vz * wishZ) / (speed * Math.hypot(wishX, wishZ));
+  if (cos < .12 || cos > .953) return false;
+  const load = -impactVy;
+  steerMomentum(state, wishX, wishZ, speed, Math.min(.75 * speed, 3.2 + .48 * load));
+  const target = Math.min(10.4, Math.sqrt(speed * speed + load * load / 3));
+  const gain = Math.max(1, target / speed);
+  state.vx *= gain;
+  state.vz *= gain;
+  return true;
+}
+
+/** Take up line at the grip, leaving a shorter pendulum after a high catch.
+ * The radial spring is critically damped. Once it settles the motion is
+ * the unforced pendulum when coasting, with period 2π√(L/g). */
+function advanceVine(
+  s: ParkourState, dt: number, gravity: number, wishX: number, wishZ: number
+): number {
+  const startL = Math.max(1.5, s.vineLength);
+  const rest = s.vineRestLength || startL;
+  const offset = startL - rest;
+  if (Math.abs(offset) + Math.abs(s.vineRadialSpeed) > .0001) {
+    const rate = 10;
+    const decay = Math.exp(-rate * dt);
+    const slope = s.vineRadialSpeed + rate * offset;
+    s.vineLength = Math.max(1.5, rest + (offset + slope * dt) * decay);
+    s.vineRadialSpeed = (s.vineRadialSpeed - rate * slope * dt) * decay;
+  } else {
+    s.vineLength = rest;
+    s.vineRadialSpeed = 0;
+  }
+  const length = s.vineLength;
+  // The line can sweep about the anchor in three dimensions. Retain
+  // both tangent components on an oblique grab. Only load along the
+  // line is absorbed. Sliding down the rope conserves angular momentum.
+  const dx = s.vineDirX, dz = s.vineDirZ;
+  const sn = Math.sin(s.vineTheta), cs = Math.cos(s.vineTheta);
+  const takeUp = Math.min(1, startL / length);
+  const pump = wishX * dx + wishZ * dz;
+  const steer = wishZ * dx - wishX * dz;
+  let tang = s.vineOmega * startL * takeUp + (2.2 * pump - gravity * sn) * dt;
+  const side = s.vineSideSpeed * takeUp + 5.4 * steer * dt;
+  // Load the harness gradually before the apex.
+  if (s.vineTheta * tang > 0) {
+    const limit = Math.sqrt(68 * Math.max(0, 1.25 - Math.abs(s.vineTheta)) * length);
+    tang = clampVal(tang, -limit, limit);
+  }
+  const ux = dx * sn, uy = -cs, uz = dz * sn;
+  const vx = tang * dx * cs - side * dz;
+  const vy = tang * sn;
+  const vz = tang * dz * cs + side * dx;
+  // Advect the position and velocity together along the great circle.
+  // This avoids a pole singularity when the runner crosses the nadir.
+  const speed = Math.hypot(tang, side);
+  const arc = speed * dt / length;
+  const c = Math.cos(arc), p = Math.sin(arc);
+  const advance = speed > 1e-8 ? p / speed : 0;
+  const nx = ux * c + vx * advance;
+  const ny = uy * c + vy * advance;
+  const nz = uz * c + vz * advance;
+  const radial = Math.hypot(nx, nz);
+  const sign = nx * s.vineForwardX + nz * s.vineForwardZ < 0 ? -1 : 1;
+  if (radial > 1e-8) {
+    s.vineDirX = nx * sign / radial;
+    s.vineDirZ = nz * sign / radial;
+  }
+  s.vineTheta = sign * Math.min(1.25, Math.atan2(radial, -ny));
+  const sinT = Math.sin(s.vineTheta), cosT = Math.cos(s.vineTheta);
+  const wx = vx * c - ux * speed * p, wy = vy * c - uy * speed * p, wz = vz * c - uz * speed * p;
+  s.vineSideSpeed = wz * s.vineDirX - wx * s.vineDirZ;
+  let tangent = (wx * s.vineDirX + wz * s.vineDirZ) * cosT + wy * sinT;
+  if (Math.abs(s.vineTheta) >= 1.25 && s.vineTheta * tangent > 0) tangent = 0;
+  s.vineOmega = tangent / length;
+  const horizontal = tangent * cosT + s.vineRadialSpeed * sinT;
+  s.x = s.vineAnchorX + length * sinT * s.vineDirX - .37 * s.vineForwardX;
+  s.y = s.vineAnchorY - length * cosT - 1.66;
+  s.z = s.vineAnchorZ + length * sinT * s.vineDirZ - .37 * s.vineForwardZ;
+  s.vx = s.vineDirX * horizontal - s.vineDirZ * s.vineSideSpeed;
+  s.vy = tangent * sinT - s.vineRadialSpeed * cosT;
+  s.vz = s.vineDirZ * horizontal + s.vineDirX * s.vineSideSpeed;
+  s.grounded = false;
+  return speed;
 }
 
 function awardFlow(
@@ -588,6 +724,9 @@ export function sweepCapsuleVsOBB(
   const dlz = dx * obb.fx + dz * obb.fz;
   const dly = dy;
 
+  if (obb.profile) {
+    return sweepColumn(obb.profile, obb, lx0, ly0, lz0, dlx, dly, dlz, radius, height, out);
+  }
   const minX = -obb.hx - radius;
   const maxX = obb.hx + radius;
   const minZ = -obb.hz - radius;
@@ -879,7 +1018,7 @@ function testObbHorizontalFace(
 
   const insideX = lx >= -obb.hx && lx <= obb.hx;
   const insideZ = lz >= -obb.hz && lz <= obb.hz;
-  if (insideX && insideZ) return;
+  if (!obb.profile && insideX && insideZ) return;
 
   let dist = Infinity;
   let lnx = 0;
@@ -887,7 +1026,14 @@ function testObbHorizontalFace(
   let flx = lx;
   let flz = lz;
 
-  if (insideZ) {
+  if (obb.profile) {
+    dist = columnDistance(obb.profile, lx, lz, _columnNormal);
+    if (dist <= 0) return;
+    lnx = _columnNormal.nx;
+    lnz = _columnNormal.nz;
+    flx -= lnx * dist;
+    flz -= lnz * dist;
+  } else if (insideZ) {
     if (dxPos >= 0 && dxPos < dist) {
       dist = dxPos;
       lnx = 1;
@@ -982,7 +1128,7 @@ function isFootInsideHorizontalOBB(x: number, z: number, obb: WorldOBB, pad: num
   const rz = z - obb.cz;
   const lx = rx * obb.rx + rz * obb.rz;
   const lz = rx * obb.fx + rz * obb.fz;
-  return Math.abs(lx) <= obb.hx + pad && Math.abs(lz) <= obb.hz + pad;
+  return onFootprint(obb, lx, lz, pad);
 }
 
 function isSameBlockedWall(
@@ -1002,6 +1148,9 @@ function resetOutput(out: ParkourStepOutput): void {
   out.activeVerb = 'none';
   out.quickTurnDeltaRad = 0;
   out.jumpedThisTick = false;
+  out.sideHitThisTick = false;
+  out.timedPushThisTick = false;
+  out.reboundThisTick = false;
   out.vaultTriggeredThisTick = false;
   out.wallRunStartedThisTick = false;
   out.wallClimbStartedThisTick = false;
@@ -1070,11 +1219,11 @@ function finalizeOutput(
     const fwdX = rz;
     const fwdZ = -rx;
     // Sweep hands cleanly across the rail/block top through plant & push-off (t ∈ [0.05, 0.65])
-    // keeping palm/wrist pivot at deckY + 0.026..0.038m, then lifting cleanly during release (0.42..0.60).
+    // Keep a loaded glove flat. The palm pad sits 24 mm below the wrist.
     const pushU = clampVal((t - 0.05) / 0.60, 0, 1);
     const maxPushFwd = state.activePieceKind === 'vault_rail' ? 0.25 : 0.28;
     const pushFwd = pushU * maxPushFwd;
-    const pushLift = Math.sin(pushU * Math.PI) * 0.012;
+    const pushLift = Math.sin(pushU * Math.PI) * .0015;
     const relU = clampVal((t - 0.42) / 0.18, 0, 1);
     const relLift = relU * relU * (3 - 2 * relU) * 0.12;
     const entryU = clampVal(t / 0.16, 0, 1);
@@ -1082,20 +1231,35 @@ function finalizeOutput(
     const hy = state.vaultHandY + pushLift + relLift + entryLift;
     let hx = state.vaultHandX + fwdX * pushFwd;
     let hz = state.vaultHandZ + fwdZ * pushFwd;
-    // Clamp forward offset relative to upright 1P clavicle (y + 1.06, fwd +0.20, maxReach3D = 0.50)
-    // so entry stays safely out of elbow singularity and push-off tracks smoothly inside arm slew.
+    // Leave enough elbow flexion to follow the deck through push-off.
     const latOffset = isKong ? 0.22 : 0.18;
     const dxH = hx - state.x;
     const dzH = hz - state.z;
     const rawFwd = dxH * fwdX + dzH * fwdZ;
     const rawLat = dxH * rx + dzH * rz;
-    const clavDy = hy - (state.y + 0.93);
+    const wristY = hy - state.y;
+    // A high rail lifts the leading shoulder. For a low rail the folded
+    // torso brings it down again, following the supporting hand.
+    const shoulderY = isKong ? .93 : clampVal(wristY, .93, 1.19);
+    const clavDy = wristY - shoulderY;
     const maxReach3D = 0.475;
     const latDelta = latOffset - 0.097;
     const remSq = maxReach3D * maxReach3D - clavDy * clavDy - latDelta * latDelta;
     const maxShFwd = remSq > 0 ? Math.sqrt(remSq) : 0;
-    const clavFwd = 0.06;
-    const clampedFwd = clampVal(rawFwd, clavFwd - maxShFwd, clavFwd + maxShFwd);
+    // Lead with the planting shoulder as the runner leans over a rail.
+    // The 4.5 cm protraction fades before push-off. Both shoulders remain
+    // square for the wider, two-handed vault.
+    const reach = clampVal((0.36 - t) / 0.15, 0, 1);
+    const clavFwd = 0.06 + (isKong ? 0 : 0.045 * reach * reach * (3 - 2 * reach));
+    const lead = isKong ? 0 : .40 * clampVal((.83 - wristY) / .25, 0, 1);
+    let clampedFwd = clampVal(rawFwd, clavFwd - maxShFwd, clavFwd + Math.max(maxShFwd, lead));
+    if (isKong) {
+      // As both shoulders fold over the deck the upright reach sphere
+      // collapses. Keep the palms traveling towards the top, not the ribs.
+      const fold = clampVal(t / .14, 0, 1);
+      const forwardLimit = .55 - .33 * clampVal((t - .18) / .32, 0, 1);
+      clampedFwd += (clampVal(rawFwd, .12, forwardLimit) - clampedFwd) * fold * fold * (3 - 2 * fold);
+    }
     hx = state.x + fwdX * clampedFwd + rx * rawLat;
     hz = state.z + fwdZ * clampedFwd + rz * rawLat;
     if (isKong) {
@@ -1118,16 +1282,20 @@ function finalizeOutput(
       out.contactLockR = 0;
     }
   } else if (state.mode === 'ledge_hang' || state.mode === 'ledge_mantle') {
-    const lipOffset = CAPSULE_RADIUS + 0.35;
+    // The normal points back at the climber. Right is perpendicular
+    // to the inward reach. Plant both wrists just inside the upper lip.
+    const lipOffset = CAPSULE_RADIUS + .35 - .045;
     const lipX = state.ledgeTargetX + state.wallNormalX * lipOffset;
-    const lipY = state.ledgeTargetY - 0.02;
+    const lipY = state.ledgeTargetY - .02 + .029;
     const lipZ = state.ledgeTargetZ + state.wallNormalZ * lipOffset;
-    const rx = -state.wallNormalZ;
-    const rz = state.wallNormalX;
+    const rx = state.wallNormalZ;
+    const rz = -state.wallNormalX;
     let lock = 1;
     if (state.mode === 'ledge_mantle') {
       const t = clampVal(state.stateTimer / Math.max(0.08, state.ledgeDuration), 0, 1);
-      lock = t <= 0.8 ? 1 : clampVal((1 - t) / 0.2, 0, 1);
+      // Let go when the knee takes the load, before the lip passes
+      // behind the shoulders. A locked wrist cannot follow an upright exit.
+      lock = smoothstepDescending(.68, .43, t);
     }
     out.handTargetLX = lipX - rx * 0.24;
     out.handTargetLY = lipY;
@@ -1211,7 +1379,10 @@ function finalizeOutput(
     const ux = invD > 0 ? dx * invD : 0;
     const uy = invD > 0 ? dy * invD : 1;
     const uz = invD > 0 ? dz * invD : 0;
-    const pullRaw = Math.max(0, Math.min(1, -sinT / 0.25));
+    // The palms stay on the near side of the braid even when the
+    // pendulum sweeps across the runner rather than straight ahead.
+    const lean = sinT * (state.vineDirX * state.vineForwardX + state.vineDirZ * state.vineForwardZ);
+    const pullRaw = Math.max(0, Math.min(1, -lean / 0.25));
     const pullT = pullRaw * pullRaw * (3 - 2 * pullRaw);
     const gripBackStack = 0.075 + (0.146 - 0.075) * pullT;
     const gripFwdStack = 0.058 + (0.048 - 0.058) * pullT;
@@ -1219,9 +1390,10 @@ function finalizeOutput(
     const sArc = Math.sin(pullT * Math.PI * 0.5);
     const frontBias = 0.018 + (0.065 - 0.018) * cArc;
     const gripLateral = 0.003 + (0.024 - 0.003) * sArc;
-    const nPerpX = -cosT * state.vineDirX;
-    const nPerpY = -sinT;
-    const nPerpZ = -cosT * state.vineDirZ;
+    const inverseReach = 1 / Math.sqrt(Math.max(.001, 1 - lean * lean));
+    const nPerpX = (lean * sinT * state.vineDirX - state.vineForwardX) * inverseReach;
+    const nPerpY = -lean * cosT * inverseReach;
+    const nPerpZ = (lean * sinT * state.vineDirZ - state.vineForwardZ) * inverseReach;
     out.handTargetLX = ropeEndX - ux * gripBackStack + nPerpX * frontBias - rightX * gripLateral;
     out.handTargetLY = Math.min(ropeEndY - uy * gripBackStack + nPerpY * frontBias, state.vineAnchorY - 0.08);
     out.handTargetLZ = ropeEndZ - uz * gripBackStack + nPerpZ * frontBias - rightZ * gripLateral;
@@ -1260,7 +1432,8 @@ function applyApproachPreReach(
   const dirX = hSpeed >= 2.0 ? state.vx / hSpeed : fwdX;
   const dirZ = hSpeed >= 2.0 ? state.vz / hSpeed : fwdZ;
 
-  // 1) Vault rail/block approach pre-reach (1.8m with upHeld, 1.6m sprinting straight at a vault_rail for late Space)
+  // 1) Ready the hands for a jump or for a fast, direct approach. A late
+  // Space can arrive after the lead fist is already at the face of a block.
   _faceScratch.found = false;
   _faceScratch.dist = Infinity;
   _faceScratch.pieceIndex = -1;
@@ -1269,11 +1442,7 @@ function applyApproachPreReach(
   if (railPreDist > 0) {
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
-      if (upHeld) {
-        if (p.kind !== 'vault_rail' && p.kind !== 'vault_block') continue;
-      } else if (p.kind !== 'vault_rail') {
-        continue;
-      }
+      if (p.kind !== 'vault_rail' && p.kind !== 'vault_block') continue;
       const relTop = p.deckY - state.y;
       if (relTop < 0.35 || relTop > 1.78) continue;
       testObbHorizontalFace(state.x, state.y, state.z, state.capsuleHeight, i, p.obb, railPreDist, _faceScratch);
@@ -1291,7 +1460,7 @@ function applyApproachPreReach(
         const rz = dirX;
         const isBlock = p.kind === 'vault_block';
         const latOffset = isBlock ? 0.22 : 0.18;
-        const hy = p.kind === 'vault_rail' ? p.deckY + 0.135 : p.deckY + 0.026;
+        const hy = p.kind === 'vault_rail' || !upHeld ? p.deckY + 0.135 : p.deckY + 0.026;
         const nearInset = p.kind === 'vault_rail' ? Math.min(0.08, p.depth * 0.22) : Math.min(0.22, p.depth * 0.45);
         const rawHx = _faceScratch.faceX + dirX * nearInset;
         const rawHz = _faceScratch.faceZ + dirZ * nearInset;
@@ -1299,7 +1468,8 @@ function applyApproachPreReach(
         const dzH = rawHz - state.z;
         const rawFwd = dxH * dirX + dzH * dirZ;
         const rawLat = dxH * rx + dzH * rz;
-        const clavDy = hy - (state.y + 0.93);
+        const wristY = hy - state.y;
+        const clavDy = wristY - (isBlock ? .93 : clampVal(wristY, .93, 1.19));
         const maxReach3D = 0.475;
         const latDelta = latOffset - 0.097;
         const remSq = maxReach3D * maxReach3D - clavDy * clavDy - latDelta * latDelta;
@@ -1344,6 +1514,10 @@ function applyApproachPreReach(
       const dAnchor = Math.hypot(state.x - ax, handY - ay, state.z - az);
       const dHoriz = Math.hypot(ax - state.x, az - state.z);
       const aheadDot = dHoriz > 0.25 ? ((ax - state.x) * dirX + (az - state.z) * dirZ) / dHoriz : 1;
+      // Ignore the line we just released. Reaching for a receding grip
+      // as the next one comes into range briefly pulls both arms back.
+      const closing = state.vx * (ax - state.x) + state.vz * (az - state.z);
+      if (dHoriz > .05 && closing < -.5 * dHoriz) continue;
       const effDist =
         dRope <= 3.6
           ? dRope
@@ -1481,6 +1655,7 @@ export function stepParkour(
   if (state.ledgeCooldownTimer > 0) state.ledgeCooldownTimer = Math.max(0, state.ledgeCooldownTimer - safeDt);
   if (state.vineCooldownTimer > 0) state.vineCooldownTimer = Math.max(0, state.vineCooldownTimer - safeDt);
   if (state.upBufferTimer > 0) state.upBufferTimer = Math.max(0, state.upBufferTimer - safeDt);
+  if (state.vaultPlantTimer > 0) state.vaultPlantTimer = Math.max(0, state.vaultPlantTimer - safeDt);
   if (state.rollBufferTimer > 0) state.rollBufferTimer = Math.max(0, state.rollBufferTimer - safeDt);
 
   if (input.upPressed) {
@@ -1520,16 +1695,20 @@ export function stepParkour(
   if (state.mode === 'vault') {
     state.stateTimer += safeDt;
     const t = clampVal(state.stateTimer / Math.max(0.08, state.vaultDuration), 0, 1);
-    const uHoriz = state.lastVerb === 'kong_vault' ? t : Math.pow(t, 1.52);
+    const glide = state.lastVerb === 'kong_vault' || state.vaultLowCatch ? t : Math.pow(t, 1.52);
+    // On a late plant, lift first and drive through the second half of the
+    // vault. Monotone through both endpoints, same duration and exit impulse.
+    const liftFirst = t * t * t * (3 - 2 * t);
+    const uHoriz = glide + state.vaultPlantWeight * (liftFirst - glide);
     const arcLift = Math.sin(t * Math.PI) * 0.18;
     const nextX = state.vaultStartX + (state.vaultTargetX - state.vaultStartX) * uHoriz;
     const nextZ = state.vaultStartZ + (state.vaultTargetZ - state.vaultStartZ) * uHoriz;
     const rawNextTerrainY = heightAt(nextX, nextZ);
     const nextTerrainY = Number.isFinite(rawNextTerrainY) ? rawNextTerrainY : 0;
     const rawNextY = state.vaultStartY + (state.vaultTargetY - state.vaultStartY) * t + arcLift;
-    const nextY = Math.max(rawNextY, nextTerrainY + 0.05);
+    let nextY = Math.max(rawNextY, nextTerrainY + 0.05);
     const dx = nextX - state.x;
-    const dy = nextY - state.y;
+    let dy = nextY - state.y;
     const dz = nextZ - state.z;
 
     // Swept-capsule obstruction check against all solid pieces other than the vaulted rail/block itself
@@ -1542,6 +1721,11 @@ export function stepParkour(
     for (let i = 0; i < pieces.length; i++) {
       const piece = pieces[i];
       if (piece.id === state.activePieceId || piece.kind === 'vine_anchor' || piece.kind === 'thermal_vent') continue;
+      if (piece.kind === 'snow_cushion') {
+        nextY = Math.max(nextY, snowSurfaceAt(piece.obb, nextX, nextZ) + 0.05);
+        dy = nextY - state.y;
+        continue;
+      }
       if (piece.extraObbs.length > 0) {
         for (let j = 0; j < piece.extraObbs.length; j++) {
           if (
@@ -1628,7 +1812,19 @@ export function stepParkour(
     if (t >= 1) {
       state.mode = 'air';
       state.grounded = false;
-      state.vy = 0.8;
+      // Tap to stay low for the next obstacle. Hold through a two-hand
+      // plant to push off the far edge, with a small steering impulse.
+      // Once the hands leave, the trajectory is entirely ballistic.
+      const kong = state.lastVerb === 'kong_vault';
+      const push = kong && sprintIntent && input.upHeld && !input.downHeld;
+      state.vy = push ? computeJumpSpeed(g) * .68 : .8;
+      if (push) {
+        steerMomentum(state, wishX, wishZ, Math.hypot(state.vx, state.vz), 2.35);
+        state.coyoteTimer = state.upBufferTimer = 0;
+        out.jumpedThisTick = true;
+      } else if (kong) {
+        state.coyoteTimer = COYOTE_SEC;
+      }
       state.stateTimer = 0;
       state.capsuleHeight = CAPSULE_STANDING_HEIGHT;
       state.sprintRampTimer = Math.max(state.sprintRampTimer, SPRINT_RAMP_SEC * 0.75);
@@ -1749,29 +1945,7 @@ export function stepParkour(
   // 4) Active vine pendulum swing (exact small-angle period T = 2π√(L/g))
   if (state.mode === 'vine_swing') {
     state.stateTimer += safeDt;
-    const L = Math.max(1.5, state.vineLength);
-    // Undamped pure pendulum when coasting so natural period strictly obeys T = 2π√(L/g)
-    const pumpAccel = Math.abs(mf) > 0.1 ? (mf * 2.2) / L : 0;
-    const alpha = -(g / L) * Math.sin(state.vineTheta) + pumpAccel;
-    // Symplectic Euler integration
-    state.vineOmega += alpha * safeDt;
-    state.vineTheta = clampVal(state.vineTheta + state.vineOmega * safeDt, -1.25, 1.25);
-
-    const sinT = Math.sin(state.vineTheta);
-    const cosT = Math.cos(state.vineTheta);
-    const ropeEndX = state.vineAnchorX + state.vineDirX * (L * sinT);
-    const ropeEndY = state.vineAnchorY - L * cosT;
-    const ropeEndZ = state.vineAnchorZ + state.vineDirZ * (L * sinT);
-
-    state.x = ropeEndX - state.vineDirX * 0.37;
-    state.y = ropeEndY - 1.66;
-    state.z = ropeEndZ - state.vineDirZ * 0.37;
-
-    const tangSpeed = L * state.vineOmega;
-    state.vx = state.vineDirX * tangSpeed * cosT;
-    state.vy = tangSpeed * sinT;
-    state.vz = state.vineDirZ * tangSpeed * cosT;
-    state.grounded = false;
+    const tangSpeed = advanceVine(state, safeDt, g, wishX, wishZ);
 
     const releasePressed =
       input.downPressed ||
@@ -1799,6 +1973,12 @@ export function stepParkour(
   }
 
   // 5) Active horizontal wall-run
+  // Space both holds the contact and, on its next press, kicks away.
+  // Allow a real key-up between the two even late in a run or climb.
+  // C still drops immediately, as does reaching the end of the face.
+  state.wallReleaseTimer = !input.upHeld && (state.mode === 'wall_run' || state.mode === 'wall_climb')
+    ? state.wallReleaseTimer + safeDt : 0;
+  const releasedWall = state.wallReleaseTimer > .125;
   if (state.mode === 'wall_run') {
     state.stateTimer += safeDt;
     state.grounded = false;
@@ -1861,7 +2041,12 @@ export function stepParkour(
       _faceScratch,
     );
 
-    if (!stillNear || state.stateTimer >= state.wallRunMaxDuration || (!input.upHeld && state.stateTimer > 0.22)) {
+    // The closest point on an OBB clamps to its corner beyond the last
+    // metre of wall. Pulling toward that end face would cancel the forward
+    // stride every tick until the run timer expires. Let the runner coast.
+    const pastEdge = (state.x - _faceScratch.faceX) * state.wallDirX +
+      (state.z - _faceScratch.faceZ) * state.wallDirZ > 0.001;
+    if (!stillNear || pastEdge || state.stateTimer >= state.wallRunMaxDuration || (releasedWall && state.stateTimer > 0.22)) {
       state.mode = 'air';
       state.wallSideSign = 0;
       state.stateTimer = 0;
@@ -1987,7 +2172,7 @@ export function stepParkour(
       }
     }
 
-    if (!nearWall || remaining <= 0.02 || (!input.upHeld && state.stateTimer > 0.14)) {
+    if (!nearWall || remaining <= 0.02 || (releasedWall && state.stateTimer > 0.14)) {
       state.mode = 'air';
       state.stateTimer = 0;
       state.vy = Math.min(state.vy, 0.2);
@@ -2064,7 +2249,21 @@ export function stepParkour(
   // ------------------------------------------------------------------
   const curHorizSpeed = Math.hypot(state.vx, state.vz);
 
+  // A recovery may still be playing when the supporting ledge ends.
+  // Keep its input lock while the centre of mass follows a ballistic arc.
+  if (!state.grounded && (state.mode === 'skill_roll' || state.mode === 'stumble')) {
+    state.airTime += safeDt;
+    state.airDistHoriz += curHorizSpeed * safeDt;
+    state.vy -= g * safeDt;
+  } else if (!state.grounded && state.mode === 'slide') {
+    state.mode = 'air';
+    state.stateTimer = 0;
+    state.lastVerb = 'none';
+  }
   if (state.mode === 'skill_roll') {
+    // Pick a shoulder through the plant. On the deck the roll can
+    // change direction without adding speed or reversing in place.
+    if (state.grounded && hasWish) steerMomentum(state, wishX, wishZ, curHorizSpeed, 13 * safeDt);
     state.stateTimer += safeDt;
     state.capsuleHeight = CAPSULE_SLIDE_HEIGHT;
     if (state.stateTimer >= ROLL_DURATION_SEC) {
@@ -2089,13 +2288,26 @@ export function stepParkour(
   } else if (state.mode === 'slide') {
     state.stateTimer += safeDt;
     state.capsuleHeight = CAPSULE_SLIDE_HEIGHT;
-    const decel = 5.2 * safeDt;
-    const nextSpeed = Math.max(0, curHorizSpeed - decel);
+    if (hasWish) steerMomentum(state, wishX, wishZ, curHorizSpeed, 13 * safeDt);
+    const slopeForce = g * (state.surfaceNormalX * state.vx + state.surfaceNormalZ * state.vz)
+      * state.surfaceNormalY / Math.max(0.1, curHorizSpeed);
+    const braking = hasWish && state.vx * wishX + state.vz * wishZ < -0.25 * curHorizSpeed;
+    const drag = (braking ? 13 : 2.25) + 0.016 * curHorizSpeed * curHorizSpeed;
+    const nextSpeed = clampVal(curHorizSpeed + (slopeForce - drag) * safeDt, 0, Math.max(curHorizSpeed, SPRINT_FLOW_MAX_SPEED));
     if (curHorizSpeed > 1e-4) {
       state.vx = (state.vx / curHorizSpeed) * nextSpeed;
       state.vz = (state.vz / curHorizSpeed) * nextSpeed;
     }
     if (state.upBufferTimer > 0 && state.grounded) {
+      // Convert a well-timed push off the planted leg into forward speed.
+      // Repeating the same slide-hop cannot stack the impulse.
+      if (!braking && hasWish && state.stateTimer >= 0.10 && state.stateTimer <= 0.36 &&
+          state.prevFlowVerb2 !== 'coil_jump' && nextSpeed >= 5 && nextSpeed < SPRINT_FLOW_MAX_SPEED) {
+        const push = Math.min(SPRINT_FLOW_MAX_SPEED - nextSpeed, 1.35 + 0.65 * state.flowLevel);
+        out.timedPushThisTick = true;
+        state.vx *= 1 + push / nextSpeed;
+        state.vz *= 1 + push / nextSpeed;
+      }
       // Slide-hop cancel into coil/jump
       state.vy = computeJumpSpeed(g) * (input.downHeld ? COIL_JUMP_BONUS : 1.0);
       state.grounded = false;
@@ -2124,7 +2336,8 @@ export function stepParkour(
 
     // Trigger slide when pressing down while moving briskly
     if (input.downPressed && curHorizSpeed >= 4.5) {
-      const slideBoost = Math.max(curHorizSpeed, Math.min(SPRINT_FLOW_MAX_SPEED, SPRINT_BASE_SPEED + 0.5 + state.flowLevel * 2.5));
+      const slideBoost = state.prevFlowVerb1 === 'slide' ? curHorizSpeed :
+        Math.max(curHorizSpeed, Math.min(curHorizSpeed + 0.8, SPRINT_FLOW_MAX_SPEED));
       const len = curHorizSpeed > 1e-4 ? curHorizSpeed : 1;
       state.vx = (state.vx / len) * slideBoost;
       state.vz = (state.vz / len) * slideBoost;
@@ -2164,8 +2377,16 @@ export function stepParkour(
           ? WALK_SPEED + (flowCap - WALK_SPEED) * rampT
           : WALK_SPEED;
 
-      const targetVx = hasWish ? wishX * targetSpeed : 0;
-      const targetVz = hasWish ? wishZ * targetSpeed : 0;
+      // Load the outside foot on a cut. Preserve earned velocity for the
+      // first stride after a vault or roll instead of snapping to walk pace.
+      if (sprintIntent && hasWish && !input.downHeld && curHorizSpeed > 5) {
+        steerMomentum(state, wishX, wishZ, curHorizSpeed, 18 * safeDt);
+      }
+      const carry = sprintIntent && hasWish && !input.downHeld &&
+        state.vx * wishX + state.vz * wishZ > 0.78 * curHorizSpeed
+        ? Math.min(SPRINT_FLOW_MAX_SPEED, curHorizSpeed - 3.5 * safeDt) : 0;
+      const targetVx = hasWish ? wishX * Math.max(targetSpeed, carry) : 0;
+      const targetVz = hasWish ? wishZ * Math.max(targetSpeed, carry) : 0;
       const accel = hasWish ? GROUND_ACCEL : GROUND_DECEL;
       const dvx = targetVx - state.vx;
       const dvz = targetVz - state.vz;
@@ -2229,6 +2450,9 @@ export function stepParkour(
     state.capsuleHeight = input.downHeld ? CAPSULE_COIL_HEIGHT : CAPSULE_STANDING_HEIGHT;
 
     if (hasWish) {
+      if (sprintIntent && state.flowLevel > 0) {
+        steerMomentum(state, wishX, wishZ, curHorizSpeed, 5 * state.flowLevel * safeDt);
+      }
       state.vx += wishX * AIR_ACCEL * safeDt;
       state.vz += wishZ * AIR_ACCEL * safeDt;
       const newH = Math.hypot(state.vx, state.vz);
@@ -2258,10 +2482,14 @@ export function stepParkour(
         if (state.vy < launchVy) state.vy = launchVy;
         state.grounded = false;
         state.mode = 'air';
+        // The updraft acts continuously. Only crossing into it is an
+        // action, so a single launch never reports a spammed move.
+        if (state.activePieceId !== p.id) {
+          out.thermalVaultTriggeredThisTick = true;
+          awardFlow(state, out, 'thermal_vault', 0.28);
+        }
         state.activePieceId = p.id;
         state.activePieceKind = p.kind;
-        out.thermalVaultTriggeredThisTick = true;
-        awardFlow(state, out, 'thermal_vault', 0.28);
         out.activeVerb = 'thermal_vault';
         break;
       }
@@ -2279,14 +2507,25 @@ export function stepParkour(
       const handY = state.y + CAPSULE_STANDING_HEIGHT * 0.72;
       const dist = Math.hypot(state.x - ax, handY - ay, state.z - az);
       if (handY < ay - 0.3 && dist <= p.ropeLength + 1.4) {
-        const hLen = Math.hypot(state.vx, state.vz);
-        const sdx = hLen > 0.5 ? state.vx / hLen : fwdX;
-        const sdz = hLen > 0.5 ? state.vz / hLen : fwdZ;
-        const relHoriz = (state.x - ax) * sdx + (state.z - az) * sdz;
-        const L = Math.max(2.0, p.ropeLength);
-        const theta = clampVal(Math.asin(clampVal(relHoriz / L, -0.92, 0.92)), -0.95, 0.95);
-        const cosT = Math.cos(theta);
-        const tangDot = (state.vx * sdx + state.vz * sdz) * cosT + state.vy * Math.sin(theta);
+        // A high approach can pass directly above the low end of the
+        // rope. Wait for a reachable grip, then measure its actual radius
+        // and tangent instead of moving the runner onto a fixed circle.
+        const across = Math.hypot(ax - state.x, az - state.z);
+        const down = ay - state.y - 1.66;
+        if (across > 3.0 || down < 1.5) continue;
+        const close = state.vx * (ax - state.x) + state.vz * (az - state.z);
+        if (across > .05 && close < -.5 * across) continue;
+        const gx = state.x + .37 * fwdX - ax;
+        const gz = state.z + .37 * fwdZ - az;
+        const reach = Math.hypot(gx, gz) * (gx * fwdX + gz * fwdZ < 0 ? -1 : 1);
+        const L = Math.hypot(reach, down);
+        const rest = Math.max(2, p.ropeLength);
+        const theta = Math.atan2(reach, down);
+        if (Math.abs(theta) > .72 || L > rest + .46) continue;
+        const sdx = Math.abs(reach) > 1e-5 ? gx / reach : fwdX;
+        const sdz = Math.abs(reach) > 1e-5 ? gz / reach : fwdZ;
+        const into = state.vx * sdx + state.vz * sdz;
+        const tangDot = (into * down + state.vy * reach) / L;
 
         state.mode = 'vine_swing';
         state.stateTimer = 0;
@@ -2297,13 +2536,15 @@ export function stepParkour(
         state.vineAnchorZ = az;
         state.vineDirX = sdx;
         state.vineDirZ = sdz;
-        const sinT = Math.sin(theta);
         state.vineLength = L;
+        state.vineForwardX = fwdX;
+        state.vineForwardZ = fwdZ;
+        state.vineSideSpeed = state.vz * sdx - state.vx * sdz;
+        state.vineRestLength = Math.min(rest, L + .72);
+        state.vineRadialSpeed = clampVal((into * reach - state.vy * down) / L, -2.5, 2.5);
         state.vineTheta = theta;
         state.vineOmega = tangDot / L;
-        state.x = ax + sdx * (L * sinT) - sdx * 0.37;
-        state.y = ay - L * cosT - 1.66;
-        state.z = az + sdz * (L * sinT) - sdz * 0.37;
+        advanceVine(state, safeDt, g, wishX, wishZ);
         state.upBufferTimer = 0;
         out.vineAttachedThisTick = true;
         awardFlow(state, out, 'vine_swing', 0.28);
@@ -2317,12 +2558,21 @@ export function stepParkour(
 
   // C) Speed Vault / Kong Vault check (approaching vault_block / vault_rail / hex_pillar)
   const entrySpeed = Math.hypot(state.vx, state.vz);
+  // At a dead stop against the bar, use a fresh takeoff to push across it.
+  // Holding jump in the air or brushing a rail sideways gives no free boost.
+  const plant = entrySpeed < 3 && out.jumpedThisTick && input.upPressed && !input.downHeld && wishMag > .5;
+  // A sprint jump that comes up a little short can still catch a low
+  // bar by hand. Require a takeoff, a descending arc and forward intent.
+  // Walking off a ledge, landing hard or passing the end cannot trigger it.
+  const descending = state.mode === 'air' && sprintIntent && !input.downHeld &&
+    state.vy < -1 && state.vy > -6.4 && state.airPeakVy > 2.8 && state.airDistHoriz > 1.6 &&
+    entrySpeed >= 4.5 && (state.vx * wishX + state.vz * wishZ) > .7 * entrySpeed;
+  const requested = entrySpeed >= 3 && (input.upHeld || state.upBufferTimer > 0);
   if (
     state.mode !== 'slide' &&
     state.mode !== 'skill_roll' &&
     state.mode !== 'stumble' &&
-    entrySpeed >= 3.0 &&
-    (input.upHeld || state.upBufferTimer > 0)
+    (plant || requested || descending)
   ) {
     if (
       findNearestFace(
@@ -2331,21 +2581,28 @@ export function stepParkour(
         state.z,
         state.capsuleHeight,
         pieces,
-        CAPSULE_RADIUS + 0.65,
+        CAPSULE_RADIUS + (plant ? .16 : .65),
         'vault',
         _faceScratch,
       )
     ) {
       const p = pieces[_faceScratch.pieceIndex];
       const relTop = p.deckY - state.y;
-      const approachDot = -((state.vx * _faceScratch.nx + state.vz * _faceScratch.nz) / entrySpeed);
-      if (relTop >= 0.35 && relTop <= 1.68 && approachDot > 0.45) {
+      const dirX = plant ? wishX / Math.min(1, wishMag) : state.vx / entrySpeed;
+      const dirZ = plant ? wishZ / Math.min(1, wishMag) : state.vz / entrySpeed;
+      const approachDot = -(dirX * _faceScratch.nx + dirZ * _faceScratch.nz);
+      // A late takeoff can redirect part of the last impact into the
+      // vault. Pressing against the same bar never refills this window.
+      const rebound = plant && state.vaultPlantTimer > 0 && state.vaultPlantId === p.id;
+      const canReach = !plant || ((p.kind === 'vault_rail' || rebound) && relTop <= 1.45 && approachDot > .63);
+      const catchRail = descending && p.kind === 'vault_rail' && _faceScratch.dist < .76 &&
+        approachDot > .69 && relTop >= .12 && relTop <= .64;
+      if (catchRail || ((plant || requested) && canReach && relTop >= 0.35 && relTop <= 1.68 && approachDot > 0.45)) {
         // Narrow vault rails always use single-hand speed_vault; wide/deep vault blocks use two-hand kong_vault.
         const isKong = p.kind === 'vault_block' || (p.kind !== 'vault_rail' && p.depth >= 1.1);
         const retention = isKong ? KONG_VAULT_RETENTION : SPEED_VAULT_RETENTION;
-        const exitSpeed = entrySpeed * retention;
-        const dirX = state.vx / entrySpeed;
-        const dirZ = state.vz / entrySpeed;
+        const plantSpeed = rebound ? state.vaultPlantSpeed * (.48 + .42*state.vaultPlantTimer / VAULT_PLANT_SEC) : 0;
+        const exitSpeed = plant ? Math.max(2.1, entrySpeed * retention, plantSpeed) : entrySpeed * retention;
         const obb = _faceScratch.obb!;
         const projHalfThick =
           Math.abs(dirX * obb.rx + dirZ * obb.rz) * obb.hx +
@@ -2355,7 +2612,7 @@ export function stepParkour(
         const flz = (_faceScratch.faceX - obb.cx) * obb.fx + (_faceScratch.faceZ - obb.cz) * obb.fz;
         const dlx = dirX * obb.rx + dirZ * obb.rz;
         const dlz = dirX * obb.fx + dirZ * obb.fz;
-        let rayExit = Infinity;
+        let rayExit = obb.profile ? columnExit(obb.profile, flx, flz, dlx, dlz) : Infinity;
         if (Math.abs(dlx) > 1e-6) {
           const txRay = ((dlx > 0 ? obb.hx : -obb.hx) - flx) / dlx;
           if (txRay > 0 && txRay < rayExit) rayExit = txRay;
@@ -2381,12 +2638,18 @@ export function stepParkour(
         state.vaultStartY = state.y;
         state.vaultStartZ = state.z;
         state.vaultTargetX = tx;
-        state.vaultTargetY = isKong
+        state.vaultTargetY = catchRail ? Math.max(p.deckY - .13, state.y + .06) : isKong
           ? Math.max(p.deckY + 0.08, safeTargetTerrainY + 0.05)
           : Math.max(state.y + 0.06, safeTargetTerrainY + 0.05);
         state.vaultTargetZ = tz;
-        state.vaultDuration = isKong
-          ? clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.22, 0.30)
+        state.vaultPlantTimer = 0;
+        state.vaultLowCatch = catchRail;
+        state.vaultPlantWeight = isKong
+          ? smoothstepDescending(1.52, .63, _faceScratch.dist) * clampVal((relTop - .68) / .32, 0, 1)
+          : 0;
+        state.vaultDuration = catchRail ? clampVal((clearDist + _faceScratch.dist) / exitSpeed, .24, .33)
+          : plant && !rebound ? .54 : isKong
+          ? clampVal(clearDist / Math.max(exitSpeed, 5.0), .22 + .074 * state.vaultPlantWeight, .30)
           : clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.34, 0.38);
         state.vaultExitVx = dirX * exitSpeed;
         state.vaultExitVz = dirZ * exitSpeed;
@@ -2396,10 +2659,10 @@ export function stepParkour(
         state.vaultHandZ = _faceScratch.faceZ + dirZ * handInset;
         state.vaultHandRightX = -dirZ;
         state.vaultHandRightZ = dirX;
-        state.lastVaultRetainedRatio = retention;
+        state.lastVaultRetainedRatio = rebound ? exitSpeed / state.vaultPlantSpeed : retention;
 
         const verb: ParkourVerb = isKong ? 'kong_vault' : 'speed_vault';
-        awardFlow(state, out, verb, 0.28);
+        awardFlow(state, out, verb, plant ? .08 : .28);
         out.vaultTriggeredThisTick = true;
         out.activeVerb = verb;
         state.lastUpHeld = input.upHeld;
@@ -2556,7 +2819,9 @@ export function stepParkour(
         state.wallNormalX = _faceScratch.nx;
         state.wallNormalZ = _faceScratch.nz;
         state.x = _faceScratch.faceX + _faceScratch.nx * (CAPSULE_RADIUS + 0.06);
-        state.y = p.deckY - 1.55;
+        // A waist-high lip is a supported pull-up. Never drop the feet
+        // through the take-off deck to put the shoulders at lip height.
+        state.y = Math.max(state.y, p.deckY - 1.55);
         state.z = _faceScratch.faceZ + _faceScratch.nz * (CAPSULE_RADIUS + 0.06);
         state.ledgeTargetX = _faceScratch.faceX - _faceScratch.nx * (CAPSULE_RADIUS + 0.35);
         state.ledgeTargetY = p.deckY + 0.02;
@@ -2588,6 +2853,7 @@ export function stepParkour(
   let remZ = state.vz * safeDt;
   let landedOnPiece: ResolvedParkourPiece | null = null;
   let hitGroundDeck = false;
+  let nearSnow = false;
 
   for (let iter = 0; iter < MAX_SWEEP_ITERS; iter++) {
     let bestToi = 1.0001;
@@ -2598,7 +2864,17 @@ export function stepParkour(
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent') continue;
+      // A plate caught at its lip is compressed at push-off. Do not
+      // sweep into its resting side while the boot is still extending.
+      if (p.kind === 'springboard' && p.id === state.activePieceId && state.vy > 0 &&
+          state.y >= p.deckY - .26) continue;
 
+      if (p.kind === 'snow_cushion') {
+        // The buried, square foundation isn't a solid vertical face.
+        const reach = p.obb.hx + p.obb.hz + 1;
+        if (Math.abs(state.x - p.x) <= reach && Math.abs(state.z - p.z) <= reach) nearSnow = true;
+        continue;
+      }
       if (p.extraObbs.length > 0) {
         for (let j = 0; j < p.extraObbs.length; j++) {
           if (
@@ -2679,12 +2955,25 @@ export function stepParkour(
       remZ *= leftFrac;
     }
 
-    const nx = _bestHitScratch.nx;
-    const ny = _bestHitScratch.ny;
-    const nz = _bestHitScratch.nz;
+    // A running foot can plant on a low spring lip, including a late
+    // landing after a vault. Resolve this contact as an upward impulse
+    // from the compressed height. Higher side impacts still stop motion.
+    const hit = _bestHitScratch;
+    const toePlant = bestPiece?.kind === 'springboard' && hit.ny === 0 &&
+      state.vy <= 0 && state.y >= bestPiece.deckY - .26 &&
+      state.vx * hit.nx + state.vz * hit.nz < -.5;
+    const nx = toePlant ? 0 : hit.nx;
+    const ny = toePlant ? 1 : hit.ny;
+    const nz = toePlant ? 0 : hit.nz;
+    if (ny === 0) out.sideHitThisTick = true;
 
     // Remove inward velocity component along hit normal
     const vn = state.vx * nx + state.vy * ny + state.vz * nz;
+    if (ny === 0 && wasGrounded && input.sprintHeld && !input.downHeld && vn < -3 && bestPiece?.isVaultable) {
+      state.vaultPlantTimer = VAULT_PLANT_SEC;
+      state.vaultPlantId = bestPiece.id;
+      state.vaultPlantSpeed = -vn;
+    }
     if (vn < 0) {
       state.vx -= vn * nx;
       state.vy -= vn * ny;
@@ -2729,11 +3018,6 @@ export function stepParkour(
     if (state.vy < 0) state.vy = 0;
     hitGroundDeck = true;
     landedOnPiece = null;
-    state.activePieceId = '';
-    state.activePieceKind = '';
-    state.surfaceNormalX = 0;
-    state.surfaceNormalY = 1;
-    state.surfaceNormalZ = 0;
   } else if (wasGrounded && !hitGroundDeck && state.vy <= 0 && !out.jumpedThisTick && !out.springboardTriggeredThisTick) {
     // Gentle ground-hug snap for slight downhill steps (<= 0.14m) on terrain or elevated piece decks
     if (state.y - terrainY <= 0.14 && state.y > terrainY) {
@@ -2743,7 +3027,7 @@ export function stepParkour(
     } else {
       for (let i = 0; i < pieces.length; i++) {
         const p = pieces[i];
-        if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent' || p.kind === 'springboard') continue;
+        if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent' || p.kind === 'springboard' || p.kind === 'snow_cushion') continue;
         if (p.extraObbs.length > 0) {
           for (let j = 0; j < p.extraObbs.length; j++) {
             const sub = p.extraObbs[j];
@@ -2775,6 +3059,44 @@ export function stepParkour(
     }
   }
 
+  if (nearSnow && state.vy <= 0 && !out.jumpedThisTick && !out.springboardTriggeredThisTick) {
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.kind !== 'snow_cushion') continue;
+      const snowY = snowSurfaceAt(p.obb, state.x, state.z);
+      if (snowY <= terrainY || snowY < state.y - (wasGrounded && !hitGroundDeck ? 0.16 : 0)) continue;
+      state.y = snowY;
+      state.vy = 0;
+      hitGroundDeck = true;
+      landedOnPiece = p;
+      state.activePieceId = p.id;
+      state.activePieceKind = p.kind;
+    }
+  }
+
+  // Use the grade of the actual contact path for terrain slides. This
+  // includes downhill snap, costs no extra terrain queries and does not
+  // read a deck edge or the drop onto a landing as a boost.
+  if (hitGroundDeck && (!landedOnPiece || landedOnPiece.kind === 'snow_cushion')) {
+    const dx = state.x - state.prevX;
+    const dz = state.z - state.prevZ;
+    const dy = state.y - state.prevY;
+    const runSq = dx * dx + dz * dz;
+    if (wasGrounded && state.mode === 'slide' && runSq > 1e-7 && dy * dy < runSq) {
+      const ny = Math.sqrt(runSq / (runSq + dy * dy));
+      state.surfaceNormalX = -dx * dy * ny / runSq;
+      state.surfaceNormalY = ny;
+      state.surfaceNormalZ = -dz * dy * ny / runSq;
+    } else {
+      state.surfaceNormalX = 0;
+      state.surfaceNormalY = 1;
+      state.surfaceNormalZ = 0;
+    }
+    if (!landedOnPiece) {
+      state.activePieceId = '';
+      state.activePieceKind = '';
+    }
+  }
   state.grounded = hitGroundDeck;
 
   if (hitGroundDeck && !wasGrounded) {
@@ -2790,6 +3112,10 @@ export function stepParkour(
       state.rollGraceTimer <= 0
     ) {
       const isCoil = input.downHeld;
+      if (!isCoil && input.sprintHeld && mf > .15 && !out.sideHitThisTick &&
+          landedOnPiece?.kind !== 'snow_cushion' && landedOnPiece?.kind !== 'ice_wall') {
+        out.reboundThisTick = tryRebound(state, wishX, wishZ, preImpactVy);
+      }
       state.vy = computeJumpSpeed(g) * (isCoil ? COIL_JUMP_BONUS : 1.0);
       state.grounded = false;
       state.mode = 'air';

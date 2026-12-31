@@ -1664,6 +1664,7 @@ describe('Round 10 regressions', () => {
 
     const hud = Object.create(FlightHud.prototype) as FlightHud & Record<string, unknown>;
     Object.assign(hud, {
+      raceEl: new FakeElement('div'),
       onFootStripEl,
       onFootVerbFlashEl,
       onFootInteractEl,
@@ -1867,6 +1868,7 @@ describe('Round 10 regressions', () => {
     };
     const hud = Object.create(FlightHud.prototype) as FlightHud & Record<string, unknown>;
     Object.assign(hud, {
+      raceEl: new FakeElement('div'),
       onFootStripEl: new FakeElement('div'),
       onFootVerbFlashEl: new FakeElement('div'),
       onFootInteractEl: new FakeElement('div'),
