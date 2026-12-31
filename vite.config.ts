@@ -6,6 +6,10 @@ export default defineConfig(({ mode }) => ({
   server: {
     port: 5173,
     strictPort: false,
+    allowedHosts: true,
+  },
+  preview: {
+    allowedHosts: true,
   },
   build: {
     target: 'esnext',
